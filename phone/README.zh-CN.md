@@ -298,3 +298,5 @@ cargo run --release -p octosense-home --features mobile-only -- --test-action is
 `cargo test --locked --features mobile-apps -p octosense-shell -p octosense-home` 运行 Shell 的单元测试（手势、页面、实时岛、通知面板、分组、磁贴）以及设置应用的测试。完整的 CI 测试集是 `.github/workflows/phone.yml`（编译 Home 及其内置模块、`tools/check-shell-graph.sh` 中的 Shell 依赖图检查，以及 Shell、Home、AI 服务、App Hub 准入和运行时策略的测试）。`scripts/smoke.py` 在 `MAKEPAD_REMOTE` 下启动发布版构建，并通过 HTTP 驱动它。[docs/validation.md（英文）](docs/validation.md) 和 [docs/android/validation-record.md（英文）](docs/android/validation-record.md) 记录了真机验证情况。
 
 状态数据在桌面电脑上保存在 `~/.octosense` 下，在 Android 上保存在应用的数据目录中；可通过 `OCTOSENSE_HOME` 改变其位置。
+
+在运行 OpenHarmony 7 的一加 8T 上，使用 `--portable-hap` 打包 Home 可以减小安装包，并通过系统对话框将拍摄结果保存到图库。[OpenHarmony 构建说明](../rom/docs/home-build.md#openharmony-home)

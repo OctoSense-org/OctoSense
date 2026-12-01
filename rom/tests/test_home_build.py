@@ -74,6 +74,20 @@ class OpenHarmonyLaunchParameterTests(unittest.TestCase):
             self.assertIn("const FORWARD_LAUNCH_PARAMETERS: boolean = true;", text)
             self.assertNotIn(ohos.FORWARD_LAUNCH_PARAMETERS, text)
 
+    def test_portable_hap_keeps_camera_and_uses_gallery_dialog(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            path = project / "entry/src/main/module.json5"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"module":{"requestPermissions":['
+                            '{"name":"ohos.permission.CAMERA","usedScene":{"when":"inuse"}},'
+                            '{"name":"ohos.permission.WRITE_IMAGEVIDEO"}]}}')
+            ohos.stage_portable_module(project)
+            module = ohos.read_json5(path)["module"]
+            self.assertTrue(module["compressNativeLibs"])
+            self.assertEqual(module["requestPermissions"], [
+                {"name": "ohos.permission.CAMERA", "usedScene": {"when": "inuse"}}])
+
     def test_a_dev_mode_build_needs_its_own_bundle_id(self):
         argv = ["build-home-ohos.py", "--deveco-home", "/deveco", "--signing-config", "/private/signing.json",
                 "--packager", "/tools/cargo-makepad", "--dev-mode"]

@@ -42,6 +42,19 @@ def stage_entry_ability(project, home, dev_mode):
     target.write_text(source)
 
 
+def stage_portable_module(project):
+    """Use the gallery's system save dialog and compress native libraries."""
+    path = project / 'entry/src/main/module.json5'
+    manifest = read_json5(path)
+    module = manifest['module']
+    module['requestPermissions'] = [
+        entry for entry in module['requestPermissions']
+        if entry['name'] != 'ohos.permission.WRITE_IMAGEVIDEO'
+    ]
+    module['compressNativeLibs'] = True
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+
+
 def stage_app_icons(project, home):
     """Replace the pinned template's application, ability and launch icons."""
     source = home / 'ohos/icons'
@@ -67,6 +80,8 @@ def main():
     p.add_argument('--dev-mode', action='store_true',
                    help='Development test build: --features dev-mode, and launch parameters reach the app '
                         '(test hooks). Needs a separate --bundle-id')
+    p.add_argument('--portable-hap', action='store_true',
+                   help='Compress native libraries and use the system gallery save dialog with a normal profile')
     p.add_argument('--offline', action='store_true')
     args = p.parse_args()
     for name in ('deveco_home', 'signing_config', 'packager'):
@@ -125,6 +140,8 @@ def main():
     # keep the floating controls inside its safe area. A release build passes
     # no launch parameters on.
     stage_entry_ability(project, home, args.dev_mode)
+    if args.portable_hap:
+        stage_portable_module(project)
     subprocess.run(['patch', '--batch', '--forward', '-p1', '-i',
                     str(home / 'ohos/keyboard.patch')], cwd=project, check=True)
     app_path = project / 'AppScope/app.json5'
@@ -157,13 +174,18 @@ def main():
         build['app']['signingConfigs'] = []
         build_path.write_text(json.dumps(build, indent=2) + '\n')
     hap = project / 'entry/build/default/outputs/default/makepad-default-signed.hap'
-    output = ROOT / 'out/home' / (('ohos-validation' if args.remote_port else 'ohos') + ('-dev' if args.dev_mode else ''))
+    variant = 'ohos-validation' if args.remote_port else 'ohos'
+    if args.dev_mode:
+        variant += '-dev'
+    if args.portable_hap:
+        variant += '-portable'
+    output = ROOT / 'out/home' / variant
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(hap, output / 'OctoSenseHome.hap')
     receipt = {
         'schema_version': 1, 'variant': 'ohos', 'bundle_id': args.bundle_id,
         'validation_remote': bool(args.remote_port),
-        'dev_mode': args.dev_mode,
+        'dev_mode': args.dev_mode, 'portable_hap': args.portable_hap,
         'source_revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         'source_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)),
         'packager': str(args.packager),
