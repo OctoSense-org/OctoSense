@@ -1,0 +1,14 @@
+diff --git a/platform/src/os/linux/open_harmony/open_harmony.rs b/platform/src/os/linux/open_harmony/open_harmony.rs
+index 080efb55a..1909a0fab 100644
+--- a/platform/src/os/linux/open_harmony/open_harmony.rs
++++ b/platform/src/os/linux/open_harmony/open_harmony.rs
+@@ -51,6 +51,9 @@ pub fn ohos_ability_on_create(env: Env, ark_ts: JsObject) -> napi_ohos::Result<(
+         .unwrap_or("OpenHarmony".to_string());
+     let display_density = arkts_obj.get_number("displayDensity").unwrap_or(3.25);
+     let files_dir = arkts_obj.get_string("filesDir").unwrap();
++    // Register the ability sandbox before Startup can launch storage workers.
++    // HOME on an OH phone may point to the shared user volume.
++    crate::home::set_platform_data_dir(std::path::Path::new(&files_dir));
+     let cache_dir = arkts_obj.get_string("cacheDir").unwrap();
+     let temp_dir = arkts_obj.get_string("tempDir").unwrap();
+     let res_mgr = arkts_obj.get_property("resMgr").unwrap();

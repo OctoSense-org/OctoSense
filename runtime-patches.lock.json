@@ -4,7 +4,7 @@
     "base_revision": "d653bc4493619ab979ccff165cf48c0c63b77d19",
     "patch": "tools/runtime-patches/makepad-settings.patch",
     "sha256": "3a79cddddc89dc4d064a9f0bdd17dc8111dcab9c796a334d95f61ecb9d5011aa",
-    "tree": "835e6ddbd867b1f03ac8b398e65564fa51491def",
+    "tree": "fa1f81980246bf37f32a1f4da0a292c6ec5dccc1",
     "product_fixes": [
       "Settings integration: Android IME synchronization, accessibility and reduced motion, GLES program-cache validation, obscured-gesture cancellation and scroll-position observation.",
       "Contained-app isolation and secret-input restrictions come from the pinned upstream runtime; the Settings overlay preserves those gates.",
@@ -64,7 +64,8 @@
       "YouTube search can retry an exhausted request using the original query, without replacing a pending or successful fetch.",
       "macOS look, second part: later Mac appearance and interaction changes in the native apps (Sheets, Browser, Terminal, Task, Files, PDF, Image, Notes, Reminders, Clock, Weather, Calculator, Finance, Route and AI) and shared widgets (context and pop-up menus, map overlays, image quarter turns, text input), with the app-module menu rows that carry their own commands.",
       "A native worker can observe a Splash storage scope expiring when its isolate, app identity, jail root or quota changes.",
-      "Engine output and Splash file mutations coordinate publication into the same storage quota while native work runs off the UI thread."
+      "Engine output and Splash file mutations coordinate publication into the same storage quota while native work runs off the UI thread.",
+      "OpenHarmony registers the ability's files directory before shell startup so linked apps save state inside their sandbox."
     ],
     "stacked": [
       {
@@ -270,6 +271,10 @@
       {
         "patch": "tools/runtime-patches/makepad-storage-commits.patch",
         "sha256": "4ccb667fcc7ca853517e4ad67839bad4aa2f72db41a2a10af5ae347b032b4a84"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-app-storage.patch",
+        "sha256": "8bfd36713993046a9bc3ce4911553552a6816205eb2eb208a4ff88d3e0c70693"
       }
     ]
   }

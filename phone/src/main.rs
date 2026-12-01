@@ -143,13 +143,6 @@ impl AppMain for App {
         // a Settings entry in flight is cancelled by Android's Home intent
         // (the shell then goes home).
         if matches!(event, Event::Startup) {
-            // OpenHarmony can set HOME to a shared directory outside the app sandbox.
-            #[cfg(target_env = "ohos")]
-            if let Some(files) = cx.os_type().get_data_dir() {
-                makepad_widgets::makepad_platform::home::set_platform_data_dir(
-                    std::path::Path::new(&files),
-                );
-            }
             crate::android_settings::install();
         }
         self.settings_tick(cx, event);
