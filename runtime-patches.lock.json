@@ -4,7 +4,7 @@
     "base_revision": "d653bc4493619ab979ccff165cf48c0c63b77d19",
     "patch": "tools/runtime-patches/makepad-settings.patch",
     "sha256": "3a79cddddc89dc4d064a9f0bdd17dc8111dcab9c796a334d95f61ecb9d5011aa",
-    "tree": "fa1f81980246bf37f32a1f4da0a292c6ec5dccc1",
+    "tree": "6238b6ee1e9039b94610139761d49d336e04fe8f",
     "product_fixes": [
       "Settings integration: Android IME synchronization, accessibility and reduced motion, GLES program-cache validation, obscured-gesture cancellation and scroll-position observation.",
       "Contained-app isolation and secret-input restrictions come from the pinned upstream runtime; the Settings overlay preserves those gates.",
@@ -65,7 +65,9 @@
       "macOS look, second part: later Mac appearance and interaction changes in the native apps (Sheets, Browser, Terminal, Task, Files, PDF, Image, Notes, Reminders, Clock, Weather, Calculator, Finance, Route and AI) and shared widgets (context and pop-up menus, map overlays, image quarter turns, text input), with the app-module menu rows that carry their own commands.",
       "A native worker can observe a Splash storage scope expiring when its isolate, app identity, jail root or quota changes.",
       "Engine output and Splash file mutations coordinate publication into the same storage quota while native work runs off the UI thread.",
-      "OpenHarmony registers the ability's files directory before shell startup so linked apps save state inside their sandbox."
+      "OpenHarmony registers the ability's files directory before shell startup so linked apps save state inside their sandbox.",
+      "OpenHarmony checks the application's current camera or microphone grant through the NDK without opening the OS permission dialog.",
+      "OpenHarmony scopes native approval to finger input from an enumerated, local, nonvirtual built-in touchscreen."
     ],
     "stacked": [
       {
@@ -275,6 +277,14 @@
       {
         "patch": "tools/runtime-patches/makepad-ohos-app-storage.patch",
         "sha256": "8bfd36713993046a9bc3ce4911553552a6816205eb2eb208a4ff88d3e0c70693"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-permission-check.patch",
+        "sha256": "04588d2ab1c161a5aa1c17d1b872e978a48770686363edd89333d36f930b6814"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-physical-touch.patch",
+        "sha256": "bde47b1bf6cccec97c1c6b5db97e7097668ec98f8b350634c570390af0e7258c"
       }
     ]
   }
