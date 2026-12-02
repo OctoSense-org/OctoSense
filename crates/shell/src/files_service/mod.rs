@@ -4,7 +4,7 @@
 use makepad_widgets::{
     makepad_platform::{
         file_dialogs::{self, FileDialog, FileDialogAccessGuard, FileDialogAction},
-        thread::Lane,
+        thread::Class,
         SignalToUI,
     },
     splash_storage::{self, PreparedStorageImport, StorageAccess, MAX_FILE_BYTES, MAX_IMPORT_BYTES},
@@ -658,7 +658,7 @@ fn complete(cx: &mut Cx, pending: Pending, action: &FileDialogAction) {
             let name = display_name(&file.name);
             let snapshot = storage.worker_snapshot();
             let failed = work.reply.clone();
-            let submitted = cx.task_pool().submit(Lane::Heavy, move || {
+            let submitted = cx.task_pool().submit(Class::Background, move || {
                 let result = work
                     .authorized()
                     .and_then(|_| snapshot.prepare_import(&path, &bytes))
@@ -695,7 +695,7 @@ fn complete(cx: &mut Cx, pending: Pending, action: &FileDialogAction) {
             let destination = destination.clone();
             let failed = work.reply.clone();
             // The task owns the reservation, bounding provider IO and snapshots.
-            let submitted = cx.task_pool().submit(Lane::Heavy, move || {
+            let submitted = cx.task_pool().submit(Class::Background, move || {
                 let result = (|| {
                     work.authorized()?;
                     #[cfg(not(target_arch = "wasm32"))]

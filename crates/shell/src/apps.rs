@@ -304,7 +304,13 @@ pub fn register_host_services() {
         octosense_appstore::host_api::register_runtime_feature("video.playback_controls", 1);
         octosense_appstore::host_api::register_runtime_feature("camera.capture_intent", 1);
         crate::charts::register_feature();
-        octosense_markdown_editor::register();
+        // The map fetches its archive and tiles itself, past an isolate's host
+        // service bridge, so upstream keeps the map family out of Splash isolates.
+        // The host gives it to the isolates whose policy grants `net` (Maps), as
+        // the fork's runtime gave it to every script app.
+        makepad_widgets::widget_async::register_splash_isolate_mod_for("net", install_map_view);
+        // jit line: the GitHub Notes editor (crates/markdown-editor, on Rinx's article
+        // widgets) is not ported, so its runtime feature is not registered.
         crate::connected_review::register();
         octosense_oauth_service::host_inbox::register_with_review_hook(crate::connected_review::sheet);
         octosense_oauth_service::host_inbox::set_publication_verifier(|app, account, card_id| {
@@ -1459,4 +1465,22 @@ mod appcard_isolate_tests {
         let mini = "let x = sys.geocodenum(\"Cupertino\", \"lat\")\nView{ Label{ text: \"lat=\" + x } }";
         assert_eq!(makepad_widgets::splash::validate_splash_body(&mut cx, mini, true), Vec::<String>::new());
     }
+}
+
+/// The map family in a Splash isolate. The isolate's prelude was taken when its
+/// UI registered, before this runs, so the map's names go into it as well.
+#[cfg(any(feature = "app-hub", native_mobile))]
+fn install_map_view(vm: &mut makepad_widgets::ScriptVm) {
+    use makepad_widgets::*;
+    maps_mod(vm);
+    script_eval!(vm, {
+        mod.prelude.widgets.MapView = mod.widgets.MapView
+        mod.prelude.widgets.MapViewBase = mod.widgets.MapViewBase
+        mod.prelude.widgets.MapThemeStyle = mod.widgets.MapThemeStyle
+        mod.prelude.widgets.MapShinyStyle = mod.widgets.MapShinyStyle
+        mod.prelude.widgets.MapFillRule = mod.widgets.MapFillRule
+        mod.prelude.widgets.MapRoadRule = mod.widgets.MapRoadRule
+        mod.prelude.widgets.MapRailRule = mod.widgets.MapRailRule
+        mod.prelude.widgets.MapWaterwayRule = mod.widgets.MapWaterwayRule
+    });
 }

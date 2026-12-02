@@ -657,7 +657,12 @@ impl StudioApp {
             }
         }
         let checks = check_geometry(&geometry);
-        json!({"widgets":widgets,"geometry":geometry,"tree":tree.compact_dump(cx),"checks":checks})
+        // One line per live widget, indented by depth: the fork's compact dump, from
+        // upstream's flattened tree.
+        let dump: String = rows.iter().filter(|row| !row.inspector)
+            .map(|row| format!("{}{} {}\n", "  ".repeat(row.depth as usize), row.name, row.ty))
+            .collect();
+        json!({"widgets":widgets,"geometry":geometry,"tree":dump,"checks":checks})
     }
     fn target(&self, cx: &mut Cx, id: &str) -> Result<DVec2, String> {
         let snapshot = self.instrument(cx);
@@ -995,7 +1000,7 @@ pub fn readback(cx: &mut Cx, result: TextureReadback) -> Option<TextureReadback>
     let id = capture.pending.request.id.clone();
     // `frozen` pins the exact app framebuffer until readback completion above.
     drop(capture.frozen);
-    let task=cx.task_pool().submit(Lane::Heavy,move||{
+    let task=cx.task_pool().submit(makepad_widgets::makepad_platform::thread::Class::Background,move||{
         let mut p=capture.pending;
         let outcome=(||{
             valid(&p)?;

@@ -36,7 +36,7 @@ script_mod! {
             width: Fill height: Fill flow: Down drag_scrolling: true
             Paragraph := View {
                 width: Fill height: Fit padding: Inset{top: 4 bottom: 12}
-                copy := Label {width: Fill height: Fit draw_text.wrap: Words draw_text.text_style: theme.font_regular{font_size: 14 line_spacing: 1.5}}
+                copy := Label {width: Fill height: Fit draw_text.text_style: theme.font_regular{font_size: 14 line_spacing: 1.5}}
             }
           }
         }
@@ -50,7 +50,7 @@ script_mod! {
         }
         conflict := View {
             visible: false width: Fill height: Fit flow: Down spacing: 6
-            notice := Label {width: Fill height: Fit draw_text.wrap: Words text: "The saved reply changed. Your text is kept. Choose which version to use."}
+            notice := Label {width: Fill height: Fit text: "The saved reply changed. Your text is kept. Choose which version to use."}
             choices := View {width: Fill height: 44 flow: Right spacing: 8
                 mine := ButtonFlat {margin: 0 width: Fill height: Fill text: "Use my edit"}
                 saved := ButtonFlat {margin: 0 width: Fill height: Fill text: "Use saved reply"}

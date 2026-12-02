@@ -1014,7 +1014,7 @@ fn provider_sheet(
             format!(
                 r#"View {{width: Fill height: Fit flow: Right spacing: 10 align: Align{{y: 0.0}}
                     RoundedView {{width: 7 height: 7 margin: Inset{{top: 10}} draw_bg +: {{color: #x1a7f37 border_radius: 3.5}}}}
-                    Label {{width: Fill text: {} draw_text.wrap: Words draw_text.color: #x172336 draw_text.text_style.font_size: 13}}
+                    Label {{width: Fill text: {} draw_text.color: #x172336 draw_text.text_style.font_size: 13}}
                 }}
                 "#,
                 lit(crate::providers::scope_words(scope).to_string())
@@ -1118,7 +1118,7 @@ let content = SolidView {{width: Fill height: Fill flow: Down align: Align{{x: 0
     View {{width: Fill max_width: 560 height: Fill flow: Down
         oauth_title := Label {{width: Fill text: {title} draw_text.color: #x172336 draw_text.text_style: theme.font_bold{{font_size: 22}}}}
         View {{width: Fill height: 6}}
-        oauth_subtitle := Label {{width: Fill text: {subtitle} draw_text.wrap: Words draw_text.color: #x3b4a5e draw_text.text_style.font_size: 14}}
+        oauth_subtitle := Label {{width: Fill text: {subtitle} draw_text.color: #x3b4a5e draw_text.text_style.font_size: 14}}
         Label {{width: Fill text: {app_id} draw_text.color: #x8a96a8 draw_text.text_style.font_size: 11}}
         View {{width: Fill height: 20}}
         ScrollYView {{width: Fill height: Fill flow: Down spacing: 16
@@ -1127,7 +1127,7 @@ let content = SolidView {{width: Fill height: Fill flow: Down align: Align{{x: 0
                 RoundedView {{width: Fill height: Fit flow: Down padding: 14 spacing: 10 draw_bg +: {{color: #xf3f6f9 border_radius: 10.0}}
                     {rows}
                 }}
-                Label {{width: Fill text: {trust} draw_text.wrap: Words draw_text.color: #x526071 draw_text.text_style.font_size: 13}}
+                Label {{width: Fill text: {trust} draw_text.color: #x526071 draw_text.text_style.font_size: 13}}
             }}
             preparing := View {{visible: false width: Fill height: Fit
                 Label {{width: Fill text: {preparing} draw_text.color: #x3b4a5e draw_text.text_style.font_size: 14}}
@@ -1135,13 +1135,13 @@ let content = SolidView {{width: Fill height: Fill flow: Down align: Align{{x: 0
             step := View {{visible: false width: Fill height: Fit flow: Down spacing: 14
                 Label {{width: Fill text: {step_title} draw_text.color: #x172336 draw_text.text_style: theme.font_bold{{font_size: 16}}}}
                 device_code := SignInCode {{}}
-                Label {{width: Fill text: {step_help} draw_text.wrap: Words draw_text.color: #x526071 draw_text.text_style.font_size: 13}}
+                Label {{width: Fill text: {step_help} draw_text.color: #x526071 draw_text.text_style.font_size: 13}}
                 waiting := Label {{width: Fill text: {waiting} draw_text.color: #x172336 draw_text.text_style.font_size: 13}}
                 expiry := Label {{width: Fill text: {expiry} draw_text.color: #x8a96a8 draw_text.text_style.font_size: 11}}
             }}
             failed := View {{visible: false width: Fill height: Fit flow: Down spacing: 8
                 Label {{width: Fill text: "Not connected" draw_text.color: #xb42318 draw_text.text_style: theme.font_bold{{font_size: 16}}}}
-                failure := Label {{width: Fill text: "" draw_text.wrap: Words draw_text.color: #x172336 draw_text.text_style.font_size: 13}}
+                failure := Label {{width: Fill text: "" draw_text.color: #x172336 draw_text.text_style.font_size: 13}}
             }}
         }}
         oauth_lifetime := WebReader {{width: 0 height: 0 visible: false}}

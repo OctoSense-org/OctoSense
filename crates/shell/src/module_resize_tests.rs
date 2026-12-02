@@ -575,7 +575,7 @@ fn card_runner_restyle_keeps_dynamic_labels_wrapped_and_explicit_no_wrap() {
     let mut cx = Cx::new(Box::new(|_, _| {}));
     cx.with_vm(makepad_widgets::script_mod);
     let mut host = crate::module_host::ModuleHost::default();
-    let sheet = |dark| desktop_style::StyleSheet::load_with_appearance(desktop_style::DesktopStyle::Android, dark);
+    let sheet = |dark| desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(dark));
     host.apply_style(&mut cx, &sheet(false));
     let module = &octosense_appstore::cardapp::CARD_MODULE;
     let open = module.open_schema().validate("{\"app\":\"os.calendar\"}", &[]).unwrap();
@@ -634,15 +634,15 @@ input := TextInput{width:Fill text:"Draft"}
             draw_card(&mut cx,&tile,width,height);
             for (name,label) in [("subject",&subject),("message_body",&message)] {
                 let area=label.area().rect(&cx);
-                let text=label.borrow().unwrap().text_layout_rect;
+                let text=label.borrow().unwrap().text_layout_rect();
                 assert!(text.size.x <= area.size.x, "{restyle:?} {name}: text overflows {text:?}, frame {area:?}");
                 assert!(area.size.x<=width-32.0 && area.size.x>0.0);
                 assert!(area.size.y>40.0,"expected wrapped text after blank-set_text/show/restyle");
             }
             let nowrap = root.label(&cx, ids!(explicit_line));
             let nowrap = nowrap.borrow().unwrap();
-            assert!(nowrap.text_layout_rect.size.x > nowrap.area().rect(&cx).size.x, "explicit no-wrap must be respected");
-            assert!(nowrap.text_layout_rect.size.y < 40.0);
+            assert!(nowrap.text_layout_rect().size.x > nowrap.area().rect(&cx).size.x, "explicit no-wrap must be respected");
+            assert!(nowrap.text_layout_rect().size.y < 40.0);
             assert_eq!(subject.widget_uid(), subject_uid);
             assert_eq!(message.widget_uid(), message_uid);
             assert_eq!(subject.text(), subject_text);

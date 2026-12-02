@@ -235,14 +235,14 @@ SolidView{width: Fill height: Fill flow: Overlay align: Align{x: 0.5} draw_bg.co
                 View{width: Fill height: 160 align: Align{x: 0.5 y: 0.5}
                     Label{text: "No mail yet." draw_text.color: secondary draw_text.text_style.font_size: 13}}
             }
-            else for m in messages {
+            else { for m in messages {
                 if m.unread {
                     Row{on_tap: |x, y| open_message(m) top.sender.text: m.sender top.time.text: m.time subject.text: m.subject preview.text: m.preview}
                 } else {
                     RowRead{on_tap: |x, y| open_message(m) top.sender.text: m.sender top.time.text: m.time subject.text: m.subject preview.text: m.preview}
                 }
                 Hr{}
-            }
+            } }
         }}
         View{width: Fill height: Fit flow: Right spacing: 12 padding: Inset{left: 8 right: 8 bottom: 8}
             Bar{height: 44 text: "Reconnect account" on_click: || add_account()}
@@ -283,12 +283,12 @@ SolidView{width: Fill height: Fill flow: Overlay align: Align{x: 0.5} draw_bg.co
                 View{width: Fill height: 120 align: Align{x: 0.5 y: 0.5}
                     Label{text: "Looking for folders…" draw_text.color: secondary draw_text.text_style.font_size: 13}}
             }
-            else for f in folders {
+            else { for f in folders {
                 GestureView{width: Fill height: 48 flow: Right align: Align{y: 0.5} padding: Inset{left: 16 right: 16} on_tap: |x, y| open_folder(f)
                     Label{width: Fill text: f.name draw_text.color: ink draw_text.text_style.font_size: 16}
                 }
                 Hr{}
-            }
+            } }
         }}
     }
     composer := SolidView{visible: false width: Fill max_width: 840 height: Fill flow: Down new_batch: true draw_bg.color: ui_surface padding: Inset{left: 12 right: 12 top: 8} spacing: 8

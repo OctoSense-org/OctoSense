@@ -508,7 +508,7 @@ HostedView{width: Fill height: Fill
                             Label{width: Fill text: empty_text() draw_text.color: secondary draw_text.text_style.font_size: 13}
                         };
                     }
-                    else for r in rows {
+                    else { for r in rows {
                         GestureView{width: Fill height: Fit
                             on_tap: |x, y| open_story(r)
                             on_long_press: |x, y| toggle_save(r)
@@ -522,7 +522,7 @@ HostedView{width: Fill height: Fill
                                 CardHead{text.meta.text: meta(r) text.title.text: r.title}
                             }
                         }
-                    }
+                    } }
                 }
             }
         }
@@ -545,14 +545,14 @@ HostedView{width: Fill height: Fill
         tile_list := View{width: Fill height: Fill flow: Down spacing: 8 on_render: || {
             let rows = today_rows()
             if rows.len() == 0 { Label{text: "Headlines appear here." draw_text.color: secondary draw_text.text_style.font_size: 13} }
-            else for i r in rows {
+            else { for i r in rows {
                 if i < 3 {
                     View{width: Fill height: Fit flow: Down spacing: 1
                         Label{width: Fill text: r.source max_lines: 1 draw_text.color: secondary draw_text.text_style.font_size: 13}
                         Label{width: Fill text: r.title max_lines: 2 draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13}}
                     }
                 }
-            }
+            } }
         }}
     }
 }

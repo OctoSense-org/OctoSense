@@ -22,7 +22,7 @@ use pacing::TickPacer;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use makepad_widgets::makepad_platform::shared_framebuf::aux_chan;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-use makepad_widgets::makepad_platform::thread::{Lane, TaskHandle};
+use makepad_widgets::makepad_platform::thread::{Class, TaskHandle};
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use std::sync::mpsc::Receiver;
 
@@ -534,7 +534,7 @@ impl MpRunView {
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        match cx.task_pool().submit(Lane::Heavy, move || {
+        match cx.task_pool().submit(Class::Background, move || {
             let result = listener.accept_host_endpoint().map_err(|err| err.to_string());
             let _ = tx.send(result);
         }) {

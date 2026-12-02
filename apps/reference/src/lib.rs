@@ -20,7 +20,6 @@ script_mod! {
         }
         description := Label {
             width: Fill
-            draw_text.wrap: Words
             text: "An app running inside OctoSense."
         }
         message := TextInput { width: Fill empty_text: "Type a message" }

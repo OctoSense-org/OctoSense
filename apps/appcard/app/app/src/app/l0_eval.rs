@@ -55,24 +55,25 @@ struct ProbeCache {
 impl ProbeCache {
     const CAPACITY: usize = 64;
 
-    fn slot(&mut self, expression: &str) -> usize {
+    /// Returns the slot and whether its previous expression was evicted.
+    fn slot(&mut self, expression: &str) -> (usize, bool) {
         if let Some(slot) = self.expressions.iter().position(|s| s == expression) {
-            return slot;
+            return (slot, false);
         }
         if self.expressions.len() < Self::CAPACITY {
             self.expressions.push(expression.to_owned());
-            return self.expressions.len() - 1;
+            return (self.expressions.len() - 1, false);
         }
         let slot = self.next_slot;
         self.next_slot = (slot + 1) % Self::CAPACITY;
         self.expressions[slot] = expression.to_owned();
-        slot
+        (slot, true)
     }
 }
 
 pub(super) fn probe_text(cx: &mut makepad_widgets::Cx, expression: &str) -> Option<String> {
     let mut cache = std::mem::take(cx.global::<ProbeCache>());
-    let slot = cache.slot(expression);
+    let (slot, evicted) = cache.slot(expression);
     let is_new = cache.vm.is_none();
     let mut vm = ScriptVm {
         host: makepad_widgets::makepad_script::ScriptHostOwner::host_context(cx),
@@ -81,6 +82,11 @@ pub(super) fn probe_text(cx: &mut makepad_widgets::Cx, expression: &str) -> Opti
     if is_new {
         makepad_widgets::splash::register_agent_module(&mut vm);
         octosense_l0_sys::install(&mut vm);
+    }
+    // The VM retains old bytecode when a source slot is replaced. Probes return
+    // strings, so collect obsolete bodies when the next eviction needs space.
+    if evicted && vm.bx.code.free_bodies.borrow().is_empty() {
+        vm.gc();
     }
     let value = eval_checked(
         &mut vm,
@@ -101,7 +107,7 @@ pub(super) fn probe_text(cx: &mut makepad_widgets::Cx, expression: &str) -> Opti
 /// produced a value. Native calls and parsing are outside the instruction budget.
 fn eval_checked(vm: &mut ScriptVm, script_mod: ScriptMod, limit: usize) -> Option<ScriptValue> {
     vm.capture_errors();
-    let value = vm.with_instruction_limit(limit, |vm| vm.eval(script_mod));
+    let value = vm.with_instruction_limit(limit as u64, |vm| vm.eval_transient(script_mod));
     let errors = vm.take_errors();
     (errors.is_empty() && !value.is_nil() && !value.is_err()).then_some(value)
 }

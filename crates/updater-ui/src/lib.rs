@@ -75,15 +75,15 @@ script_mod! {
         draw_bg.color: theme.color_bg_app
         flow: Down padding: 24 spacing: 18
         title := Label { text: "OctoSense Updates" draw_text.text_style.font_size: 25 }
-        current := Label { width: Fill text: "Reading this installation…" draw_text.wrap: Words }
+        current := Label { width: Fill text: "Reading this installation…" }
         ScrollYView {
             width: Fill height: Fill
             body := View {
                 width: Fill height: Fit flow: Down spacing: 16
                 channel := Button { height: 44 text: "Channel: Preview" }
-                source := Label { width: Fill text: "Official releases from OctoSense-org / OctoSense on GitHub." draw_text.wrap: Words }
-                status := Label { width: Fill text: "Check for an update when you are ready." draw_text.wrap: Words }
-                offer := Label { width: Fill text: "" draw_text.wrap: Words }
+                source := Label { width: Fill text: "Official releases from OctoSense-org / OctoSense on GitHub." }
+                status := Label { width: Fill text: "Check for an update when you are ready." }
+                offer := Label { width: Fill text: "" }
                 check := Button { width: Fill height: 44 text: "Check for updates" }
                 download := Button { width: Fill height: 44 text: "Download update" visible: false }
                 cancel := Button { width: Fill height: 44 text: "Cancel download" visible: false }
@@ -92,7 +92,7 @@ script_mod! {
                 permission := Button { width: Fill height: 44 text: "Allow updates in Android Settings" visible: false }
                 retry_install := Button { width: Fill height: 44 text: "Refresh installation status" visible: false }
                 notes := Button { width: Fill height: 44 text: "Release notes" visible: false }
-                detail := Label { width: Fill text: "Updates are downloaded and verified before you choose to install. Save your work before replacing or restarting OctoSense." draw_text.wrap: Words }
+                detail := Label { width: Fill text: "Updates are downloaded and verified before you choose to install. Save your work before replacing or restarting OctoSense." }
             }
         }
     }
