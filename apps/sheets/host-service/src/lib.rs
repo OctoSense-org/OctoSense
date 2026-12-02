@@ -52,7 +52,7 @@ struct Book {
     wb: Workbook,
     calc: Calc,
     /// `sheet.fill`'s compiled kernels, by canonical formula text.
-    kernels: HashMap<String, std::sync::Arc<makepad_script_compute::kernel::Kernel>>,
+    kernels: HashMap<String, makepad_script_compute::boundary::KernelRef>,
     /// The area it belongs to ([`owner`]): only calls in that area reach it.
     owner: PathBuf,
 }

@@ -101,7 +101,7 @@ pub(super) fn probe_text(cx: &mut makepad_widgets::Cx, expression: &str) -> Opti
 /// produced a value. Native calls and parsing are outside the instruction budget.
 fn eval_checked(vm: &mut ScriptVm, script_mod: ScriptMod, limit: usize) -> Option<ScriptValue> {
     vm.capture_errors();
-    let value = vm.with_instruction_limit(limit, |vm| vm.eval(script_mod));
+    let value = vm.with_instruction_limit(limit as u64, |vm| vm.eval(script_mod));
     let errors = vm.take_errors();
     (errors.is_empty() && !value.is_nil() && !value.is_err()).then_some(value)
 }

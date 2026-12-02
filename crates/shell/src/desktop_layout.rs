@@ -64,6 +64,19 @@ pub fn requested_size(size: Option<(f64, f64)>) -> Option<(f64, f64)> {
     size.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
 }
 
+/// A window its app asks to grow or shrink by `dw` x `dh` points (a view that
+/// opens a sidebar): the top left stays, the size keeps to the [`room`] above
+/// the dock and never below [`MIN_W`] x [`MIN_H`], and a window that would
+/// leave the room moves back in.
+pub fn resized(r: LRect, dw: f64, dh: f64, area: LRect, dock: f64) -> LRect {
+    let room = room(area, dock);
+    let w = (r.w + dw).min(room.w).max(MIN_W);
+    let h = (r.h + dh).min(room.h).max(MIN_H);
+    let x = r.x.min(room.x + room.w - w).max(room.x);
+    let y = r.y.min(room.y + room.h - h).max(room.y);
+    LRect::new(x, y, w, h)
+}
+
 impl DesktopWindows {
     /// The client's window, made at the default size if it has none: 72% of
     /// the desk's width and 76% of its height, at most 1000 x 720 points.
@@ -195,6 +208,23 @@ mod tests {
             ),
             LRect::new(230.0, 212.0, 300.0, 200.0)
         );
+    }
+    #[test]
+    fn a_window_its_app_resizes_keeps_its_corner_and_stays_in_the_room() {
+        let area = LRect::new(0.0, 30.0, 1400.0, 870.0);
+        // Grows from the top left.
+        let r = resized(LRect::new(100.0, 70.0, 252.0, 425.0), 300.0, 0.0, area, 0.0);
+        assert_eq!(r, LRect::new(100.0, 70.0, 552.0, 425.0));
+        // And back to where it was.
+        assert_eq!(resized(r, -300.0, 0.0, area, 0.0), LRect::new(100.0, 70.0, 252.0, 425.0));
+        // At the right edge it moves back in rather than leaving the room.
+        let r = resized(LRect::new(1200.0, 70.0, 180.0, 425.0), 200.0, 0.0, area, 0.0);
+        assert_eq!(r, LRect::new(1020.0, 70.0, 380.0, 425.0));
+        // Never larger than the room above a floating dock, never below the minimum.
+        let r = resized(LRect::new(0.0, 30.0, 1000.0, 800.0), 0.0, 900.0, area, 70.0);
+        assert_eq!((r.h, r.y), (800.0, 30.0));
+        let r = resized(LRect::new(10.0, 40.0, 100.0, 100.0), -500.0, -500.0, area, 0.0);
+        assert_eq!((r.w, r.h), (MIN_W, MIN_H));
     }
     #[test]
     fn without_a_hint_a_window_opens_at_the_default_size() {

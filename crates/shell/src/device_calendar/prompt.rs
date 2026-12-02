@@ -16,9 +16,9 @@ script_mod! {
         draw_bg +: {color:instance(#fff) pixel:fn(){return Pal.premul(self.color)}}
         Label{width:Fill height:Fit text:"Review device calendar" draw_text.color:#x172336 draw_text.text_style.font_size:22}
         ScrollYView{width:Fill height:Fill
-            details:=Label{width:Fill height:Fit text:"Loading calendar details…" draw_text.color:#x172336 draw_text.wrap:Words draw_text.text_style.font_size:16}
+            details:=Label{width:Fill height:Fit text:"Loading calendar details…" draw_text.color:#x172336 draw_text.text_style.font_size:16}
         }
-        status:=Label{width:Fill height:Fit text:"No changes are made until you approve." draw_text.color:#x526071 draw_text.wrap:Words}
+        status:=Label{width:Fill height:Fit text:"No changes are made until you approve." draw_text.color:#x526071}
         View{width:Fill height:48 spacing:12
             cancel:=ButtonFlat{width:Fill height:Fill text:"Close"}
             approve:=Button{width:Fill height:Fill text:"Approve" enabled:false}

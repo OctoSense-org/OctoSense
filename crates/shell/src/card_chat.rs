@@ -19,7 +19,6 @@ script_mod! {
                 }
                 body := Label {
                     width: Fill height: Fit
-                    draw_text.wrap: Words
                     draw_text.text_style: theme.font_regular{font_size: 15.0 line_spacing: 1.35}
                     draw_text.color: theme.color_text
                 }
@@ -30,7 +29,7 @@ script_mod! {
                 padding: 14
                 draw_bg +: {color: #3668e81c border_radius: 16}
                 speaker := Label {width: Fill height: Fit draw_text.text_style: theme.font_bold{font_size: 12}}
-                body := Label {width: Fill height: Fit draw_text.wrap: Words draw_text.text_style: theme.font_regular{font_size: 15 line_spacing: 1.4}}
+                body := Label {width: Fill height: Fit draw_text.text_style: theme.font_regular{font_size: 15 line_spacing: 1.4}}
             }
         }
         dock := View {

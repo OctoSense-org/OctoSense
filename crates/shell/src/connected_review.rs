@@ -103,12 +103,12 @@ script_mod! {
         }
         heading := Label {width: Fill height: Fit text: "Review reply" draw_text.color: #x172336 draw_text.text_style.font_size: 22}
         ScrollYView {width: Fill height: Fill flow: Down spacing: 12
-            account := Label {width: Fill height: Fit draw_text.color: #x526071 draw_text.wrap: Words}
-            recipient := Label {width: Fill height: Fit draw_text.color: #x172336 draw_text.wrap: Words}
-            subject := Label {width: Fill height: Fit draw_text.color: #x172336 draw_text.wrap: Words draw_text.text_style.font_size: 16}
-            message := Label {width: Fill height: Fit draw_text.color: #x172336 draw_text.wrap: Words draw_text.text_style.font_size: 15}
+            account := Label {width: Fill height: Fit draw_text.color: #x526071}
+            recipient := Label {width: Fill height: Fit draw_text.color: #x172336}
+            subject := Label {width: Fill height: Fit draw_text.color: #x172336 draw_text.text_style.font_size: 16}
+            message := Label {width: Fill height: Fit draw_text.color: #x172336 draw_text.text_style.font_size: 15}
         }
-        status := Label {width: Fill height: Fit text: "Check the recipient and the complete reply before sending." draw_text.color: #x526071 draw_text.wrap: Words}
+        status := Label {width: Fill height: Fit text: "Check the recipient and the complete reply before sending." draw_text.color: #x526071}
         View {width: Fill height: 48 spacing: 8
             cancel := ButtonFlat {width: Fill height: Fill text: "Back to editing"}
             approve := Button {width: Fill height: Fill text: "Approve & Send"}

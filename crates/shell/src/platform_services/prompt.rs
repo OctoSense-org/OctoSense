@@ -18,9 +18,9 @@ script_mod! {
         show_bg: true draw_bg +: {color: instance(#fff) pixel: fn(){return Pal.premul(self.color)}}
         title := Label {width: Fill height: Fit text: "Device permission" draw_text.color: #x172336 draw_text.text_style.font_size: 22}
         ScrollYView {width: Fill height: Fill flow: Down spacing: 16
-            details := Label {width: Fill height: Fit draw_text.color: #x172336 draw_text.wrap: Words draw_text.text_style.font_size: 16}
-            explanation := Label {width: Fill height: Fit text: "This grants this app access in OctoSense. Your operating system may ask separately. Other installed apps do not receive this consent." draw_text.color: #x526071 draw_text.wrap: Words}
-            status := Label {width: Fill height: Fit text: "Choose Continue to review the operating system permission." draw_text.color: #x526071 draw_text.wrap: Words}
+            details := Label {width: Fill height: Fit draw_text.color: #x172336 draw_text.text_style.font_size: 16}
+            explanation := Label {width: Fill height: Fit text: "This grants this app access in OctoSense. Your operating system may ask separately. Other installed apps do not receive this consent." draw_text.color: #x526071}
+            status := Label {width: Fill height: Fit text: "Choose Continue to review the operating system permission." draw_text.color: #x526071}
         }
         View {width: Fill height: 48 spacing: 12
             cancel := ButtonFlat {width: Fill height: Fill text: "Not now"}

@@ -576,6 +576,16 @@ fn apply_module_style(vm: &mut ScriptVm, sheet: &desktop_style::StyleSheet) {
          mod.prelude.widgets = {{..mod._octosense_prelude_before_style, ..mod.prelude.widgets}}\n\
          mod._octosense_widgets_before_style = nil\n\
          mod._octosense_prelude_before_style = nil\n", inherited.widgets);
+    // A module runs in a Splash isolate whose UI registers lazily, on the sheet of
+    // the VM that allocated it (the shell's own, Omarchy's). That registration runs
+    // inside the reload below and installs its sheet over this one, so it takes this
+    // module sheet as it stands: a Card app's isolate inherits it from here, and the
+    // lines added above only work in a VM whose library is already registered.
+    makepad_widgets::widget_async::set_pending_isolate_sheet(vm, sheet);
+    // Register that UI now, on the module sheet. A sheet the host installs on a
+    // lazy isolate is the one its registration wears, and the lines added above
+    // need the library in place, so they go on only once it is.
+    vm.expand_lazy_key(id!(widgets));
     desktop_style::install(vm, inherited);
     vm.with_reload(|vm| {
         script_eval!(vm, { mod.res = {crate_resource: mod.prelude.widgets.crate_resource} });
@@ -583,6 +593,11 @@ fn apply_module_style(vm: &mut ScriptVm, sheet: &desktop_style::StyleSheet) {
         desktop_style::apply_widgets(vm);
         script_eval!(vm, { mod.res = nil });
     });
+    // What an isolate allocated from this one inherits (a Card app's): the module
+    // sheet as it stands. Its registration loads the fonts through its own loader,
+    // and the lines added above need a library already in place, which a fresh
+    // isolate's registration does not have yet.
+    desktop_style::install(vm, sheet.clone());
 }
 
 /// Point the preludes' `theme` at `mod.theme` again, right before a module

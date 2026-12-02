@@ -3034,6 +3034,24 @@ impl App {
                         self.update_bar(cx);
                     }
                 }
+                WindowRequest::Resize { by } => {
+                    // A phone has no windows; a window that fills something
+                    // keeps its place until the person leaves that.
+                    let state = self.state_mut();
+                    if state.style.target.mobile() || !state.layout.desktop.enabled {
+                        continue;
+                    }
+                    let Some(window) = state.layout.desktop.get(owner) else { continue };
+                    if window.maximized || window.fullscreen || window.snap.is_some() {
+                        continue;
+                    }
+                    let rect = window.rect;
+                    let area = self.desk_area(cx);
+                    let dock = self.dock_overlay(cx, area);
+                    let rect = desktop_layout::resized(rect, by.x, by.y, area, dock);
+                    self.state_mut().layout.set_float_rect(owner, rect);
+                    self.redraw_all(cx);
+                }
             }
         }
     }

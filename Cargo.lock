@@ -7908,12 +7908,10 @@ version = "0.1.0"
 dependencies = [
  "makepad-ai-hub",
  "makepad-base64",
- "makepad-core-util",
  "makepad-micro-serde",
  "makepad-platform",
  "makepad-remote",
  "makepad-strict-json",
- "makepad-zune-png",
 ]
 
 [[package]]
@@ -7953,7 +7951,6 @@ version = "0.1.0"
 dependencies = [
  "makepad-ai-hub",
  "makepad-ai-services",
- "makepad-image-decode",
  "makepad-strict-json",
  "makepad-widgets",
  "makepad-widgets-tweaker",
@@ -8201,13 +8198,16 @@ version = "2.0.0"
 dependencies = [
  "fxhash 0.2.1",
  "makepad-font-core",
- "makepad-image-decode",
+ "makepad-gif",
  "makepad-live-id",
  "makepad-math",
  "makepad-platform",
  "makepad-svg",
+ "makepad-webp",
+ "makepad-zune-bmp",
  "makepad-zune-jpeg",
  "makepad-zune-png",
+ "makepad-zune-qoi",
  "rustybuzz 0.18.0",
  "ttf-parser 0.24.1",
  "unicode-bidi 0.3.18",
@@ -8291,7 +8291,6 @@ dependencies = [
  "makepad-gpu-trace",
  "makepad-jni-sys 0.4.0",
  "makepad-key-code",
- "makepad-lock-free",
  "makepad-math",
  "makepad-micro-serde",
  "makepad-objc-sys",
@@ -8310,18 +8309,6 @@ name = "makepad-html"
 version = "1.0.0"
 dependencies = [
  "makepad-live-id",
-]
-
-[[package]]
-name = "makepad-image-decode"
-version = "0.1.0"
-dependencies = [
- "makepad-gif",
- "makepad-webp",
- "makepad-zune-bmp",
- "makepad-zune-jpeg",
- "makepad-zune-png",
- "makepad-zune-qoi",
 ]
 
 [[package]]
@@ -8380,10 +8367,6 @@ version = "0.1.0"
 dependencies = [
  "makepad-filesystem-watcher",
 ]
-
-[[package]]
-name = "makepad-lock-free"
-version = "0.1.0"
 
 [[package]]
 name = "makepad-math"
@@ -8475,8 +8458,6 @@ dependencies = [
  "makepad-jni-sys 0.4.0",
  "makepad-key-code",
  "makepad-live-reload-core",
- "makepad-lock-free",
- "makepad-micro-serde",
  "makepad-network",
  "makepad-objc-sys",
  "makepad-platform-video",
@@ -8490,7 +8471,6 @@ dependencies = [
  "makepad-stack",
  "makepad-studio-protocol",
  "makepad-tsdf",
- "makepad-tween",
  "makepad-vulkan",
  "makepad-wasm-bridge",
  "makepad-web-manifest",
@@ -8599,6 +8579,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "makepad-script-compute-sched"
+version = "1.0.0"
+dependencies = [
+ "makepad-script-compute",
+]
+
+[[package]]
 name = "makepad-script-derive"
 version = "1.0.0"
 dependencies = [
@@ -8677,7 +8664,10 @@ dependencies = [
 name = "makepad-terminal"
 version = "0.0.1"
 dependencies = [
+ "makepad-ai-services",
  "makepad-app-terminal",
+ "makepad-widgets",
+ "makepad-wm-api",
 ]
 
 [[package]]
@@ -8781,6 +8771,7 @@ dependencies = [
  "makepad-draw",
  "makepad-jobs",
  "makepad-tween",
+ "serde_json",
  "ttf-parser 0.24.1",
  "unicode-segmentation 1.12.0",
 ]
@@ -10419,7 +10410,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-contract"
 version = "1.12.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=a85b289633215cbc36def8816af52e962608d2b5#a85b289633215cbc36def8816af52e962608d2b5"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=63f73c25978fbb6f843e8ebc4a9339e053670d6d#63f73c25978fbb6f843e8ebc4a9339e053670d6d"
 dependencies = [
  "blake3",
  "serde",
@@ -10430,7 +10421,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-hub"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=a85b289633215cbc36def8816af52e962608d2b5#a85b289633215cbc36def8816af52e962608d2b5"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=63f73c25978fbb6f843e8ebc4a9339e053670d6d#63f73c25978fbb6f843e8ebc4a9339e053670d6d"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -10457,7 +10448,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-hub-app"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=a85b289633215cbc36def8816af52e962608d2b5#a85b289633215cbc36def8816af52e962608d2b5"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=63f73c25978fbb6f843e8ebc4a9339e053670d6d#63f73c25978fbb6f843e8ebc4a9339e053670d6d"
 dependencies = [
  "makepad-app-module",
  "makepad-widgets",
@@ -10485,7 +10476,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-policy"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=a85b289633215cbc36def8816af52e962608d2b5#a85b289633215cbc36def8816af52e962608d2b5"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=63f73c25978fbb6f843e8ebc4a9339e053670d6d#63f73c25978fbb6f843e8ebc4a9339e053670d6d"
 dependencies = [
  "makepad-widgets",
  "octosense-app-contract",
@@ -10508,7 +10499,7 @@ dependencies = [
 [[package]]
 name = "octosense-appstore"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=a85b289633215cbc36def8816af52e962608d2b5#a85b289633215cbc36def8816af52e962608d2b5"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=63f73c25978fbb6f843e8ebc4a9339e053670d6d#63f73c25978fbb6f843e8ebc4a9339e053670d6d"
 dependencies = [
  "makepad-app-module",
  "makepad-widgets",
@@ -10811,6 +10802,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "octosense-process-apps"
+version = "0.1.0"
+dependencies = [
+ "makepad-calculator",
+ "makepad-clock",
+ "makepad-notes",
+ "makepad-reminders",
+ "makepad-sheets",
+ "makepad-terminal",
+ "makepad-weather",
+ "octosense-reference",
+]
+
+[[package]]
 name = "octosense-reference"
 version = "0.1.0"
 dependencies = [
@@ -10829,6 +10834,7 @@ dependencies = [
  "gridcraft-model",
  "gridcraft-xlsx",
  "makepad-script-compute",
+ "makepad-script-compute-sched",
  "octosense-appstore",
  "octosense-engine-area",
  "octosense-skill-gen",

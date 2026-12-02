@@ -889,7 +889,7 @@ pub fn handle_event(cx: &mut Cx, event: &Event) {
         let fail_id = id.clone();
         let sender = outcomes().sender.clone();
         let task = cx.task_pool().submit_named(
-            makepad_widgets::makepad_platform::thread::Lane::Heavy,
+            makepad_widgets::makepad_platform::thread::Class::Background,
             "device_calendar",
             move || {
                 let _worker = NativeWorker;

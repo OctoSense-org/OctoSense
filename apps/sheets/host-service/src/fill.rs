@@ -13,12 +13,12 @@
 //! f64 kernel 2.9 ms on 8 threads — values agreeing to 1e-9.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_formula::{BinOp, Expr, RefKind, Reference, UnOp};
 use gridcraft_model::Workbook;
-use makepad_script_compute::kernel::{self, Kernel};
+use makepad_script_compute::{boundary::KernelRef, kernel};
+use makepad_script_compute_sched::kernel::KernelExt;
 
 /// Rows a single fill may compute (the service's one-call bound).
 pub const MAX_FILL_ROWS: usize = 2_000_000;
@@ -170,7 +170,7 @@ pub fn column_f64(wb: &Workbook, sheet: usize, col: u32, rows: usize) -> Vec<f64
 }
 
 /// Runs a compiled fill kernel over `rows` elements.
-pub fn run(kernel: &Arc<Kernel>, inputs: &[Vec<f64>], rows: usize) -> Result<Vec<f64>, String> {
+pub fn run(kernel: &KernelRef, inputs: &[Vec<f64>], rows: usize) -> Result<Vec<f64>, String> {
     let words: Vec<Vec<u32>> = inputs.iter().map(|v| pack(v)).collect();
     let mut outw = vec![0u32; rows * 2];
     let mut call = kernel.call();
@@ -186,7 +186,7 @@ pub fn run(kernel: &Arc<Kernel>, inputs: &[Vec<f64>], rows: usize) -> Result<Vec
 }
 
 /// Compiles a lowered formula (the caller caches by formula text).
-pub fn compile(l: &Lowered) -> Result<Arc<Kernel>, String> {
+pub fn compile(l: &Lowered) -> Result<KernelRef, String> {
     kernel::compile(&kernel_source(l)).map_err(|e| e.first().map(|e| e.message.clone()).unwrap_or_else(|| "kernel compile failed".into()))
 }
 
