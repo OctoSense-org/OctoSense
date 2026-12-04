@@ -224,16 +224,20 @@ impl Drop for Rig {
 fn embeddings() -> Value {
     json!({"data":[{"index":0,"embedding":[0.25,-0.5,1.0]}],"model":"private-model","usage":{"total_tokens":3}})
 }
-fn png() -> String {
+fn png_sized(width: u32, height: u32) -> String {
     let mut bytes = Vec::new();
     {
-        let mut e = png::Encoder::new(&mut bytes, 512, 512);
+        let mut e = png::Encoder::new(&mut bytes, width, height);
         e.set_color(png::ColorType::Grayscale);
         e.set_depth(png::BitDepth::Eight);
         let mut w = e.write_header().unwrap();
-        w.write_image_data(&vec![120; 512 * 512]).unwrap();
+        w.write_image_data(&vec![120; (width * height) as usize])
+            .unwrap();
     }
     STANDARD.encode(bytes)
+}
+fn png() -> String {
+    png_sized(512, 512)
 }
 
 #[test]
@@ -775,4 +779,153 @@ fn video_submission_expiring_during_provider_request_fails_without_poisoning_job
             .unwrap()["status"],
         "queued"
     );
+}
+
+#[test]
+fn gemini_image_routes_fast_and_strong_uses_api_key_header_and_maps_aspect_ratio() {
+    let rig = Rig::new("gemini");
+    let capabilities = rig.call("capabilities", json!({})).unwrap();
+    assert_eq!(
+        capabilities["configured"],
+        json!({"image":true,"audio":false,"video":false,"embeddings":false})
+    );
+    // Include an intermediate thought image and text part before the final portrait image.
+    rig.fake.json(
+        200,
+        json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"thought": true, "inlineData": {"mimeType": "image/png", "data": png_sized(64, 64)}},
+                        {"text": "Generated mockup"},
+                        {"inlineData": {"mimeType": "image/png", "data": png_sized(896, 1344)}}
+                    ]
+                }
+            }]
+        }),
+    );
+    let fast = rig
+        .call(
+            "image",
+            json!({"prompt":"Synthetic iOS phone screen mockup","size":"1024x1536"}),
+        )
+        .unwrap();
+    assert_eq!(fast["width"], 896);
+    assert_eq!(fast["height"], 1344);
+    assert_eq!(fast["format"], "png");
+    assert_eq!(fast["mime"], "image/png");
+    assert!(STANDARD
+        .decode(fast["b64_json"].as_str().unwrap())
+        .unwrap()
+        .starts_with(b"\x89PNG"));
+    for private in [KEY, "gemini", "google"] {
+        assert!(!fast.to_string().to_ascii_lowercase().contains(private));
+    }
+
+    rig.fake.json(
+        200,
+        json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"inline_data": {"mime_type": "image/png", "data": png_sized(1248, 832)}}
+                    ]
+                }
+            }]
+        }),
+    );
+    let strong = rig
+        .call(
+            "image",
+            json!({"prompt":"Synthetic landscape card","size":"1536x1024","output":{"class":"strong"}}),
+        )
+        .unwrap();
+    assert_eq!(strong["width"], 1248);
+    assert_eq!(strong["height"], 832);
+    assert_eq!(strong["meta"]["class"], "strong");
+
+    let seen = rig.fake.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(
+        seen[0].url,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent"
+    );
+    assert!(seen[0]
+        .headers
+        .iter()
+        .any(|(k, v)| k == "x-goog-api-key" && v == KEY));
+    assert!(!seen[0].headers.iter().any(|(k, _)| k == "Authorization"));
+    assert!(!seen[0].url.contains(KEY));
+    assert_eq!(
+        seen[0].body["generationConfig"]["responseModalities"],
+        json!(["IMAGE"])
+    );
+    assert_eq!(
+        seen[0].body["generationConfig"]["imageConfig"]["aspectRatio"],
+        "2:3"
+    );
+    assert_eq!(
+        seen[1].url,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent"
+    );
+    assert_eq!(
+        seen[1].body["generationConfig"]["imageConfig"]["aspectRatio"],
+        "3:2"
+    );
+}
+
+#[test]
+fn gemini_alias_normalizes_openai_base_url_refuses_seed_and_rejects_wrong_orientation() {
+    let rig = Rig::new("google");
+    rig.config.0.lock().unwrap()[0].provider.base_url =
+        Some("https://proxy.example.com/gemini/v1beta/openai/".into());
+    assert!(rig
+        .call("image", json!({"prompt":"Synthetic","seed":7}))
+        .unwrap_err()
+        .starts_with("bad_request:"));
+    assert_eq!(rig.fake.count(), 0);
+
+    // Request portrait (2:3), return landscape (1248x832) -> must fail closed.
+    rig.fake.json(
+        200,
+        json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"inlineData": {"mimeType": "image/png", "data": png_sized(1248, 832)}}
+                    ]
+                }
+            }]
+        }),
+    );
+    assert!(rig
+        .call("image", json!({"prompt":"Portrait screen","size":"1024x1536"}))
+        .unwrap_err()
+        .starts_with("invalid_output:"));
+    let seen = rig.fake.seen.lock().unwrap();
+    assert_eq!(
+        seen[0].url,
+        "https://proxy.example.com/gemini/v1beta/models/gemini-2.5-flash-image:generateContent"
+    );
+}
+
+#[test]
+fn openai_image_uses_gpt_image_2_and_maps_quality_by_class() {
+    let rig = Rig::new("openai");
+    rig.fake.json(200, json!({"data":[{"b64_json": png_sized(1024, 1536)}]}));
+    let reply = rig
+        .call(
+            "image",
+            json!({"prompt":"Synthetic portrait mockup","size":"1024x1536","class":"fast"}),
+        )
+        .unwrap();
+    assert_eq!(reply["width"], 1024);
+    assert_eq!(reply["height"], 1536);
+    assert_eq!(reply["format"], "png");
+    let seen = rig.fake.seen.lock().unwrap();
+    assert_eq!(seen[0].url, "https://api.openai.com/v1/images/generations");
+    assert_eq!(seen[0].body["model"], "gpt-image-2");
+    assert_eq!(seen[0].body["quality"], "low");
+    assert_eq!(seen[0].body["size"], "1024x1536");
 }

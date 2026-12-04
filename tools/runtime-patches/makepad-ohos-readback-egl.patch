@@ -1,0 +1,51 @@
+diff --git a/platform/src/os/linux/opengl.rs b/platform/src/os/linux/opengl.rs
+index b76a389a7..72bc606a6 100644
+--- a/platform/src/os/linux/opengl.rs
++++ b/platform/src/os/linux/opengl.rs
+@@ -4206,6 +4206,19 @@ macro_rules! resolve {
+                         std::mem::transmute::<*mut std::ffi::c_void, $ty>(pointer)
+                     }};
+                 }
++                // eglGetCurrentContext is core EGL: Android and OpenHarmony
++                // eglGetProcAddress may resolve extension entry points only,
++                // so take it from libEGL when already loaded.
++                let current = display
++                    .libegl
++                    .eglGetCurrentContext
++                    .map_or_else(
++                        || get_proc(c"eglGetCurrentContext".as_ptr()),
++                        |f| f as *mut std::ffi::c_void,
++                    );
++                if current.is_null() {
++                    return Err(ReadbackError::UnsupportedBackend);
++                }
+                 *functions = Some(GlReadbackFunctions {
+                     framebuffer_status: resolve!(
+                         c"glCheckFramebufferStatus",
+@@ -4217,7 +4230,10 @@ macro_rules! resolve {
+                         unsafe extern "C" fn(GlSync, u32, u64) -> u32
+                     ),
+                     delete: resolve!(c"glDeleteSync", unsafe extern "C" fn(GlSync)),
+-                    current: resolve!(c"eglGetCurrentContext", unsafe extern "C" fn() -> GlSync),
++                    current: std::mem::transmute::<
++                        *mut std::ffi::c_void,
++                        unsafe extern "C" fn() -> GlSync,
++                    >(current),
+                     integer: resolve!(c"glGetIntegerv", unsafe extern "C" fn(u32, *mut i32)),
+                     map: resolve!(
+                         c"glMapBufferRange",
+@@ -4557,7 +4573,13 @@ pub(crate) fn allocated_bytes(&self, cx: &Cx) -> Option<u64> {
+         let get_proc = display.libegl.eglGetProcAddress?;
+         let gl = &display.libgl;
+         unsafe {
+-            let current = get_proc(c"eglGetCurrentContext".as_ptr());
++            let current = display
++                .libegl
++                .eglGetCurrentContext
++                .map_or_else(
++                    || get_proc(c"eglGetCurrentContext".as_ptr()),
++                    |f| f as *mut std::ffi::c_void,
++                );
+             if current.is_null() {
+                 return None;
+             }

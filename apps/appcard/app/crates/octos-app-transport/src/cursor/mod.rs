@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 
-use octos_core::{SessionKey, ui_protocol::UiCursor};
+use octos_core::SessionKey;
+use octos_ui_protocol::ui_protocol::UiCursor;
 
 /// In-memory `SessionKey → UiCursor`, optionally write-through to a durable
 /// [`CursorPersist`] backend. A fresh store is hydrated from the backend via

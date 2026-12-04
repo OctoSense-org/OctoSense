@@ -1264,6 +1264,11 @@ impl ShellSystemChat {
             self.copy_item(cx, item);
             return Outcome::Taken;
         }
+        let release_ime = matches!(hit, Hit::Close | Hit::OpenProviders | Hit::OpenSettings)
+            || (hit == Hit::Send && !self.mac.active && self.screen.size.x < FULL_SCREEN_BELOW);
+        if release_ime {
+            self.dismiss_keyboard(cx);
+        }
         let outcome = act(source, hit);
         self.redraw(cx);
         outcome
@@ -1381,7 +1386,17 @@ impl ShellSystemChat {
             Event::TextInput(t) => {
                 let taken = self.source().text_input(t);
                 // What the input method sent is what it holds already.
-                self.ime_text = Some(self.source().draft());
+                let draft = self.source().draft();
+                if taken
+                    && !self.mac.active
+                    && self.screen.size.x < FULL_SCREEN_BELOW
+                    && t.input.contains('\n')
+                    && draft.is_empty()
+                {
+                    self.dismiss_keyboard(cx);
+                } else {
+                    self.ime_text = Some(draft);
+                }
                 self.redraw(cx);
                 taken
             }
@@ -1394,12 +1409,27 @@ impl ShellSystemChat {
         !self.area.is_empty() && cx.has_key_focus(self.area)
     }
 
-    /// Give up the key focus (the pane closed).
+    /// Give up the key focus (the pane closed). Guarded by focus ownership so
+    /// passive closed redraws never dismiss another app's keyboard.
     pub fn release_keyboard(&mut self, cx: &mut Cx) {
         if !self.area.is_empty() && cx.has_key_focus(self.area) {
             cx.set_key_focus(Area::Empty);
             cx.hide_text_ime();
+            cx.text_ime_was_dismissed();
         }
+        self.ime_text = None;
+    }
+
+    /// Explicitly dismiss the soft keyboard on an active pane transition
+    /// (`Close`, `OpenProviders`, `OpenSettings`, or mobile submit) even if
+    /// another surface (such as a Studio preview) took key focus while the
+    /// platform IME stayed visible.
+    fn dismiss_keyboard(&mut self, cx: &mut Cx) {
+        if !self.area.is_empty() && cx.has_key_focus(self.area) {
+            cx.set_key_focus(Area::Empty);
+        }
+        cx.hide_text_ime();
+        cx.text_ime_was_dismissed();
         self.ime_text = None;
     }
 
@@ -1556,8 +1586,9 @@ impl ShellSystemChat {
         let draft = source.draft();
         let hover = self.hover;
 
-        // Header.
-        let mut y = pane.pos.y + PAD;
+        // Header (below the status-bar safe area on edge-to-edge mobile displays).
+        let top_inset = if full { cx.display_context.safe_area_insets.top } else { 0.0 };
+        let mut y = pane.pos.y + top_inset + PAD;
         {
             let mut b = Buttons { d: &mut self.d, tok, hover };
             let close_w = b.width(cx, "Close");
@@ -1871,6 +1902,11 @@ fn act(source: Source, hit: Hit) -> Outcome {
 
 impl Widget for ShellSystemChat {
     fn draw_walk(&mut self, cx: &mut Cx2d, _scope: &mut Scope, walk: Walk) -> DrawStep {
+        if !self.source().is_open() {
+            // Closed with the keyboard: release BEFORE end_turtle_with_area
+            // replaces `self.area` with an empty/new turtle area.
+            self.release_keyboard(cx);
+        }
         self.keep_blinking(cx);
         cx.begin_turtle(walk, self.layout);
         let mut screen = visible(cx.turtle().rect(), cx.current_pass_size());

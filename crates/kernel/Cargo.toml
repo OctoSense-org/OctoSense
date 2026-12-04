@@ -34,6 +34,7 @@ octosense-llm-config = { workspace = true }
 # `UI_PROTOCOL_STDIO_DEFAULT_FEATURES`: the feature set native consumers keep
 # when Talk to Octos moves them from the stdio pipe to the WebSocket.
 octos-core = { workspace = true }
+octos-ui-protocol = { workspace = true }
 
 # OpenHarmony denies exec from HAP native libraries: the canonical core is
 # linked into the app and served over an in-memory pipe. Same single octos

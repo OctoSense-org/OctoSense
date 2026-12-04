@@ -115,8 +115,37 @@ pub fn effective_base_url(provider: &Provider) -> Option<String> {
         .or_else(|| registry::lookup(&provider.family).and_then(|f| f.default_base_url).map(str::to_string))
 }
 
+/// True when `provider` targets OpenAI's official API with a model whose
+/// Chat Completions surface rejects legacy `max_tokens`/`temperature` params
+/// and should speak the Responses API instead.
+fn is_official_openai_responses_model(family: &str, base: &str, model: Option<&str>) -> bool {
+    if family != "openai" {
+        return false;
+    }
+    if !base.trim().trim_end_matches('/').eq_ignore_ascii_case("https://api.openai.com/v1") {
+        return false;
+    }
+    let Some(model) = model else { return false };
+    let m = model.trim().to_ascii_lowercase();
+    m.starts_with("gpt-6") || m.starts_with("gpt-5") || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4")
+}
+
+/// True when `octos-llm` does not yet auto-detect the Responses API from the
+/// model name alone (`gpt-6*`), so the saved profile must record
+/// `api_type = "responses"` explicitly.
+fn needs_explicit_responses_api_type(family: &str, base: &str, model: Option<&str>) -> bool {
+    if family != "openai" {
+        return false;
+    }
+    if !base.trim().trim_end_matches('/').eq_ignore_ascii_case("https://api.openai.com/v1") {
+        return false;
+    }
+    model.is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("gpt-6"))
+}
+
 /// The protocol a route speaks when it names none: Anthropic for Anthropic
-/// and the Anthropic-compatible endpoints octos defaults to, else OpenAI.
+/// and the Anthropic-compatible endpoints octos defaults to, Responses for
+/// newer official OpenAI reasoning/GPT-5+/GPT-6+ models, else OpenAI.
 pub fn effective_api_type(provider: &Provider) -> ApiType {
     if let Some(t) = provider.api_type {
         return t;
@@ -125,6 +154,8 @@ pub fn effective_api_type(provider: &Provider) -> ApiType {
     let base = effective_base_url(provider).unwrap_or_default();
     if family == "anthropic" || base.trim_end_matches('/').ends_with("/anthropic") {
         ApiType::Anthropic
+    } else if is_official_openai_responses_model(family, &base, effective_model(provider).as_deref()) {
+        ApiType::Responses
     } else {
         ApiType::OpenAi
     }
@@ -210,6 +241,12 @@ pub fn provider_from(family: &str, model: &str, base_url: &str, api_type: &str) 
     let mut p = Provider::new(family.id, (!model.is_empty()).then(|| model.to_string()));
     p.base_url = (!base_url.is_empty()).then(|| base_url.to_string());
     p.api_type = api_type;
+    if p.api_type.is_none() {
+        let eff_base = effective_base_url(&p).unwrap_or_default();
+        if needs_explicit_responses_api_type(family.id, &eff_base, p.model.as_deref()) {
+            p.api_type = Some(ApiType::Responses);
+        }
+    }
     if p.base_url.is_none() && family.default_base_url.is_none() {
         return Err(format!("{} needs a base URL.", family.label));
     }
@@ -543,6 +580,18 @@ mod tests {
         assert_eq!(effective_api_type(&p("anthropic")), ApiType::Anthropic);
         assert_eq!(effective_api_type(&p("zai-coding")), ApiType::Anthropic);
         assert_eq!(effective_api_type(&p("openai")), ApiType::OpenAi);
+
+        let gpt5 = Provider::new("openai", Some("gpt-5.4".into()));
+        assert_eq!(effective_api_type(&gpt5), ApiType::Responses);
+
+        let astra = provider_from("openai", "gpt-6.2-astra", "", "").unwrap();
+        assert_eq!(astra.api_type, Some(ApiType::Responses));
+        assert_eq!(effective_api_type(&astra), ApiType::Responses);
+
+        // Custom OpenAI-compatible proxies keep their explicit/default protocol.
+        let proxy = provider_from("openai", "gpt-6.2-astra", "http://127.0.0.1:8080/v1", "").unwrap();
+        assert_eq!(proxy.api_type, None);
+        assert_eq!(effective_api_type(&proxy), ApiType::OpenAi);
     }
 
     #[test]

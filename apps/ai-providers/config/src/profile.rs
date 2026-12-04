@@ -278,6 +278,18 @@ fn selection_json(p: &Provider, old: Option<&Value>) -> Value {
     } else {
         sel.insert("route".into(), Value::Object(route));
     }
+    // OpenAI GPT-6+ models on the Responses API reject `reasoning.effort = "none"`,
+    // which embedded `octos` otherwise injects when a selection omits `reasoning_effort`.
+    // Seed `"low"` unless the selection already has an explicit non-`"none"` effort.
+    if same_family(&p.family, "openai")
+        && p.api_type == Some(ApiType::Responses)
+        && p.model.as_deref().is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("gpt-6"))
+    {
+        let needs_effort = matches!(sel.get("reasoning_effort").and_then(Value::as_str), None | Some("") | Some("none"));
+        if needs_effort {
+            sel.insert("reasoning_effort".into(), Value::from("low"));
+        }
+    }
     Value::Object(sel)
 }
 
@@ -519,5 +531,25 @@ mod tests {
         assert!(is_keychain_marker("keychain:"));
         assert!(is_keychain_marker("keychain:VERTEX_SA_JSON::_main"));
         assert!(!is_keychain_marker("sk-abc"));
+    }
+
+    #[test]
+    fn openai_gpt6_responses_seeds_low_reasoning_effort_and_preserves_override() {
+        let d = tmpdir("gpt6_effort");
+        let path = d.join("_main.json");
+        let mut astra = Provider::new("openai", Some("gpt-6.2-astra".into()));
+        astra.api_type = Some(ApiType::Responses);
+        save_merge(&path, &ProviderSet { primary: Some(astra.clone()), fallbacks: vec![] }, &BTreeMap::new()).unwrap();
+        let v = read(&path);
+        assert_eq!(v["config"]["llm"]["primary"]["route"]["api_type"], "responses");
+        assert_eq!(v["config"]["llm"]["primary"]["reasoning_effort"], "low");
+
+        // An explicit non-"none" preference in the profile is preserved on re-save.
+        let mut edited = v;
+        edited["config"]["llm"]["primary"]["reasoning_effort"] = Value::from("high");
+        std::fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        save_merge(&path, &ProviderSet { primary: Some(astra), fallbacks: vec![] }, &BTreeMap::new()).unwrap();
+        assert_eq!(read(&path)["config"]["llm"]["primary"]["reasoning_effort"], "high");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

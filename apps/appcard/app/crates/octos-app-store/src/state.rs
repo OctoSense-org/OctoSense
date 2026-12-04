@@ -13,9 +13,9 @@ use crate::tasks::{Task, ToolCall, ToolCallId};
 use crate::toasts::{Toast, ToastKind, ToastQueue};
 use crate::turns::Turn;
 use chrono::Utc;
-use octos_core::app_ui::AppUiBackendEvent as UiNotification;
+use octos_ui_protocol::app_ui::AppUiBackendEvent as UiNotification;
 // see octos-core ui_protocol.rs:62 (UiCursor), :69 (TurnId)
-use octos_core::ui_protocol::{TaskRuntimeState, TurnId, UiContextState, UiCursor};
+use octos_ui_protocol::ui_protocol::{TaskRuntimeState, TurnId, UiContextState, UiCursor};
 use octos_core::{SessionKey, TaskId};
 use std::collections::HashMap;
 
@@ -349,9 +349,9 @@ fn apply_protocol(state: &mut AppState, cursor: Option<UiCursor>, n: UiNotificat
             // non-surfaced case.
             state.approvals.decided(&e.approval_id, e.decision.clone());
             let label = match &e.decision {
-                octos_core::ui_protocol::ApprovalDecision::Approve => "Auto-approved",
-                octos_core::ui_protocol::ApprovalDecision::Deny => "Auto-denied",
-                octos_core::ui_protocol::ApprovalDecision::Unknown(s) => {
+                octos_ui_protocol::ui_protocol::ApprovalDecision::Approve => "Auto-approved",
+                octos_ui_protocol::ui_protocol::ApprovalDecision::Deny => "Auto-denied",
+                octos_ui_protocol::ui_protocol::ApprovalDecision::Unknown(s) => {
                     // Forward-compat: unrecognised decision string — show
                     // raw value so the user can see why.
                     state.toasts.push(Toast::new(
@@ -553,7 +553,7 @@ mod tests {
     use crate::toasts::ToastKind;
     use crate::turns::TurnStatus;
     use chrono::DateTime;
-    use octos_core::ui_protocol::{
+    use octos_ui_protocol::ui_protocol::{
         ApprovalCancelledEvent, ApprovalDecidedEvent, ApprovalDecision, ApprovalId,
         ApprovalRequestedEvent, MessageDeltaEvent, ReplayLossyEvent, TaskRuntimeState,
         TaskUpdatedEvent, ToolCompletedEvent, ToolStartedEvent, TurnCompletedEvent,
@@ -855,7 +855,7 @@ mod tests {
     /// with the latest `progress_pct` and updates active task summaries.
     #[test]
     fn progress_updated_forwards_pct_and_summary() {
-        use octos_core::ui_protocol::{
+        use octos_ui_protocol::ui_protocol::{
             ProgressUpdatedEvent, UiProgressMetadata,
         };
         let mut s = AppState::new();
@@ -901,7 +901,7 @@ mod tests {
     /// pre-existing card as Decided so the UI doesn't keep showing buttons.
     #[test]
     fn approval_auto_resolved_toasts_and_decides() {
-        use octos_core::ui_protocol::{
+        use octos_ui_protocol::ui_protocol::{
             ApprovalAutoResolvedEvent, ApprovalRequestedEvent,
         };
         let mut s = AppState::new();

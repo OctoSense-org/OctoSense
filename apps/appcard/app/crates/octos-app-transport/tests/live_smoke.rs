@@ -27,7 +27,7 @@ use octos_app_transport::{
     TransportConfig, TransportEvent, ws,
 };
 use octos_core::SessionKey;
-use octos_core::ui_protocol::{
+use octos_ui_protocol::ui_protocol::{
     InputItem, SessionOpenParams, TurnId, TurnStartParams, UiNotification, methods,
 };
 use url::Url;

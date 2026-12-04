@@ -326,10 +326,13 @@ impl Context {
             return Err(cancelled());
         }
         let body = body.map(|v| v.to_string());
-        let headers = vec![
-            ("Authorization".into(), format!("Bearer {}", route.key)),
-            ("Content-Type".into(), "application/json".into()),
-        ];
+        let auth = match route.vendor {
+            wire::Vendor::Gemini => ("x-goog-api-key".into(), route.key.clone()),
+            wire::Vendor::OpenAi | wire::Vendor::MiniMax => {
+                ("Authorization".into(), format!("Bearer {}", route.key))
+            }
+        };
+        let headers = vec![auth, ("Content-Type".into(), "application/json".into())];
         let (status, bytes) = self.host.media.transport.request(method, &format!("{}{}", route.base, suffix), &headers, body.as_deref())
             .map_err(|_| Refusal::new(Code::Provider, "The media provider request failed; it may already have been accepted. It was not retried."))?;
         self.check()?;
@@ -480,16 +483,16 @@ fn run(context: &Context, request: wire::Request) -> Result<Value, Refusal> {
     let route = wire::route(&providers, kind, request.class())?;
     let (suffix, body) = wire::prepare(&route, &request)?;
     if let wire::Request::Video { duration, .. } = request {
-        return video_start(context, route, suffix, body, duration, now);
+        return video_start(context, route, &suffix, body, duration, now);
     }
     reserve(context, kind, request.units(), now)?;
     let output = if kind == "audio" && route.vendor == wire::Vendor::OpenAi {
         wire::audio(
-            &context.call_provider(&route, "POST", suffix, Some(body))?,
+            &context.call_provider(&route, "POST", &suffix, Some(body))?,
             None,
         )?
     } else {
-        let response = context.json(&route, "POST", suffix, Some(body))?;
+        let response = context.json(&route, "POST", &suffix, Some(body))?;
         wire::decode(&request, &route, response)?
     };
     let mut output = output;

@@ -220,6 +220,55 @@ Not available (they fail silently): `Stack`, `Divider`, `ProgressBar`,
   Fixed dark text on it vanishes in dark mode: paint your own surface with
   `SolidView` when you fix text colors, and check both appearances.
 
+## Image-first UX mockup -> Splash & Apple iOS styling
+
+When building a fresh screen or redesigning an existing one, generate a visual
+blueprint first with `studio.image` (`"size": "1024x1536"` for phone portrait,
+`"class": "fast"` for quick iteration or `"strong"` for polished art), then
+call `view_image` on the generated PNG before writing `main.splash`:
+
+1. Read the mockup's structure from top to bottom: status/header row,
+   hero summary card, segmented filter pills, grouped list/grid cards, and
+   bottom action bar.
+2. Map each zone directly to real Splash primitives:
+   - Grouped page canvas: `SolidView{width: Fill height: Fill flow: Down padding: 16 spacing: 12 draw_bg.color: page}`
+   - Elevated card: `RoundedView{width: Fill height: Fit flow: Down padding: 14 spacing: 8 draw_bg +: {color: card border_radius: 14.0 border_size: 0.75 border_color: border}}`
+   - Section title: `Label{draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 28}}`
+   - Primary pill button (`height: 44`, easy to tap): `ButtonFlat{height: 44 draw_bg +: {border_radius: 22.0 color: accent color_hover: accent_hover color_down: accent_down border_size: 0.0} draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff text_style: theme.font_bold{font_size: 15}}}`
+   - Hairline separator inside cards: `Hr{width: Fill height: 1 draw_bg.color: border}`
+3. Use crisp iOS Apple HIG light/dark tokens so apps match the phone chrome:
+   - Light: page `#xf2f2f7`, card `#xffffff`, field `#xe5e5ea`, ink `#x1c1c1e`, muted `#x6c6c70`, border `#xd1d1d6`, primary `#x007aff`, success `#x248a3d`, danger `#xd70015`.
+   - Dark: page `#x000000`, card `#x1c1c1e`, field `#x2c2c2e`, ink `#xffffff`, muted `#x98989f`, border `#x38383a`, primary `#x0a84ff`, success `#x30d158`, danger `#xff453a`.
+   - Detect Apple phone style safely with `let ui_apple = try { theme.ui_apple == true } catch { false }`.
+4. After `studio.open` + `studio.inspect`, open the live screenshot with
+   `view_image` and compare it directly against the mockup PNG: fix spacing,
+   clipped text, contrast, and tap target height (`>= 40`), then re-inspect.
+
+## Custom shaders (`pixel: fn()`) hygiene
+
+Prefer `SolidView` and `RoundedView` (`draw_bg.border_radius: 12.0`) over
+custom shaders whenever possible. If you do write a custom `draw_bg +: {
+pixel: fn() { … } }` shader:
+
+- **Never** reference Splash script variables (`ui_apple`, `accent`, `radius`,
+  `theme.*`) directly inside `pixel: fn() { … }` — GLSL compilation fails with
+  `Undeclared variable`.
+- Always bind script values as `uniform(...)` fields on `draw_bg` and read
+  them as `self.<name>` inside `pixel: fn()`:
+  ```splash
+  let radius = if ui_apple { 14.0 } else { 8.0 }
+  View{show_bg: true draw_bg +: {
+      r: uniform(radius)
+      fill_col: uniform(#x007aff)
+      pixel: fn() {
+          let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+          sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.r)
+          sdf.fill(self.fill_col)
+          return sdf.result
+      }
+  }}
+  ```
+
 ## State and re-rendering
 
 - Top-level `let` variables persist across handlers for the session:
@@ -285,8 +334,13 @@ string building in `on_render`.
   geometry (a widget with no size, often a `Fill` inside a `Fit`), clipped
   text and buttons too small to tap. Fix them before installing.
 - A handler that does nothing usually names a widget that is not a `:=` id
-  of a reachable parent, or a method that does not exist for that widget.
-  Give the widget an id, check the method table above, and drive the
-  handler again with `studio.input`.
+  of a reachable parent, or calls a method that does not exist for that widget
+  (for example, calling `.render()` on a widget that does not declare
+  `on_render:` throws `widget method render not found` and aborts the handler
+  — use `set_text(...)` for plain `Label`/`Button` updates and only call
+  `.render()` on containers with `on_render: || { ... }`). Give the widget an
+  id, check the method table above, and drive the handler again with
+  `studio.input`.
 - Runtime errors in handlers are logged by the host, not returned to you:
-  test each control by sending its event and inspecting the result.
+  always verify with `studio.input` + `studio.inspect` that each control
+  actually changes the rendered state before calling `studio.install`.

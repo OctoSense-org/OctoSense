@@ -12,7 +12,7 @@ use octos_app_transport::{
     kernel, Capabilities, ConnectionState, LifecycleResult, OutboundCommand, ProfileId,
     SecretString, TransportConfig, TransportEvent,
 };
-use octos_core::app_ui::AppUiOpenSession;
+use octos_ui_protocol::app_ui::AppUiOpenSession;
 use octos_core::SessionKey;
 use tokio::sync::mpsc::Receiver;
 use url::Url;

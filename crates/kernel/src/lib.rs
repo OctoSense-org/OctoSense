@@ -229,6 +229,7 @@ impl Default for Core {
 
 impl Core {
     pub fn new(options: Options) -> Self {
+        Self::configure_embedded_env(&options);
         Self::adopt_shared_profile(&options);
         Core(Arc::new(Inner {
             state: Mutex::new(State {
@@ -247,9 +248,26 @@ impl Core {
     /// Replace the options. A running kernel keeps its launch until it
     /// restarts; the core dir answers the new value at once.
     pub fn configure(&self, options: Options) {
+        Self::configure_embedded_env(&options);
         Self::adopt_shared_profile(&options);
         self.0.state.lock().unwrap().options = options;
     }
+
+    /// On OpenHarmony the kernel runs in-process, so configure XDG base dirs
+    /// under `<kernel_home>` as soon as an explicit or app data dir is known
+    /// (on the startup thread, before the Tokio runtime spawns workers).
+    #[cfg(target_env = "ohos")]
+    fn configure_embedded_env(options: &Options) {
+        if options.core_dir.is_none() && options.app_data_dir.is_none() {
+            return;
+        }
+        if let Some(core_dir) = Self::core_dir_of(options) {
+            dirs::ensure_embedded_xdg_env(&dirs::kernel_home(&core_dir));
+        }
+    }
+
+    #[cfg(not(target_env = "ohos"))]
+    fn configure_embedded_env(_options: &Options) {}
 
     /// A desktop OctoSense's own core dir inherits, once, the provider and
     /// model settings of the octos home it used to share with the person's

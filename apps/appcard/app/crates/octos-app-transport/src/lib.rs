@@ -5,7 +5,7 @@
 //!
 //! Wire contract: `~/home/octos-app/03-PROTOCOL-CONTRACT.md`
 //! Workstream: `~/home/octos-app/workstreams/W01-protocol-client.md`
-//! Source of truth for app-facing types: `octos_core::app_ui`
+//! Source of truth for app-facing types: `octos_ui_protocol::app_ui`
 
 pub mod capability;
 pub mod cursor;
@@ -36,13 +36,13 @@ pub fn install_android_logger() {}
 
 use std::collections::BTreeMap;
 
-use octos_core::app_ui::{
+use octos_ui_protocol::app_ui::{
     AppUiBackendEvent as UiNotification, AppUiGetDiffPreview as DiffPreviewGetParams,
     AppUiInterruptTurn as TurnInterruptParams, AppUiOpenSession as SessionOpenParams,
     AppUiReadTaskOutput as TaskOutputReadParams, AppUiRespondApproval as ApprovalRespondParams,
     AppUiSubmitPrompt as TurnStartParams,
 };
-use octos_core::ui_protocol::{
+use octos_ui_protocol::ui_protocol::{
     ApprovalRespondResult, DiffPreviewGetResult, RpcError, SessionOpenResult,
     TaskOutputReadResult, TurnInterruptResult, TurnStartResult, UiCursor,
 };

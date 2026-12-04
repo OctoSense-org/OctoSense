@@ -66,6 +66,7 @@ octosense-kernel = { workspace = true }
 
 # Protocol types.
 octos-core = { workspace = true }
+octos-ui-protocol = { workspace = true }
 
 # Wire helpers re-used by the app: `Url` for `TransportConfig::base_url`.
 url = { workspace = true }

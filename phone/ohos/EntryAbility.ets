@@ -1,7 +1,8 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import makepad from 'libmakepad.so'
 import {ArkGlue} from '../makepad/makepad'
 
@@ -31,6 +32,45 @@ export default class EntryAbility extends UIAbility {
     this.studioReview = (parameters['makepad.STUDIO_BUILD'] ?? '').length > 0;
     makepad.onCreate(x);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    if (!FORWARD_LAUNCH_PARAMETERS) {
+      return;
+    }
+    const decodeB64 = (raw: string): string => {
+      const helper = new util.Base64Helper();
+      const bytes = helper.decodeSync(raw);
+      return util.TextDecoder.create('utf-8').decodeToString(bytes);
+    };
+    const clipB64 = want.parameters?.['makepad.CLIPBOARD_B64'];
+    if (typeof clipB64 === 'string' && clipB64.length > 0) {
+      try {
+        const clipText = decodeB64(clipB64);
+        const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, clipText);
+        pasteboard.getSystemPasteboard().setData(data).catch((e: BusinessError) => {
+          hilog.warn(0x0000, 'testTag', 'pasteboard setData failed: %{public}d', e.code);
+        });
+      } catch (e) {
+        hilog.warn(0x0000, 'testTag', 'clipboard b64 decode failed: %{public}s', JSON.stringify(e));
+      }
+    }
+    let pasteText: string | undefined = undefined;
+    const rawPaste = want.parameters?.['makepad.PASTE_TEXT'];
+    if (typeof rawPaste === 'string' && rawPaste.length > 0) {
+      pasteText = rawPaste;
+    }
+    const pasteB64 = want.parameters?.['makepad.PASTE_B64'];
+    if (typeof pasteB64 === 'string' && pasteB64.length > 0) {
+      try {
+        pasteText = decodeB64(pasteB64);
+      } catch (e) {
+        hilog.warn(0x0000, 'testTag', 'paste b64 decode failed: %{public}s', JSON.stringify(e));
+      }
+    }
+    if (pasteText !== undefined && pasteText.length > 0) {
+      ArkGlue.getInstance().xComponentContext?.handleInsertTextEvent(pasteText);
+    }
   }
 
   onDestroy(): void {

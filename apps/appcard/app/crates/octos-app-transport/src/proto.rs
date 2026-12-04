@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use octos_core::app_ui::AppUiBackendEvent as UiNotification;
-use octos_core::ui_protocol::{
+use octos_ui_protocol::app_ui::AppUiBackendEvent as UiNotification;
+use octos_ui_protocol::ui_protocol::{
     methods, ApprovalRespondResult, DiffPreviewGetResult, RpcError, TaskOutputReadResult, UiCursor,
     UiRpcResult,
 };
@@ -61,7 +61,7 @@ pub(crate) struct SharedState {
     pub(crate) registry: std::sync::Arc<RpcRegistry>,
     /// The sessions opened on this connection, as last opened: the kernel
     /// transport opens them again (from their cursors) on a new kernel.
-    pub(crate) opened: HashMap<SessionKey, octos_core::app_ui::AppUiOpenSession>,
+    pub(crate) opened: HashMap<SessionKey, octos_ui_protocol::app_ui::AppUiOpenSession>,
 }
 
 impl SharedState {
@@ -149,12 +149,12 @@ pub(crate) fn build_outbound(cmd: OutboundCommand, shared: &mut SharedState) -> 
             // `cwd: None` = legacy per-profile listing; the field is
             // skip_serializing_if so the wire shape stays the historical
             // empty object.
-            to_value(&octos_core::ui_protocol::SessionListParams { cwd: None, ..Default::default() }),
+            to_value(&octos_ui_protocol::ui_protocol::SessionListParams { cwd: None, ..Default::default() }),
             Some(PendingReply::SessionList),
         ),
         OutboundCommand::HydrateSession { session_id } => (
             methods::SESSION_HYDRATE,
-            to_value(&octos_core::ui_protocol::SessionHydrateParams {
+            to_value(&octos_ui_protocol::ui_protocol::SessionHydrateParams {
                 session_id: octos_core::SessionKey(session_id.clone()),
                 after: None,
                 include: vec!["messages".to_owned()],
@@ -363,7 +363,7 @@ fn handle_response(
             None
         }
         PendingReply::SessionList => {
-            match serde_json::from_value::<octos_core::ui_protocol::SessionListResult>(result_value)
+            match serde_json::from_value::<octos_ui_protocol::ui_protocol::SessionListResult>(result_value)
             {
                 Ok(r) => try_emit(events, TransportEvent::SessionsListed { sessions: r.sessions }),
                 Err(e) => log::warn!("transport: decode session/list result: {e}"),

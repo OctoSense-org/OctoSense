@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 // see octos-core ui_protocol.rs:69
-use octos_core::ui_protocol::TurnId;
+use octos_ui_protocol::ui_protocol::TurnId;
 use octos_core::SessionKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

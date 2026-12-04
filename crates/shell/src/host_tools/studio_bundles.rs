@@ -202,6 +202,7 @@ fn admit_snapshot(
     if written.contains("{{assets}}") || source.contains("http_resource(") || source.contains("://") {
         return Err("this Studio release accepts offline, resource-free script screens: no {{assets}}, http_resource( or URL in main.splash; local launcher artwork may still ship in the bundle".into());
     }
+    lint_splash_source(&written)?;
     if expected.is_none() {
         std::fs::write(&manifest_path, &text).map_err(|e| e.to_string())?;
     }
@@ -217,6 +218,183 @@ fn admit_snapshot(
         dev_tag: tag,
         retained: std::sync::atomic::AtomicBool::new(expected.is_some()),
     })
+}
+
+/// Fast static pre-eval lint on `main.splash` so common non-Splash syntax
+/// mistakes and GLSL shader-variable errors fail immediately at
+/// `studio.bundle_check` with an actionable error instead of rendering an
+/// empty screen or failing fragment shader compilation at preview time.
+fn lint_splash_source(source: &str) -> Result<(), String> {
+    // Strip comments and string literal contents while preserving newlines and
+    // punctuation so line numbers and brace depth remain exact.
+    let mut code = String::with_capacity(source.len());
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    let mut line: usize = 1;
+    let mut open_line: usize = 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                    code.push('\n');
+                }
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                return Err("main.splash: unterminated /* block comment".into());
+            }
+            continue;
+        }
+        if b == b'"' {
+            code.push('"');
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'\n' {
+                        line += 1;
+                        code.push('\n');
+                    }
+                    i += 2;
+                    continue;
+                }
+                if c == b'\n' {
+                    line += 1;
+                    code.push('\n');
+                }
+                i += 1;
+                if c == b'"' {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                return Err(format!("main.splash: unterminated string literal near line {line}"));
+            }
+            code.push('"');
+            continue;
+        }
+        if b == b'\n' {
+            line += 1;
+        } else if b == b'{' {
+            if depth == 0 {
+                open_line = line;
+            }
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth < 0 {
+                return Err(format!(
+                    "main.splash: unexpected closing '}}' on line {line}"
+                ));
+            }
+        }
+        code.push(b as char);
+        i += 1;
+    }
+    if depth != 0 {
+        return Err(format!(
+            "main.splash: unclosed '{{' (missing {depth} closing '}}', started near line {open_line})"
+        ));
+    }
+
+    // Reject obvious SwiftUI / JS / HTML hallucinations before GPU eval.
+    for (idx, raw_line) in code.lines().enumerate() {
+        let trimmed = raw_line.trim_start();
+        for keyword in ["import ", "export ", "struct ", "function ", "class "] {
+            if trimmed.starts_with(keyword) {
+                return Err(format!(
+                    "main.splash:{}: '{}' is not valid Splash syntax; see the app-studio skill's reference.md",
+                    idx + 1,
+                    keyword.trim()
+                ));
+            }
+        }
+        for bad in ["VStack", "HStack", "ZStack", ".padding(", ".frame(", "<!DOCTYPE", "<div"] {
+            if raw_line.contains(bad) {
+                return Err(format!(
+                    "main.splash:{}: '{}' is not Splash (use View/SolidView/RoundedView with flow/padding properties); see reference.md",
+                    idx + 1,
+                    bad
+                ));
+            }
+        }
+    }
+
+    // Inside GLSL `pixel: fn(...) { ... }` shader bodies, direct references to
+    // Splash script variables (not bound via `uniform(...)` on `self.*`) fail
+    // fragment shader compilation with `Undeclared variable`.
+    let mut scan = code.as_str();
+    while let Some(pos) = scan.find("pixel:") {
+        let after = scan[pos + "pixel:".len()..].trim_start();
+        if let Some(after_fn) = after.strip_prefix("fn") {
+            let after_fn = after_fn.trim_start();
+            if after_fn.starts_with('(') {
+                if let Some(body_start) = after_fn.find('{') {
+                    let body = &after_fn[body_start + 1..];
+                    let mut d = 1i32;
+                    let mut end = body.len();
+                    for (idx, ch) in body.char_indices() {
+                        match ch {
+                            '{' => d += 1,
+                            '}' => {
+                                d -= 1;
+                                if d == 0 {
+                                    end = idx;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let shader_body = &body[..end];
+                    for forbidden in ["ui_apple", "ui_light", "ui_dark", "ui_desk", "ui_mac", "theme"] {
+                        if has_bare_ident(shader_body, forbidden) {
+                            return Err(format!(
+                                "main.splash: pixel: fn() shader references Splash script variable '{forbidden}' directly (causes GLSL Undeclared variable); hoist it to a uniform(...) field on draw_bg and read self.<field>, or use RoundedView/SolidView"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        scan = &scan[pos + "pixel:".len()..];
+    }
+    Ok(())
+}
+
+/// Returns true when `ident` appears as a standalone identifier not preceded
+/// by `.` (so `self.ui_apple` is allowed as a uniform field, while bare
+/// `ui_apple` or `theme.ui_apple` is caught).
+fn has_bare_ident(text: &str, ident: &str) -> bool {
+    let bytes = text.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(ident) {
+        let start = offset + rel;
+        let end = start + ident.len();
+        let before_ok = start == 0 || (!is_ident(bytes[start - 1]) && bytes[start - 1] != b'.');
+        let after_ok = end == bytes.len() || !is_ident(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1113,6 +1291,58 @@ mod tests {
         b = a.clone();
         b.session = "different-peer".into();
         assert_ne!(owner_key(&a), owner_key(&b));
+    }
+
+    #[test]
+    fn pre_eval_lint_catches_unbalanced_braces_non_splash_syntax_and_shader_vars() {
+        let home = crate::app_storage::tests::Scratch::new("studio-lint");
+        for (name, bad_source, needle) in [
+            ("unbalanced", "SolidView{Label{text: \"hi\"}", "unclosed '{'"),
+            ("swiftui", "struct ContentView { VStack { Label{text: \"x\"} } }", "struct"),
+            ("modifier", "SolidView{Label{text: \"x\"}.padding(8)}", ".padding("),
+            (
+                "shader_var",
+                "View{show_bg: true draw_bg +: { pixel: fn() { let r = if ui_apple { 12.0 } else { 4.0 }\n return #x007aff } }}",
+                "uniform(",
+            ),
+            (
+                "shader_theme",
+                "View{show_bg: true draw_bg +: { pixel: fn() { return theme.color_bg_app } }}",
+                "uniform(",
+            ),
+        ] {
+            let dir = home.0.join(name);
+            fixture(&dir, |_| {});
+            std::fs::write(dir.join("main.splash"), bad_source).unwrap();
+            let err = admit_snapshot(dir, owner(), tag(), None)
+                .err()
+                .expect("bad source must be refused");
+            assert!(err.contains(needle), "{name}: expected '{needle}' in '{err}'");
+        }
+
+        // Valid Splash using uniform(...) and self.ui_apple inside pixel: fn(),
+        // plus braces and SwiftUI words inside string literals, must pass!
+        let good = home.0.join("good_shader");
+        fixture(&good, |_| {});
+        std::fs::write(
+            good.join("main.splash"),
+            r#"
+let ui_apple = try { theme.ui_apple == true } catch { false }
+let note = "VStack { struct import .padding(8) }"
+View{show_bg: true draw_bg +: {
+    r: uniform(if ui_apple { 14.0 } else { 8.0 })
+    ui_apple: uniform(1.0)
+    pixel: fn() {
+        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+        sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.r * self.ui_apple)
+        sdf.fill(#x007aff)
+        return sdf.result
+    }
+}}
+"#,
+        )
+        .unwrap();
+        admit_snapshot(good, owner(), tag(), None).unwrap();
     }
 }
 

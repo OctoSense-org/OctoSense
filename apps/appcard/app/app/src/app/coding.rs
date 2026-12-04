@@ -36,7 +36,7 @@ use std::sync::{LazyLock, RwLock};
 use makepad_widgets::*;
 use crate::fpath;
 use octos_app_store::approvals::ApprovalState;
-use octos_core::ui_protocol::{
+use octos_ui_protocol::ui_protocol::{
     approval_kinds, ApprovalDecision, ApprovalId, ApprovalRequestedEvent,
     ApprovalTypedDetails, OutputCursor, TaskOutputReadParams, TaskOutputReadResult,
 };

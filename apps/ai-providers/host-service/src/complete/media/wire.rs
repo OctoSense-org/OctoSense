@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Vendor {
     OpenAi,
     MiniMax,
+    Gemini,
 }
 pub(super) struct Route {
     pub vendor: Vendor,
@@ -30,6 +31,7 @@ pub(super) fn route(candidates: &[Candidate], kind: &str, class: Class) -> Resul
         let vendor = match family.as_str() {
             "openai" if kind != "video" => Vendor::OpenAi,
             "minimax" | "minimax-cn" | "minimaxi" if kind != "embeddings" => Vendor::MiniMax,
+            "gemini" | "google" if kind == "image" => Vendor::Gemini,
             // An explicit embedding model is required on a custom compatible
             // route; a generic chat provider (especially DeepSeek) is not one.
             "llama-server" | "openai-compatible" | "lmstudio"
@@ -71,18 +73,18 @@ pub(super) fn route(candidates: &[Candidate], kind: &str, class: Class) -> Resul
         if path.ends_with("/anthropic") {
             continue;
         }
-        let path = path.strip_suffix("/v1").unwrap_or(path).to_string();
+        let path = if vendor == Vendor::Gemini {
+            let path = path.strip_suffix("/openai").unwrap_or(path);
+            let path = path.strip_suffix("/v1beta").unwrap_or(path);
+            path.strip_suffix("/v1").unwrap_or(path).to_string()
+        } else {
+            path.strip_suffix("/v1").unwrap_or(path).to_string()
+        };
         url.set_path(&path);
         let base = url.as_str().trim_end_matches('/').to_string();
         let strong = class == Class::Strong;
         let model = match (vendor, kind) {
-            (Vendor::OpenAi, "image") => {
-                if strong {
-                    "gpt-image-1"
-                } else {
-                    "gpt-image-1-mini"
-                }
-            }
+            (Vendor::OpenAi, "image") => "gpt-image-2",
             (Vendor::OpenAi, "audio") => "gpt-4o-mini-tts",
             (Vendor::OpenAi, "embeddings") if family != "openai" => {
                 candidate.provider.model.as_deref().unwrap()
@@ -103,6 +105,13 @@ pub(super) fn route(candidates: &[Candidate], kind: &str, class: Class) -> Resul
                 }
             }
             (Vendor::MiniMax, "video") => "MiniMax-H3",
+            (Vendor::Gemini, "image") => {
+                if strong {
+                    "gemini-3-pro-image-preview"
+                } else {
+                    "gemini-2.5-flash-image"
+                }
+            }
             _ => continue,
         };
         return Ok(Route {
@@ -357,7 +366,7 @@ impl Request {
     }
 }
 
-pub(super) fn prepare(route: &Route, request: &Request) -> Result<(&'static str, Value), Refusal> {
+pub(super) fn prepare(route: &Route, request: &Request) -> Result<(String, Value), Refusal> {
     Ok(match request {
         Request::Image {
             prompt,
@@ -371,32 +380,57 @@ pub(super) fn prepare(route: &Route, request: &Request) -> Result<(&'static str,
                 if let Some(seed) = seed {
                     body["seed"] = json!(seed);
                 }
-                ("/v1/image_generation", body)
+                ("/v1/image_generation".into(), body)
             }
             Vendor::OpenAi => {
                 if seed.is_some() || *width == 512 {
                     return Err(bad("The configured image route does not support seed or 512x512. Use 1024x1024 without seed."));
                 }
                 (
-                    "/v1/images/generations",
+                    "/v1/images/generations".into(),
                     json!({"model":route.model,"prompt":prompt,"n":1,"size":format!("{width}x{height}"),"quality":if *class == Class::Strong {"high"}else{"low"},"output_format":"png"}),
+                )
+            }
+            Vendor::Gemini => {
+                if seed.is_some() {
+                    return Err(bad(
+                        "The configured image route does not support seed. Omit seed.",
+                    ));
+                }
+                let aspect_ratio = match (*width, *height) {
+                    (w, h) if w == h => "1:1",
+                    (w, h) if w > h => "3:2",
+                    _ => "2:3",
+                };
+                (
+                    format!("/v1beta/models/{}:generateContent", route.model),
+                    json!({
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {
+                            "responseModalities": ["IMAGE"],
+                            "imageConfig": {
+                                "aspectRatio": aspect_ratio
+                            }
+                        }
+                    }),
                 )
             }
         },
         Request::Audio { text, voice, .. } => match route.vendor {
             Vendor::OpenAi => (
-                "/v1/audio/speech",
+                "/v1/audio/speech".into(),
                 json!({"model":route.model,"input":text,"voice":if voice == "warm-female" {"coral"}else{"alloy"},"response_format":"mp3"}),
             ),
             Vendor::MiniMax => (
-                "/v1/t2a_v2",
+                "/v1/t2a_v2".into(),
                 json!({"model":route.model,"text":text,"stream":false,"output_format":"hex",
                 "voice_setting":{"voice_id":if voice == "warm-female" {"English_Graceful_Lady"}else{"English_expressive_narrator"},"speed":1,"vol":1,"pitch":0},
                 "audio_setting":{"sample_rate":32000,"bitrate":128000,"format":"mp3","channel":1}}),
             ),
+            Vendor::Gemini => return Err(bad("No provider submission for this request.")),
         },
         Request::Embeddings { inputs, .. } => (
-            "/v1/embeddings",
+            "/v1/embeddings".into(),
             json!({"model":route.model,"input":inputs,"encoding_format":"float"}),
         ),
         Request::Video {
@@ -406,7 +440,7 @@ pub(super) fn prepare(route: &Route, request: &Request) -> Result<(&'static str,
             ratio,
             ..
         } => (
-            "/v2/video_generation",
+            "/v2/video_generation".into(),
             json!({"model":route.model,"content":[{"type":"text","text":prompt}],"duration":duration,"resolution":resolution,"ratio":ratio}),
         ),
         _ => return Err(bad("No provider submission for this request.")),
@@ -435,11 +469,23 @@ pub(super) fn decode(request: &Request, route: &Route, response: Value) -> Resul
     match request {
         Request::Image { width, height, .. } => {
             let encoded = match route.vendor {
-                Vendor::OpenAi => &response["data"][0]["b64_json"],
-                Vendor::MiniMax => &response["data"]["image_base64"][0],
+                Vendor::OpenAi => response["data"][0]["b64_json"].as_str(),
+                Vendor::MiniMax => response["data"]["image_base64"][0].as_str(),
+                Vendor::Gemini => response["candidates"][0]["content"]["parts"]
+                    .as_array()
+                    .and_then(|parts| {
+                        parts
+                            .iter()
+                            .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
+                            .find_map(|part| {
+                                part.get("inlineData")
+                                    .or_else(|| part.get("inline_data"))
+                                    .and_then(|inline| inline.get("data"))
+                                    .and_then(Value::as_str)
+                            })
+                    }),
             };
             let encoded = encoded
-                .as_str()
                 .filter(|s| s.len() <= ASSET_MAX.div_ceil(3) * 4)
                 .ok_or_else(invalid)?;
             let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
@@ -455,15 +501,39 @@ pub(super) fn decode(request: &Request, route: &Route, response: Value) -> Resul
                 image::ImageFormat::Jpeg => ("jpg", "image/jpeg"),
                 _ => return Err(invalid()),
             };
-            let size = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
-                .into_dimensions()
-                .map_err(|_| invalid())?;
-            if size != (*width, *height) {
-                return Err(invalid());
+            let (actual_width, actual_height) =
+                image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
+                    .into_dimensions()
+                    .map_err(|_| invalid())?;
+            match route.vendor {
+                Vendor::Gemini => {
+                    let orientation_matches = match width.cmp(height) {
+                        std::cmp::Ordering::Equal => actual_width == actual_height,
+                        std::cmp::Ordering::Greater => actual_width > actual_height,
+                        std::cmp::Ordering::Less => actual_height > actual_width,
+                    };
+                    if actual_width == 0
+                        || actual_height == 0
+                        || actual_width > 4096
+                        || actual_height > 4096
+                        || !orientation_matches
+                    {
+                        return Err(invalid());
+                    }
+                }
+                Vendor::OpenAi | Vendor::MiniMax => {
+                    if (actual_width, actual_height) != (*width, *height) {
+                        return Err(invalid());
+                    }
+                }
             }
-            Ok(
-                json!({"b64_json":STANDARD.encode(bytes),"format":format_name,"mime":mime,"width":width,"height":height}),
-            )
+            Ok(json!({
+                "b64_json": STANDARD.encode(bytes),
+                "format": format_name,
+                "mime": mime,
+                "width": actual_width,
+                "height": actual_height
+            }))
         }
         Request::Audio { .. } => {
             let hex = response["data"]["audio"]

@@ -12,7 +12,7 @@
 
 use chrono::{DateTime, Utc};
 // see octos-core ui_protocol.rs:117 (OutputCursor) and lib.rs:29 (TaskId re-export)
-use octos_core::ui_protocol::{OutputCursor, TurnId};
+use octos_ui_protocol::ui_protocol::{OutputCursor, TurnId};
 use octos_core::{SessionKey, TaskId};
 use serde_json::Value as JsonValue;
 

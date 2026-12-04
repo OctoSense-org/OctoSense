@@ -561,13 +561,13 @@ pub fn test_flow(spec_path: &str) -> Result<(), String> {
 }
 
 /// Launch fixtures live in one host-owned folder, `studio-fixture`: beside
-/// the OctoSense home on Android (in the package's private `files/`), inside
-/// the home elsewhere. The intent extra that names a fixture is readable by
-/// any app that can start Home, so a spec or workspace anywhere else, an
-/// app's own storage say, is refused before anything is created.
+/// the OctoSense home on Android and OpenHarmony (in the package's private
+/// `files/`), inside the home elsewhere. The intent extra that names a fixture
+/// is readable by any app that can start Home, so a spec or workspace anywhere
+/// else, an app's own storage say, is refused before anything is created.
 fn fixtures_root() -> Result<PathBuf, String> {
     let home = crate::octosense::paths::home();
-    let parent = if cfg!(target_os = "android") {
+    let parent = if cfg!(any(target_os = "android", target_env = "ohos")) {
         home.parent().map(Path::to_path_buf).unwrap_or_else(|| home.clone())
     } else {
         home

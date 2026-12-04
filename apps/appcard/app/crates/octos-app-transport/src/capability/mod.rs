@@ -10,21 +10,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 // see octos-core ui_protocol.rs:29
-pub use octos_core::ui_protocol::UI_PROTOCOL_FEATURE_APPROVAL_TYPED_V1 as APPROVAL_TYPED_V1;
+pub use octos_ui_protocol::ui_protocol::UI_PROTOCOL_FEATURE_APPROVAL_TYPED_V1 as APPROVAL_TYPED_V1;
 // see octos-core ui_protocol.rs:32
-pub use octos_core::ui_protocol::UI_PROTOCOL_FEATURE_PANE_SNAPSHOTS_V1 as PANE_SNAPSHOTS_V1;
+pub use octos_ui_protocol::ui_protocol::UI_PROTOCOL_FEATURE_PANE_SNAPSHOTS_V1 as PANE_SNAPSHOTS_V1;
 // see octos-core ui_protocol.rs:36
-pub use octos_core::ui_protocol::UI_PROTOCOL_FEATURE_SESSION_WORKSPACE_CWD_V1 as SESSION_WORKSPACE_CWD_V1;
+pub use octos_ui_protocol::ui_protocol::UI_PROTOCOL_FEATURE_SESSION_WORKSPACE_CWD_V1 as SESSION_WORKSPACE_CWD_V1;
 // see octos-core ui_protocol.rs:214 — gates live `context/normalization` +
 // `context/compaction` events (the server withholds them unless requested).
-pub use octos_core::ui_protocol::UI_PROTOCOL_FEATURE_CONTEXT_LIFECYCLE_V1 as CONTEXT_LIFECYCLE_V1;
+pub use octos_ui_protocol::ui_protocol::UI_PROTOCOL_FEATURE_CONTEXT_LIFECYCLE_V1 as CONTEXT_LIFECYCLE_V1;
 // see octos-core ui_protocol.rs:117 — gates `session/hydrate` (chat-history
 // reload for session resume).
-pub use octos_core::ui_protocol::UI_PROTOCOL_FEATURE_SESSION_HYDRATE_V1 as SESSION_HYDRATE_V1;
+pub use octos_ui_protocol::ui_protocol::UI_PROTOCOL_FEATURE_SESSION_HYDRATE_V1 as SESSION_HYDRATE_V1;
 // see octos-core ui_protocol.rs:195 — strict opt-in gate for the aux
 // REST-over-WS methods (`session/list`, `session/delete`, …). Without it the
 // server rejects `session/list` with method_not_supported.
-pub use octos_core::ui_protocol::UI_PROTOCOL_FEATURE_AUXILIARY_REST_TO_WS_V1 as AUXILIARY_REST_TO_WS_V1;
+pub use octos_ui_protocol::ui_protocol::UI_PROTOCOL_FEATURE_AUXILIARY_REST_TO_WS_V1 as AUXILIARY_REST_TO_WS_V1;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
