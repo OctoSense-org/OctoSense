@@ -911,21 +911,34 @@ fn gemini_alias_normalizes_openai_base_url_refuses_seed_and_rejects_wrong_orient
 }
 
 #[test]
-fn openai_image_uses_gpt_image_2_and_maps_quality_by_class() {
+fn openai_image_uses_gpt_image_2_6_and_maps_quality_by_class() {
     let rig = Rig::new("openai");
     rig.fake.json(200, json!({"data":[{"b64_json": png_sized(1024, 1536)}]}));
-    let reply = rig
+    rig.fake.json(200, json!({"data":[{"b64_json": png_sized(1024, 1536)}]}));
+    let fast = rig
         .call(
             "image",
             json!({"prompt":"Synthetic portrait mockup","size":"1024x1536","class":"fast"}),
         )
         .unwrap();
-    assert_eq!(reply["width"], 1024);
-    assert_eq!(reply["height"], 1536);
-    assert_eq!(reply["format"], "png");
+    assert_eq!(fast["width"], 1024);
+    assert_eq!(fast["height"], 1536);
+    assert_eq!(fast["format"], "png");
+    let strong = rig
+        .call(
+            "image",
+            json!({"prompt":"Polished portrait mockup","size":"1024x1536","class":"strong"}),
+        )
+        .unwrap();
+    assert_eq!(strong["width"], 1024);
+    assert_eq!(strong["height"], 1536);
     let seen = rig.fake.seen.lock().unwrap();
     assert_eq!(seen[0].url, "https://api.openai.com/v1/images/generations");
-    assert_eq!(seen[0].body["model"], "gpt-image-2");
-    assert_eq!(seen[0].body["quality"], "low");
+    assert_eq!(seen[0].body["model"], "gpt-image-2.6-flare");
+    assert_eq!(seen[0].body["quality"], "medium");
     assert_eq!(seen[0].body["size"], "1024x1536");
+    assert_eq!(seen[1].url, "https://api.openai.com/v1/images/generations");
+    assert_eq!(seen[1].body["model"], "gpt-image-2.6-sunburst");
+    assert_eq!(seen[1].body["quality"], "high");
+    assert_eq!(seen[1].body["size"], "1024x1536");
 }

@@ -84,7 +84,13 @@ pub(super) fn route(candidates: &[Candidate], kind: &str, class: Class) -> Resul
         let base = url.as_str().trim_end_matches('/').to_string();
         let strong = class == Class::Strong;
         let model = match (vendor, kind) {
-            (Vendor::OpenAi, "image") => "gpt-image-2",
+            (Vendor::OpenAi, "image") => {
+                if strong {
+                    "gpt-image-2.6-sunburst"
+                } else {
+                    "gpt-image-2.6-flare"
+                }
+            }
             (Vendor::OpenAi, "audio") => "gpt-4o-mini-tts",
             (Vendor::OpenAi, "embeddings") if family != "openai" => {
                 candidate.provider.model.as_deref().unwrap()
@@ -388,7 +394,7 @@ pub(super) fn prepare(route: &Route, request: &Request) -> Result<(String, Value
                 }
                 (
                     "/v1/images/generations".into(),
-                    json!({"model":route.model,"prompt":prompt,"n":1,"size":format!("{width}x{height}"),"quality":if *class == Class::Strong {"high"}else{"low"},"output_format":"png"}),
+                    json!({"model":route.model,"prompt":prompt,"n":1,"size":format!("{width}x{height}"),"quality":if *class == Class::Strong {"high"}else{"medium"},"output_format":"png"}),
                 )
             }
             Vendor::Gemini => {

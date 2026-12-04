@@ -70,7 +70,7 @@ H3 提供分辨率级别和宽高比，不提供精确像素尺寸、帧率或�
 
 | 已配置供应商 | 宿主选择的媒体模型 |
 | --- | --- |
-| OpenAI | 图片：`gpt-image-2`（`low` / `high` 质量）；语音：`gpt-4o-mini-tts`；向量：`text-embedding-3-small` / `text-embedding-3-large` |
+| OpenAI | 图片：`gpt-image-2.6-flare`（`medium`）/ `gpt-image-2.6-sunburst`（`high`）；语音：`gpt-4o-mini-tts`；向量：`text-embedding-3-small` / `text-embedding-3-large` |
 | Google Gemini | 图片：`gemini-2.5-flash-image` / `gemini-3-pro-image-preview` |
 | MiniMax / MiniMax CN | 图片：`image-01`；语音：`speech-2.8-turbo` / `speech-2.8-hd`；视频：`MiniMax-H3` |
 | OpenAI-compatible / llama-server / LM Studio | 仅支持向量，且运营者必须在带凭证的 HTTPS 路由上显式配置 `text-embedding-*` 模型 |

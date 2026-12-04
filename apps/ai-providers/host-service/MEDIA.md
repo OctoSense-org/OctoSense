@@ -81,7 +81,7 @@ been accepted. Correct the configuration or request before submitting again.
 
 | Configured family | Host-selected media models |
 | --- | --- |
-| OpenAI | Image: `gpt-image-2` (`low` / `high` quality); speech: `gpt-4o-mini-tts`; embeddings: `text-embedding-3-small` / `text-embedding-3-large` |
+| OpenAI | Image: `gpt-image-2.6-flare` (`medium`) / `gpt-image-2.6-sunburst` (`high`); speech: `gpt-4o-mini-tts`; embeddings: `text-embedding-3-small` / `text-embedding-3-large` |
 | Google Gemini | Image: `gemini-2.5-flash-image` / `gemini-3-pro-image-preview` |
 | MiniMax / MiniMax CN | Image: `image-01`; speech: `speech-2.8-turbo` / `speech-2.8-hd`; video: `MiniMax-H3` |
 | OpenAI-compatible / llama-server / LM Studio | Embeddings only when the operator explicitly configured a `text-embedding-*` model on an HTTPS route with a credential |
