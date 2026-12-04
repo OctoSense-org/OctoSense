@@ -58,18 +58,23 @@ impl DesktopStyle {
 /// phone's sheets leave it out, so a phone keeps the touch metrics.
 pub fn load_sheet(style: DesktopStyle, dark: bool) -> StyleSheet {
     let mut sheet = style_sheet(style, dark);
-    // Both are stated on every sheet: a live switch keeps whatever the sheet
-    // before it set and this one leaves out.
+    // All three are stated on every sheet: a live switch keeps whatever the sheet
+    // before it set and this one leaves out. `ui_apple` lets the phone iOS style
+    // share the Apple HIG palette, widgets and vibrancy built for macOS while
+    // keeping touch layouts (`ui_pointer = false`).
     sheet.theme.push_str(&format!(
-        "\nmod.theme.ui_pointer = {}\nmod.theme.ui_unified = {}\ntrue\n",
+        "\nmod.theme.ui_pointer = {}\nmod.theme.ui_unified = {}\nmod.theme.ui_apple = {}\ntrue\n",
         !style.mobile(),
         style == DesktopStyle::Macos,
+        matches!(style, DesktopStyle::Macos | DesktopStyle::Ios),
     ));
     if style == DesktopStyle::Macos {
         sheet.theme.push_str(if dark { MAC_VIBRANCY_DARK } else { MAC_VIBRANCY });
+    } else if style == DesktopStyle::Ios {
+        sheet.theme.push_str(if dark { IOS_VIBRANCY_DARK } else { IOS_VIBRANCY });
     } else {
-        // Every other style's scroll bar and menu rows: the Mac sheet's overlay
-        // scroller and blue highlight would otherwise outlive a live switch.
+        // Every other style's scroll bar and menu rows: the Apple sheets' overlay
+        // scroller, 12-spoke spinner and blue highlight would otherwise outlive a live switch.
         sheet.widgets.push_str(concat!(
             "\nmod.widgets.ScrollBar.flash_on_scroll = false",
             "\nmod.widgets.ScrollBar.draw_bg.color = mod.theme.color_outset",
@@ -137,6 +142,59 @@ mod.theme.material = {
     shadow_radius: 14.0
     shadow_offset_y: 6.0
     fallback_color: #323234
+}
+true
+"#;
+/// iOS Liquid Glass vibrancy tokens modeled on the desktop Mac material, with
+/// iOS continuous-feel radii and crisp translucent card/sheet contrast.
+/// Keep `glass: 0.0` so desktop `WmScene`'s 8-pass `gauss_mip` blur pyramid
+/// stays inactive on phone (PhoneSurface owns its dedicated wallpaper/glass
+/// pipeline and renders Home swipes in a single window pass).
+const IOS_VIBRANCY: &str = r#"
+mod.theme.material = {
+    glass: 0.0
+    corner_radius: 22.0
+    blur_level: 5.0
+    lensing_effect: 0.18
+    lensing_strength: 5.0
+    lensing_width: 12.0
+    diffraction_strength: 0.0
+    tint_color: #f8f8fb
+    tint_alpha: 0.76
+    border_color: #ffffff
+    border_alpha: 0.58
+    border_width: 1.0
+    specular_strength: 0.06
+    noise_strength: 0.002
+    shadow_color: #000000
+    shadow_alpha: 0.20
+    shadow_radius: 16.0
+    shadow_offset_y: 6.0
+    fallback_color: #f2f2f7
+}
+true
+"#;
+const IOS_VIBRANCY_DARK: &str = r#"
+mod.theme.material = {
+    glass: 0.0
+    corner_radius: 22.0
+    blur_level: 5.0
+    lensing_effect: 0.18
+    lensing_strength: 5.0
+    lensing_width: 12.0
+    diffraction_strength: 0.0
+    tint_color: #1c1c1e
+    tint_alpha: 0.82
+    border_color: #ffffff
+    border_alpha: 0.18
+    border_width: 1.0
+    specular_strength: 0.05
+    noise_strength: 0.002
+    shadow_color: #000000
+    shadow_alpha: 0.50
+    shadow_radius: 16.0
+    shadow_offset_y: 6.0
+    fallback_color: #1c1c1e
 }
 true
 "#;
@@ -290,7 +348,7 @@ impl AppIconDraw {
         // `desktop_style::current` falls back to `MAKEPAD_WIDGET_STYLE`,
         // which this shell sets in its own environment for its children. So
         // the shell's art goes back whenever its App Hub icon has gone.
-        let new_day = style == UpstreamStyle::Macos && name == "calendar" && {
+        let new_day = matches!(style, UpstreamStyle::Macos | UpstreamStyle::Ios) && name == "calendar" && {
             let day = icon_family::today();
             std::mem::replace(&mut self.calendar_day, day) != day
         };

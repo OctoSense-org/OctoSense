@@ -1,15 +1,136 @@
 use mod.prelude.widgets.*
+let ui_apple = try { theme.ui_apple == true } catch { false }
+let ui_light = dot(theme.color_text, #x36b61200) < 0.5
+let ios_card = if ui_light { #xffffff } else { #x1c1c1e }
+let ios_border = if ui_light { #xd1d1d6 } else { #x38383a }
+let ios_sep = if ui_light { #xe5e5ea } else { #x38383a }
+let ios_press = if ui_light { #xe5e5ea } else { #x2c2c2e }
+let ios_search = if ui_light { #xe5e5ea } else { #x2c2c2e }
+let ios_chevron = if ui_light { #xc7c7cc } else { #x636366 }
+let ios_blue = if ui_light { #x007aff } else { #x0a84ff }
+let ios_muted = if ui_light { #x6c6c70 } else { #x98989f }
 let Label = mod.widgets.Label { flow: Flow.Right { wrap: true } max_lines: 0 }
-let TextInput = mod.widgets.TextInput { height: Fit { min: FitBound.Abs(48) } }
-let Button = mod.widgets.Button {
-    height: Fit { min: FitBound.Abs(48) }
-    flow: Flow.Right { wrap: true }
-    label_walk: Walk { width: Fill height: Fit }
+let RoundedView = if ui_apple {
+    mod.widgets.RoundedView {
+        show_bg: true
+        draw_bg +: {
+            color: ios_card
+            border_size: 0.75
+            border_color: ios_border
+        }
+    }
+} else {
+    mod.widgets.RoundedView
+}
+let TextInput = if ui_apple {
+    mod.widgets.TextInput {
+        height: Fit { min: FitBound.Abs(44) }
+        draw_bg +: {
+            color: ios_search
+            color_empty: ios_search
+            color_hover: ios_search
+            color_focus: ios_card
+            border_radius: 10.0
+            border_size: 0.0
+        }
+    }
+} else {
+    mod.widgets.TextInput { height: Fit { min: FitBound.Abs(48) } }
+}
+let Button = if ui_apple {
+    mod.widgets.Button {
+        height: Fit { min: FitBound.Abs(48) }
+        flow: Flow.Right { wrap: true }
+        align: Align { x: 0.0 y: 0.5 }
+        padding: Inset { left: 16 right: 32 top: 12 bottom: 12 }
+        margin: 0
+        label_walk: Walk { width: Fill height: Fit }
+        draw_text +: {
+            color: theme.color_text
+            color_hover: theme.color_text
+            color_down: theme.color_text
+            color_focus: theme.color_text
+            text_style: theme.font_regular { font_size: 16 }
+        }
+        draw_bg +: {
+            color: ios_card
+            row_style: uniform(0.0)
+            show_sep: uniform(0.0)
+            border_tint: uniform(ios_border)
+            sep_color: uniform(ios_sep)
+            press_color: uniform(ios_press)
+            search_color: uniform(ios_search)
+            chevron_color: uniform(ios_chevron)
+            blue_color: uniform(ios_blue)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                let p = max(self.down, self.hover * 0.45)
+                if self.row_style < 0.5 {
+                    sdf.box(0.5, 0.5, self.rect_size.x - 1.0, self.rect_size.y - 1.0, 6.0)
+                    sdf.fill_keep(mix(self.color, self.press_color, p))
+                    sdf.stroke(self.border_tint, 0.75)
+                    return sdf.result
+                }
+                if self.row_style < 1.5 {
+                    if p > 0.01 {
+                        sdf.rect(0.0, 0.0, self.rect_size.x, self.rect_size.y)
+                        sdf.fill(vec4(self.press_color.rgb, self.press_color.a * p))
+                    }
+                    let cx = self.rect_size.x - 17.0
+                    let cy = self.rect_size.y * 0.5
+                    sdf.move_to(cx - 3.0, cy - 5.0)
+                    sdf.line_to(cx + 2.0, cy)
+                    sdf.line_to(cx - 3.0, cy + 5.0)
+                    sdf.stroke(self.chevron_color, 1.7)
+                    if self.show_sep > 0.5 {
+                        sdf.rect(16.0, self.rect_size.y - 0.75, max(0.0, self.rect_size.x - 16.0), 0.75)
+                        sdf.fill(self.sep_color)
+                    }
+                    return sdf.result
+                }
+                if self.row_style < 2.5 {
+                    if p > 0.01 {
+                        sdf.box(0.0, 4.0, self.rect_size.x, max(1.0, self.rect_size.y - 8.0), 6.0)
+                        sdf.fill(vec4(self.press_color.rgb, 0.45 * p))
+                    }
+                    let cx = 10.0
+                    let cy = self.rect_size.y * 0.5
+                    sdf.move_to(cx + 3.0, cy - 5.5)
+                    sdf.line_to(cx - 2.5, cy)
+                    sdf.line_to(cx + 3.0, cy + 5.5)
+                    sdf.stroke(self.blue_color, 2.0)
+                    return sdf.result
+                }
+                if self.row_style < 3.5 {
+                    sdf.box(0.0, 2.0, self.rect_size.x, max(1.0, self.rect_size.y - 4.0), 5.0)
+                    sdf.fill(mix(self.search_color, self.press_color, self.down * 0.5))
+                    let cy = self.rect_size.y * 0.5
+                    sdf.circle(17.5, cy - 0.8, 5.2)
+                    sdf.stroke(self.chevron_color, 1.5)
+                    sdf.move_to(21.5, cy + 3.2)
+                    sdf.line_to(25.2, cy + 6.8)
+                    sdf.stroke(self.chevron_color, 1.6)
+                    return sdf.result
+                }
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 6.0)
+                sdf.fill(mix(self.blue_color, #x005ecb, self.down))
+                return sdf.result
+            }
+        }
+    }
+} else {
+    mod.widgets.Button {
+        height: Fit { min: FitBound.Abs(48) }
+        flow: Flow.Right { wrap: true }
+        label_walk: Walk { width: Fill height: Fit }
+    }
 }
 mod.widgets.SettingsView = set_type_default() do mod.widgets.SettingsViewBase {
     ..mod.widgets.RectView
-    width: Fill height: Fill flow: Down padding: 16 show_bg: true
+    width: Fill height: Fill flow: Down padding: Inset { left: 16 right: 16 top: 10 bottom: 16 } show_bg: true
     draw_bg.color: theme.color_bg_app
+    ios_apple: ui_apple
+    ios_light: ui_light
     __SETTINGS_BODY__
 }
 true

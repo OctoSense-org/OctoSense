@@ -736,7 +736,13 @@ impl ComponentInstance {
             for line in fresh.lines().filter(|l| !l.is_empty()) {
                 if self.logs.len() < LOG_LINES {
                     let mut line = line.to_string();
-                    line.truncate(LOG_LINE);
+                    if line.len() > LOG_LINE {
+                        let mut end = LOG_LINE;
+                        while end > 0 && !line.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        line.truncate(end);
+                    }
                     self.logs.push(line);
                 }
             }

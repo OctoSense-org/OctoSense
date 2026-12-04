@@ -20,6 +20,9 @@ fn link_ohos_builtins() {
             "OpenHarmony NDK did not provide its compiler runtime");
     println!("cargo:rustc-link-arg={archive}");
     println!("cargo:rustc-link-arg=-Wl,-z,defs");
+    println!("cargo:rustc-link-arg=-Wl,--gc-sections");
+    println!("cargo:rustc-link-arg=-Wl,--icf=safe");
+    println!("cargo:rustc-link-arg=-Wl,-O2");
 }
 
 fn main() {
@@ -51,6 +54,6 @@ fn main() {
     println!("cargo:rustc-env=OCTOSENSE_BUILD_ID={build_id}");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-changed=apps");
-    println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=../apps");
+    println!("cargo:rerun-if-changed=../Cargo.lock");
 }

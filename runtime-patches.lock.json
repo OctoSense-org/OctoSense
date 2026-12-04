@@ -4,7 +4,7 @@
     "base_revision": "d653bc4493619ab979ccff165cf48c0c63b77d19",
     "patch": "tools/runtime-patches/makepad-settings.patch",
     "sha256": "3a79cddddc89dc4d064a9f0bdd17dc8111dcab9c796a334d95f61ecb9d5011aa",
-    "tree": "23b4b67ad489dba84927e0f993cf22a378858ccf",
+    "tree": "2a67f76cec75fb51f958265350d27b009403155a",
     "product_fixes": [
       "Settings integration: Android IME synchronization, accessibility and reduced motion, GLES program-cache validation, obscured-gesture cancellation and scroll-position observation.",
       "Contained-app isolation and secret-input restrictions come from the pinned upstream runtime; the Settings overlay preserves those gates.",
@@ -68,7 +68,8 @@
       "OpenHarmony registers the ability's files directory before shell startup so linked apps save state inside their sandbox.",
       "OpenHarmony checks the application's current camera or microphone grant through the NDK without opening the OS permission dialog.",
       "OpenHarmony scopes native approval to finger input from an enumerated, local, nonvirtual built-in touchscreen.",
-      "The OpenHarmony approval path checks the device ID on the original ArkUI touch event. Native XComponent motion updates remain on their existing path."
+      "The OpenHarmony approval path checks the device ID on the original ArkUI touch event. Native XComponent motion updates remain on their existing path.",
+      "OpenHarmony performance: 120Hz XComponent/NativeVSync expected frame rate + DVSync pacing, HarmonyOS KernelEnhanceKit QoS thread boost, touch-move coalescing, post-paint VM GC, PerfMonitor channels, and TBDR depth/stencil glInvalidateFramebuffer."
     ],
     "stacked": [
       {
@@ -290,6 +291,10 @@
       {
         "patch": "tools/runtime-patches/makepad-ohos-original-touch-device.patch",
         "sha256": "9f8ab3b78077ca048d37688f17a95d4bbcff03d72239260144e4d7f295831438"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-perf.patch",
+        "sha256": "02c9ee857a73d11ccc2e895d62ed3ead27b1ed821c5d603a189f583cae6da35c"
       }
     ]
   }

@@ -92,14 +92,16 @@ def main():
         p.error('Invalid bundle ID')
     if args.dev_mode and args.bundle_id == 'dev.makepad.octosense':
         p.error('A --dev-mode build takes launch-time test hooks; give it a separate --bundle-id')
-    if args.signing_config.is_relative_to(ROOT):
+    if args.signing_config.is_relative_to(REPO):
         p.error('Keep signing configuration outside the checkout')
     configs = json.loads(args.signing_config.read_text())
-    default = next(c for c in configs if c['name'] == 'default')
+    default = next((c for c in configs if c['name'] == 'default'), None)
+    if default is None:
+        p.error('Signing configuration must contain a "default" entry')
     material = default['material']
     for name in ('profile', 'certpath', 'storeFile'):
         path = Path(material[name]).expanduser().resolve()
-        if not path.is_file() or path.is_relative_to(ROOT):
+        if not path.is_file() or path.is_relative_to(REPO):
             p.error('Signing material must exist outside the checkout')
         material[name] = str(path)
     # A profile authorizes one bundle ID. Do not silently substitute another
@@ -114,6 +116,12 @@ def main():
         p.error('Existing DevEco CMake and cargo-makepad are required')
     subprocess.run(['python3', str(REPO / 'tools/setup.py'), '--check'], cwd=REPO, check=True)
     env = dict(os.environ, OCTOSENSE_WORKSPACE=str(REPO / '.sources'))
+    # OpenHarmony builds a self-contained cdylib (no `-C prefer-dynamic`), so
+    # ThinLTO + low codegen-units + symbol stripping work cleanly and shrink
+    # libmakepad.so while enabling cross-crate inlining across Makepad + shell.
+    env.setdefault('CARGO_PROFILE_RELEASE_LTO', 'thin')
+    env.setdefault('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', '4')
+    env.setdefault('CARGO_PROFILE_RELEASE_STRIP', 'symbols')
     java_home = args.deveco_home / 'jbr/Contents/Home'
     if not (java_home / 'bin/java').is_file():
         p.error('The existing DevEco Java runtime is required')
@@ -165,8 +173,9 @@ def main():
     build = read_json5(build_path)
     build['app']['signingConfigs'] = configs
     build['app']['products'][0]['compatibleSdkVersion'] = args.compatible_sdk
-    build_path.write_text(json.dumps(build, indent=2) + '\n')
+    # Set restrictive permissions before writing signing credentials to disk.
     build_path.chmod(0o600)
+    build_path.write_text(json.dumps(build, indent=2) + '\n')
     try:
         subprocess.run(command + ['build'] + cargo_args, cwd=home, env=env, check=True)
     finally:

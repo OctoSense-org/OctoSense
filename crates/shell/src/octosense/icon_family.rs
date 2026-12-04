@@ -52,11 +52,11 @@ pub(super) fn today() -> u32 {
 
 fn artwork(style: DesktopStyle) -> impl Iterator<Item = (&'static str, String)> {
     ICONS.iter().map(move |&(name, source, mono)| {
-        let day = if name == "calendar" && style == DesktopStyle::Macos { today() } else { 0 };
+        let day = if name == "calendar" && matches!(style, DesktopStyle::Macos | DesktopStyle::Ios) { today() } else { 0 };
         let svg = if style == DesktopStyle::Omarchy {
             mono.to_string()
         } else if day > 0 {
-            // A Mac's Calendar icon shows today.
+            // Apple's Calendar icon (macOS and iOS) shows today's date.
             icon_frame::styled_svg(&source.replace(CALENDAR_DATE, &date_strokes(day)), style)
         } else {
             icon_frame::styled_svg(source, style)

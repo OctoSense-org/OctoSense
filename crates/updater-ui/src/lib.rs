@@ -88,6 +88,7 @@ script_mod! {
     // A shader's border_radius is half the corner it draws: 3 is a 6-point corner.
     let desk = try { theme.ui_pointer == true } catch { false }
     let desk_mac = desk && try { theme.ui_unified == true } catch { false }
+    let ios_touch = !desk && try { theme.ui_apple == true } catch { false }
     let d_ink = theme.color_text
     let d_page = theme.color_bg_app
     let d_light = dot(d_ink, #x36b61200) < 0.5
@@ -341,6 +342,79 @@ script_mod! {
             }
         }
     }
+    let IosCard = RoundedView{width: Fill height: Fit flow: Down show_bg: true
+        draw_bg +: {color: if d_light { #xffffff } else { #x1c1c1e } border_radius: 14.0
+            border_size: 0.75 border_color: if d_light { #xd1d1d6 } else { #x38383a }}}
+    let IosRule = SolidView{width: Fill height: 0.75 margin: Inset{left: 16}
+        draw_bg.color: if d_light { #xe5e5ea } else { #x38383a }}
+    let IosPrimary = ButtonFlat{width: Fill height: 48 margin: 0 padding: Inset{left: 16 right: 16} text: ""
+        draw_bg +: {border_radius: 12.0 border_size: 0.0
+            color: if d_light { #x007aff } else { #x0a84ff }
+            color_hover: #x006edb color_down: #x005ecb color_focus: if d_light { #x007aff } else { #x0a84ff }
+            color_disabled: d_selected}
+        draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff color_disabled: d_dim
+            text_style: theme.font_bold{font_size: 15}}
+    }
+    let IosSecondary = ButtonFlat{width: Fill height: 46 margin: 0 padding: Inset{left: 16 right: 16} text: ""
+        draw_bg +: {border_radius: 12.0 border_size: 0.75
+            border_color: if d_light { #xd1d1d6 } else { #x38383a }
+            border_color_hover: if d_light { #xd1d1d6 } else { #x38383a }
+            border_color_down: if d_light { #xd1d1d6 } else { #x38383a }
+            border_color_focus: if d_light { #xd1d1d6 } else { #x38383a }
+            color: if d_light { #xffffff } else { #x1c1c1e }
+            color_hover: if d_light { #xf2f2f7 } else { #x2c2c2e }
+            color_down: if d_light { #xe5e5ea } else { #x3a3a3c }
+            color_focus: if d_light { #xffffff } else { #x1c1c1e }}
+        draw_text +: {color: if d_light { #x007aff } else { #x0a84ff }
+            color_hover: if d_light { #x007aff } else { #x0a84ff }
+            color_down: if d_light { #x005ecb } else { #x64b5ff }
+            color_focus: if d_light { #x007aff } else { #x0a84ff }
+            text_style: theme.font_bold{font_size: 15}}
+    }
+    let IosRowButton = ButtonFlat{width: Fill height: 48 margin: 0 padding: Inset{left: 16 right: 16} text: ""
+        align: Align{x: 0.0 y: 0.5}
+        draw_bg +: {border_radius: 0.0 border_size: 0.0
+            color: #x00000000 color_hover: if d_light { #xf2f2f7 } else { #x2c2c2e }
+            color_down: if d_light { #xe5e5ea } else { #x3a3a3c } color_focus: #x00000000}
+        draw_text +: {color: if d_light { #x007aff } else { #x0a84ff }
+            color_hover: if d_light { #x007aff } else { #x0a84ff }
+            color_down: if d_light { #x005ecb } else { #x64b5ff }
+            color_focus: if d_light { #x007aff } else { #x0a84ff }
+            text_style: theme.font_regular{font_size: 15}}
+    }
+    let IosTouchBody = ScrollYView{width: Fill height: Fill flow: Down padding: Inset{left: 18 right: 18 top: 16 bottom: 28} spacing: 16
+        title := Label { padding: 0 width: Fill text: "Software Update" draw_text +: {color: d_ink text_style: theme.font_bold{font_size: 30}} }
+        body := View {
+            width: Fill height: Fit flow: Down spacing: 16
+            IosCard {
+                View { width: Fill height: Fit flow: Right spacing: 14 align: Align{y: 0.5} padding: 16
+                    AppIcon { width: 52 height: 52 name: "updater" }
+                    View { width: Fill height: Fit flow: Down spacing: 4
+                        current := Label { padding: 0 width: Fill text: "Reading this installation…" draw_text +: {color: d_ink wrap: Words text_style: theme.font_bold{font_size: 15}} }
+                        status := Label { padding: 0 width: Fill text: "Check for an update when you are ready." draw_text +: {color: d_muted wrap: Words text_style: theme.font_regular{font_size: 13 line_spacing: 1.3}} }
+                        offer := Label { padding: 0 width: Fill text: "" draw_text +: {color: if d_light { #x007aff } else { #x0a84ff } wrap: Words text_style: theme.font_bold{font_size: 13}} }
+                    }
+                }
+                IosRule {}
+                channel := IosRowButton { text: "Channel: Preview" }
+                IosRule {}
+                View { width: Fill height: Fit padding: Inset{left: 16 right: 16 top: 12 bottom: 12}
+                    source := Label { padding: 0 width: Fill text: "Official releases from OctoSense-org / OctoSense on GitHub." draw_text +: {color: d_muted wrap: Words text_style: theme.font_regular{font_size: 13 line_spacing: 1.3}} }
+                }
+            }
+            check := IosPrimary { text: "Check for Updates" }
+            download := IosPrimary { text: "Download Update" visible: false }
+            install := IosPrimary { text: "Install Update" visible: false }
+            cancel := IosSecondary { text: "Cancel Download" visible: false }
+            manual := IosSecondary { text: "Open Installer Manually" visible: false }
+            permission := IosSecondary { text: "Allow Updates in System Settings" visible: false }
+            retry_install := IosSecondary { text: "Refresh Installation Status" visible: false }
+            notes := IosSecondary { text: "Release Notes" visible: false }
+            View { width: Fill height: Fit padding: Inset{left: 6 right: 6}
+                detail := Label { padding: 0 width: Fill text: "Updates are downloaded and verified before you choose to install. Save your work before replacing or restarting OctoSense." draw_text +: {color: d_muted wrap: Words text_style: theme.font_regular{font_size: 12.5 line_spacing: 1.35}} }
+            }
+        }
+    }
     let TouchBody = View{width: Fill height: Fill flow: Down padding: 24 spacing: 18
         title := Label { text: "OctoSense Updates" draw_text.text_style.font_size: 25 }
         current := Label { width: Fill text: "Reading this installation…" draw_text.wrap: Words }
@@ -370,7 +444,7 @@ script_mod! {
         draw_bg.color: theme.color_bg_app
         flow: Down
         pointer: desk
-        if desk { DeskBody{} } else { TouchBody{} }
+        if desk { DeskBody{} } else if ios_touch { IosTouchBody{} } else { TouchBody{} }
     }
 }
 

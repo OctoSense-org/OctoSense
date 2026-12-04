@@ -1006,10 +1006,13 @@ pub struct WmDesk {
     #[live] draw_phone: DrawPhoneApp,
     #[rust] phone_frames: HashMap<ClientId, PhoneFrame>,
     #[rust] phone_scene_backdrop: Option<phone::PhoneSceneBackdrop>,
+    #[rust] phone_wallpaper_cache: Option<phone::PhoneWallpaperCache>,
     /// When the phone scene last moved (seconds since app start), and the
     /// timer that brings the idle frame recording it (phone.rs `record`).
     #[rust] phone_scene_moved_at: f64,
     #[rust] phone_scene_record_timer: Timer,
+    /// Last system status-bar icon polarity pushed to native mobile (`true` = dark icons).
+    #[rust] phone_bar_dark_icons: Option<bool>,
     #[rust] desktop_frames: HashMap<ClientId, WindowFrame>,
     /// App Exposé is up (`WmState::expose`): the tiles are still captured,
     /// for its windows, but not put on the desk.

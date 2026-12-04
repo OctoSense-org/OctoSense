@@ -80,8 +80,21 @@ const SCENE_RECORD_QUIET: f64 = 0.35;
 
 pub(super) struct PhoneSceneBackdrop {
     frame: WindowFrame,
-    key: Option<(Rect, Rect, f64, crate::desktop::DesktopStyle, bool)>,
+    key: Option<(Rect, Rect, f64, crate::desktop::DesktopStyle, bool, String)>,
     blur: Option<GaussBlurSnapshot>,
+}
+
+/// Cached static wallpaper texture plus its 4-level blur pyramid for the iOS
+/// dock. On mobile the wallpaper only changes with geometry, DPI, style, dark
+/// mode or palette; caching both the rendered wallpaper and the dock's blur
+/// eliminates 7+ off-screen passes (the procedural wallpaper shader, the full
+/// BackdropCompositor scene copy, and a 4-level Gaussian pyramid) on every
+/// Home swipe, Glance scroll, App Library scroll and App open/close frame.
+pub(super) struct PhoneWallpaperCache {
+    frame: WindowFrame,
+    compositor: BackdropCompositor,
+    key: Option<(Rect, u64, crate::desktop::DesktopStyle, bool, Option<crate::mobile_theme::Selection>, bool)>,
+    dock_blur: Option<GaussBlurSnapshot>,
 }
 
 impl WmDesk {
@@ -159,7 +172,10 @@ impl WmDesk {
         let Some(frame)=self.phone_frames.get_mut(&client) else {return};
         match face {
             Some(Face::Full)=>{if let Some(c)=frame.full.as_mut() {c.dirty=true;}}
-            Some(Face::Tile)=>{if let Some(c)=frame.tile.as_mut() {c.dirty=true;}}
+            Some(Face::Tile)=>{
+                if let Some(c)=frame.tile.as_mut() {c.dirty=true;}
+                if let Some(cache)=self.phone_scene_backdrop.as_mut() {cache.key=None;}
+            }
             None=>{}
         }
     }
@@ -251,7 +267,8 @@ impl WmDesk {
                         capture.frame.freeze(cx);
                     }
                     if ready {
-                        self.present_capture(cx,&capture,shown_rect,opacity,TILE_RADIUS as f32);
+                        let tile_r = if style == crate::desktop::DesktopStyle::Ios { 22.0 } else { TILE_RADIUS as f32 };
+                        self.present_capture(cx,&capture,shown_rect,opacity,tile_r);
                         shown=true;
                     }
                     stored.tile=Some(capture);
@@ -260,7 +277,8 @@ impl WmDesk {
                     // stands in until the client is back in it.
                     capture.frame.freeze(cx);
                     if capture.size==slot.rect.size {
-                        self.present_capture(cx,capture,shown_rect,opacity,TILE_RADIUS as f32);
+                        let tile_r = if style == crate::desktop::DesktopStyle::Ios { 22.0 } else { TILE_RADIUS as f32 };
+                        self.present_capture(cx,capture,shown_rect,opacity,tile_r);
                         shown=true;
                     }
                 }
@@ -269,7 +287,17 @@ impl WmDesk {
             if !shown {
                 let (headline,detail)=if client.is_none() && !gave_up {
                     let label=crate::clients::find_app(slot.app).map(|a|a.label).unwrap_or_else(||slot.app.to_string());
-                    crate::mobile_tiles::idle_text(slot.app,&label)
+                    if slot.app == "clock" && !phone.clock.is_empty() {
+                        let sub = phone.pages.date.split(',').next().unwrap_or("Local time").to_string();
+                        (phone.clock.clone(), sub)
+                    } else if slot.app == "weather" {
+                        phone.pages.feed.items().find_map(|item| match item {
+                            crate::mobile_pages::GlanceItem::Weather { temp, cond, .. } => Some((temp.clone(), cond.clone())),
+                            _ => None,
+                        }).unwrap_or_else(|| crate::mobile_tiles::idle_text(slot.app, &label))
+                    } else {
+                        crate::mobile_tiles::idle_text(slot.app,&label)
+                    }
                 } else { let (h,d)=crate::mobile_tiles::placeholder_text(&status,connected,gave_up); (h.to_string(),d) };
                 self.phone_ui.draw_tile_placeholder(cx,crate::mobile_tiles::TileSlot{rect:shown_rect,..slot},style,dark,opacity,&headline,&detail);
                 self.phone_content(shown_rect);
@@ -297,8 +325,38 @@ impl WmDesk {
             full.size.y+=state.phone.body_reflow;
             state.phone.body_reflow=0.0;
         }
+        #[cfg(mobile_only)]
+        {
+            let i = cx.cx.display_context.safe_area_insets;
+            let live = crate::mobile_gestures::SafeInsets { top: i.top, right: i.right, bottom: i.bottom, left: i.left };
+            if state.phone.insets != live && (live.top > 0.0 || live.bottom > 0.0 || live.left > 0.0 || live.right > 0.0) {
+                state.phone.insets = live;
+            }
+        }
         let screen=state.phone.insets.inset(full);
         state.phone.viewport=screen;
+        #[cfg(mobile_only)]
+        {
+            // Keep HarmonyOS / native status-bar icons legible over both the
+            // vibrant iOS Home wallpaper (light icons), dark-canvas apps like
+            // Weather and Camera (light icons), and light iOS apps, Glance,
+            // App Library, and Search surfaces (dark icons).
+            let ios = state.style.target == crate::desktop::DesktopStyle::Ios;
+            let active_app = state.phone.client.and_then(|c| state.clients.get(&c)).map(|s| s.app.as_str()).unwrap_or("");
+            let dark_canvas_app = state.phone.screen == PhoneScreen::App && matches!(active_app, "weather" | "camera");
+            let on_light_surface = !state.style.dark && !dark_canvas_app && (
+                state.phone.screen == PhoneScreen::App
+                || state.phone.screen == PhoneScreen::Drawer
+                || state.phone.searching()
+                || state.phone.search_reveal > 0.35
+                || state.phone.pages.on_glance()
+                || (!ios && state.phone.screen == PhoneScreen::Home && state.phone.overview < 0.2 && state.phone.shade.open < 0.2)
+            );
+            if self.phone_bar_dark_icons != Some(on_light_surface) {
+                self.phone_bar_dark_icons = Some(on_light_surface);
+                cx.cx.push_unique_platform_op(makepad_platform::CxOsOp::SetSystemBarDarkIcons(on_light_surface));
+            }
+        }
         // The frame's exclusion zones are rebuilt from what is drawn: cleared
         // once here, then every surface adds its own (the shade's sheet, the
         // split divider, the apps that own their edges, the keyboard).
@@ -341,6 +399,7 @@ impl WmDesk {
                 if let Some(capture) = frames.tile.as_mut() { capture.dirty = true; }
             }
             if let Some(cache) = self.phone_scene_backdrop.as_mut() { cache.key = None; }
+            if let Some(cache) = self.phone_wallpaper_cache.as_mut() { cache.key = None; }
         }
         crate::mobile_perf::trace_phone_frame(&phone);
         // What this frame needs (mobile.rs): the compositor only when a
@@ -375,7 +434,10 @@ impl WmDesk {
             && phone.keyboard<0.5 && phone.drag.is_none()
             && !(phone.shade.open>0.001 && phone.groups.window_visible())
             && phone.pages.position()==phone.pages.current() as f64;
-        let key=(full,screen,cx.current_dpi_factor(),style,dark);
+        // Phone home caches the static wallpaper + tiles + dock across frames;
+        // invalidate when clock changes so the live Clock tile stays current.
+        let clock_key = phone.clock.clone();
+        let key=(full,screen,cx.current_dpi_factor(),style,dark,clock_key);
         let moving=phone.draw_active || phone.gesture.is_some();
         let mut cache=if cache_scene {
             Some(self.phone_scene_backdrop.take().unwrap_or_else(|| PhoneSceneBackdrop {
@@ -386,30 +448,58 @@ impl WmDesk {
             if let Some(cached)=self.phone_scene_backdrop.as_mut() {cached.key=None;}
             None
         };
-        let hit=overlay && moving && cache.as_ref().is_some_and(|c|c.key==Some(key) && c.blur.is_some());
-        // Record on idle frames and under an overlay the cache does not fit;
-        // a home animation without an overlay (the island, a settling tile)
-        // draws live and may change the scene, so it drops the key.
-        // An idle home records once it has been still for a moment: a
-        // settling scene draws several idle frames in a row, and each record
-        // is a whole scene plus its pyramid (57 ms of GPU at the floor clock
-        // on a Snapdragon 685), so recording each one stalled the phone
-        // after every swipe. A timer brings the frame that records. An
-        // overlay still records at once when it finds no current scene.
+        let cache_valid=cache.as_ref().is_some_and(|c|c.key==Some(key.clone()) && c.blur.is_some());
+        let hit=overlay && moving && cache_valid;
+        // Record on idle frames only when the cached scene is absent or stale,
+        // and under an overlay when not hitting the cache. A home animation
+        // without an overlay draws live and drops the key.
         let now=cx.seconds_since_app_start();
         if moving {self.phone_scene_moved_at=now;}
         let still=now-self.phone_scene_moved_at>=SCENE_RECORD_QUIET;
-        if cache_scene && !moving && !still {
+        if cache_scene && !moving && !still && !cache_valid {
             cx.stop_timer(self.phone_scene_record_timer);
             self.phone_scene_record_timer=cx.start_timeout(SCENE_RECORD_QUIET-(now-self.phone_scene_moved_at)+0.01);
         }
-        let record=!hit && cache.is_some() && (overlay || !moving && still);
-        if let Some(cached)=cache.as_mut() {if !hit && !record {cached.key=None;}}
+        let record=!hit && cache.is_some() && (overlay || (!moving && still && !cache_valid));
+        if let Some(cached)=cache.as_mut() {if !hit && !record && !cache_valid {cached.key=None;}}
         if perf || crate::mobile_perf::trace_on() {
             crate::mobile_perf::trace_phone_scene(if hit {"hit"} else if record {"record"} else {"live"},
                 &format!("cacheable={} overlay={} moving={} keyed={} blur={} screen={:?} openness={:.3} overview={:.3} shade={:.3} group={} pages={:.3}/{}",
-                    cache_scene, overlay, moving, cache.as_ref().is_some_and(|c|c.key==Some(key)), cache.as_ref().is_some_and(|c|c.blur.is_some()),
+                    cache_scene, overlay, moving, cache.as_ref().is_some_and(|c|c.key==Some(key.clone())), cache.as_ref().is_some_and(|c|c.blur.is_some()),
                     phone.screen, phone.openness, phone.overview, phone.shade.open, phone.groups.window_visible(), phone.pages.position(), phone.pages.current()));
+        }
+        // Populate the static wallpaper + iOS dock blur cache BEFORE entering
+        // `record` or `self.compositor` so its isolated BackdropCompositor
+        // never nests inside another compositor pass. On cache hit (every
+        // swipe/scroll frame after startup), `wp.frame` is a non-live cached
+        // pass that paints zero GPU passes and yields both the wallpaper quad
+        // and the exact 4-level iOS dock blur snapshot.
+        let need_ios_dock_blur = style == crate::desktop::DesktopStyle::Ios;
+        let wp_key = (full, cx.current_dpi_factor().to_bits(), style, dark, phone.theme, need_ios_dock_blur);
+        let mut cached_wp_blur: Option<GaussBlurSnapshot> = None;
+        if !hit && plan.wallpaper {
+            let mut wp = self.phone_wallpaper_cache.take().unwrap_or_else(|| PhoneWallpaperCache {
+                frame: WindowFrame::new_with_name(cx, "wm_phone_wallpaper"),
+                compositor: BackdropCompositor::new(cx),
+                key: None,
+                dock_blur: None,
+            });
+            if wp.key != Some(wp_key) || (need_ios_dock_blur && wp.dock_blur.is_none()) {
+                wp.frame.begin(cx, full);
+                if need_ios_dock_blur {
+                    wp.compositor.begin(cx);
+                    self.phone_ui.draw_wallpaper(cx, full, style, dark, phone.wallpaper_phase);
+                    wp.compositor.content(full);
+                    wp.dock_blur = wp.compositor.finish(cx, full, Some((full, 4.0))).0;
+                } else {
+                    self.phone_ui.draw_wallpaper(cx, full, style, dark, phone.wallpaper_phase);
+                    wp.dock_blur = None;
+                }
+                wp.frame.end(cx);
+                wp.key = Some(wp_key);
+            }
+            cached_wp_blur = wp.dock_blur.clone();
+            self.phone_wallpaper_cache = Some(wp);
         }
         let compose=(plan.compose && !hit) || record;
         self.phone_compose=compose;
@@ -444,7 +534,13 @@ impl WmDesk {
         if hit {
             // The scene is the cached quad above.
         } else if plan.wallpaper {
-            self.phone_ui.draw_wallpaper(cx,full,style,dark,phone.wallpaper_phase);
+            if let Some(wp) = self.phone_wallpaper_cache.take() {
+                wp.frame.attach(cx);
+                self.draw_window_surface(cx, &wp.frame, full, 0.0);
+                self.phone_wallpaper_cache = Some(wp);
+            } else {
+                self.phone_ui.draw_wallpaper(cx,full,style,dark,phone.wallpaper_phase);
+            }
         } else {
             // Under an open app only the system-bar strips can show: the
             // status bar's own colour, one flat fill. Under Android's opaque
@@ -462,11 +558,15 @@ impl WmDesk {
             }
         }
         if !hit {self.phone_content(full);}
-        let home_backdrop=if compose && !hit && style==crate::desktop::DesktopStyle::Ios && phone.openness<0.999 {
-            let t=std::time::Instant::now();
-            let b=self.compositor.as_mut().unwrap().backdrop(cx,PhoneSurface::home_dock(screen),4.0);
-            if perf {crate::mobile_perf::span(cx.cx,ch.glass,t);}
-            Some(b)
+        let home_backdrop=if !hit && style==crate::desktop::DesktopStyle::Ios && phone.openness<0.999 {
+            cached_wp_blur.or_else(|| {
+                compose.then(|| {
+                    let t=std::time::Instant::now();
+                    let b=self.compositor.as_mut().unwrap().backdrop(cx,PhoneSurface::home_dock(screen),4.0);
+                    if perf {crate::mobile_perf::span(cx.cx,ch.glass,t);}
+                    b
+                })
+            })
         }else{None};
         if plan.home && !hit && !phone.card_covers_home {
             // The quiet scene-record frame is outside the gesture, including

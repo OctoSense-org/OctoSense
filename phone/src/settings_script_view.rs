@@ -20,6 +20,8 @@ struct ButtonTarget {
 #[derive(Script,Widget)]
 pub struct SettingsView {
     #[deref] view:View,
+    #[live] ios_apple:bool,
+    #[live] ios_light:bool,
     #[rust] controller:Option<Controller>,
     #[rust] script_facade:HostFacade,
     #[rust] state:SettingsSnapshot,
@@ -58,11 +60,68 @@ impl ScriptHook for SettingsView {
                 }
                 nodes.extend(node.children.iter().rev());
             }
+            self.apply_ios_polish(cx);
             self.dispatch(cx,"theme","",Value::Null);
         });
     }
 }
 impl SettingsView {
+    fn apply_ios_polish(&self, cx: &mut Cx) {
+        if !self.ios_apple { return; }
+        let blue = if self.ios_light { vec4(0.0, 0.478, 1.0, 1.0) } else { vec4(0.039, 0.518, 1.0, 1.0) };
+        let muted = if self.ios_light { vec4(0.424, 0.424, 0.439, 1.0) } else { vec4(0.596, 0.596, 0.624, 1.0) };
+        let white = vec4(1.0, 1.0, 1.0, 1.0);
+        let mut back = self.widget(cx, "back");
+        script_apply_eval!(cx, back, {
+            use mod.prelude.widgets.*
+            width: Fit
+            height: 36
+            padding: Inset { left: 20 right: 10 top: 0 bottom: 0 }
+            label_walk: Walk { width: Fit height: Fit }
+            draw_bg +: { row_style: 2.0 }
+            draw_text +: { color: #(blue) color_hover: #(blue) color_down: #(blue) color_focus: #(blue) text_style: theme.font_regular { font_size: 16 } }
+        });
+        let mut title = self.widget(cx, "title");
+        script_apply_eval!(cx, title, {
+            use mod.prelude.widgets.*
+            padding: Inset { left: 2 right: 0 top: 0 bottom: 2 }
+            draw_text +: { text_style: theme.font_bold { font_size: 28 } }
+        });
+        let mut status = self.widget(cx, "status");
+        script_apply_eval!(cx, status, {
+            use mod.prelude.widgets.*
+            draw_text +: { color: #(muted) text_style: theme.font_regular { font_size: 13 } }
+        });
+        let mut search = self.widget(cx, "search_settings");
+        script_apply_eval!(cx, search, {
+            use mod.prelude.widgets.*
+            padding: Inset { left: 36 right: 14 top: 10 bottom: 10 }
+            draw_bg +: { row_style: 3.0 }
+            draw_text +: { color: #(muted) color_hover: #(muted) color_down: #(muted) color_focus: #(muted) text_style: theme.font_regular { font_size: 15 } }
+        });
+        for (id, sep) in [
+            ("appearance_page", 1.0f64), ("display_page", 1.0), ("sound_page", 0.0),
+            ("network_page", 1.0), ("notifications_overview", 1.0), ("apps", 0.0),
+            ("privacy", 1.0), ("location", 0.0),
+            ("battery", 1.0), ("storage", 1.0), ("system_page", 1.0), ("about", 0.0),
+        ] {
+            let mut row = self.widget(cx, id);
+            script_apply_eval!(cx, row, {
+                draw_bg +: { row_style: 1.0 show_sep: #(sep) }
+            });
+        }
+        for id in ["apply_theme", "clock_save", "developer_confirm"] {
+            let mut btn = self.widget(cx, id);
+            script_apply_eval!(cx, btn, {
+                use mod.prelude.widgets.*
+                align: Align { x: 0.5 y: 0.5 }
+                padding: Inset { left: 16 right: 16 top: 12 bottom: 12 }
+                label_walk: Walk { width: Fit height: Fit }
+                draw_bg +: { row_style: 4.0 }
+                draw_text +: { color: #(white) color_hover: #(white) color_down: #(white) color_focus: #(white) text_style: theme.font_bold { font_size: 15 } }
+            });
+        }
+    }
     fn script_state(&self)->Option<&Value>{self.controller.as_ref().map(Controller::state)}
     fn script_text(&self,key:&str)->&str{self.script_state().and_then(|s|s.get(key)).and_then(Value::as_str).unwrap_or("")}
     fn page_token(&self)->String{self.script_state().and_then(|s|s.get("accessibility")).and_then(|s|s.get("key")).and_then(Value::as_str).unwrap_or("").into()}

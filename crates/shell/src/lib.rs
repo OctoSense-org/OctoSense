@@ -5639,7 +5639,11 @@ impl App {
                 b.window_controls = shell::bar::window_controls_default();
             }
         }
-        self.redraw_all(cx);
+        // On mobile the desktop ShellBar is hidden and `phone_tick` already
+        // schedules redraws only when clock, island, shade or tiles change.
+        if !self.state_mut().style.target.mobile() {
+            self.redraw_all(cx);
+        }
     }
 
     /// The bar's window controls: the same three calls the stock caption
