@@ -4,7 +4,7 @@
     "base_revision": "d653bc4493619ab979ccff165cf48c0c63b77d19",
     "patch": "tools/runtime-patches/makepad-settings.patch",
     "sha256": "3a79cddddc89dc4d064a9f0bdd17dc8111dcab9c796a334d95f61ecb9d5011aa",
-    "tree": "d0047d05567ef4721c4b53d395668c238199a080",
+    "tree": "9d9d7a7a100fb2e7d6a2bee9c2e44af3db2cbe8a",
     "product_fixes": [
       "Settings integration: Android IME synchronization, accessibility and reduced motion, GLES program-cache validation, obscured-gesture cancellation and scroll-position observation.",
       "Contained-app isolation and secret-input restrictions come from the pinned upstream runtime; the Settings overlay preserves those gates.",
@@ -70,7 +70,8 @@
       "OpenHarmony scopes native approval to finger input from an enumerated, local, nonvirtual built-in touchscreen.",
       "The OpenHarmony approval path checks the device ID on the original ArkUI touch event. Native XComponent motion updates remain on their existing path.",
       "OpenHarmony performance: 120Hz XComponent/NativeVSync expected frame rate + DVSync pacing, HarmonyOS KernelEnhanceKit QoS thread boost, touch-move coalescing, post-paint VM GC, PerfMonitor channels, and TBDR depth/stencil glInvalidateFramebuffer.",
-      "OpenHarmony/Android GLES texture readback: resolve core eglGetCurrentContext from libEGL before falling back to eglGetProcAddress, matching poll_texture_fences."
+      "OpenHarmony/Android GLES texture readback: resolve core eglGetCurrentContext from libEGL before falling back to eglGetProcAddress, matching poll_texture_fences.",
+      "OpenHarmony microphone capture: implement CxMediaApi audio input via dynamic libohaudio.so (OH_AudioCapturer) with API 20+ and API 10 callback support."
     ],
     "stacked": [
       {
@@ -300,6 +301,10 @@
       {
         "patch": "tools/runtime-patches/makepad-ohos-readback-egl.patch",
         "sha256": "214353393cf7945a6ca38a7d7cdfb3d5a32d3fc7471775eabfea6462d6e0fef9"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-audio-input.patch",
+        "sha256": "86df8dde141499520219660a66abed4b4298704505f0b6e9e1d030458e09c689"
       }
     ]
   }

@@ -452,6 +452,35 @@ pub fn handle_event(cx: &mut Cx, event: &Event) {
     }
 }
 
+/// Whether the configured providers support speech-to-text transcription.
+pub fn can_transcribe() -> bool {
+    #[cfg(feature = "llm")]
+    {
+        octosense_llm_service::complete::host().is_some_and(|host| host.can_transcribe())
+    }
+    #[cfg(not(feature = "llm"))]
+    {
+        false
+    }
+}
+
+/// Transcribe WAV audio via the configured OpenAI provider (`gpt-transcribe`).
+/// Run off the UI thread; credentials never leave the host service.
+pub fn transcribe_audio(wav: &[u8], prompt: Option<&str>) -> Result<String, String> {
+    #[cfg(feature = "llm")]
+    {
+        let Some(host) = octosense_llm_service::complete::host() else {
+            return Err("AI Providers service is not available yet.".to_string());
+        };
+        host.transcribe_audio(wav, prompt).map_err(|r| r.message)
+    }
+    #[cfg(not(feature = "llm"))]
+    {
+        let _ = (wav, prompt);
+        Err("Voice transcription is not enabled in this build.".to_string())
+    }
+}
+
 /// Desktop: a drag or drop of one image file over the AI providers window
 /// while its import sheet waits for one (`app_at`: the short id of the app
 /// whose window is at a point). True when the event was the service's.

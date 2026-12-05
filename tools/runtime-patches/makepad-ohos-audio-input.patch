@@ -1,0 +1,678 @@
+diff --git a/platform/src/os/linux/open_harmony/mod.rs b/platform/src/os/linux/open_harmony/mod.rs
+index a8917d9ae..beef9b4ae 100644
+--- a/platform/src/os/linux/open_harmony/mod.rs
++++ b/platform/src/os/linux/open_harmony/mod.rs
+@@ -1,4 +1,5 @@
+ pub mod arkts_obj_ref;
++pub mod oh_audio;
+ pub mod oh_callbacks;
+ pub mod oh_camera;
+ pub mod oh_media;
+diff --git a/platform/src/os/linux/open_harmony/oh_audio.rs b/platform/src/os/linux/open_harmony/oh_audio.rs
+new file mode 100644
+index 000000000..ee0511371
+--- /dev/null
++++ b/platform/src/os/linux/open_harmony/oh_audio.rs
+@@ -0,0 +1,590 @@
++//! OpenHarmony microphone capture via the OHAudio NDK (`libohaudio.so`).
++//!
++//! Every NDK symbol is resolved dynamically via `dlopen`/`dlsym` at first use
++//! so linking stays unchanged; devices without `libohaudio.so` simply report
++//! no audio input devices.
++use {
++    super::super::module_loader::ModuleLoader,
++    crate::{audio::*, makepad_live_id::*, thread::SignalToUI},
++    std::{
++        ffi::c_void,
++        sync::{
++            atomic::{AtomicBool, Ordering},
++            Arc, Mutex, OnceLock,
++        },
++    },
++};
++
++const AUDIOSTREAM_SUCCESS: i32 = 0;
++const AUDIOSTREAM_TYPE_CAPTURER: i32 = 2;
++const AUDIOSTREAM_SAMPLE_S16LE: i32 = 1;
++const AUDIOSTREAM_ENCODING_TYPE_RAW: i32 = 0;
++const AUDIOSTREAM_LATENCY_MODE_NORMAL: i32 = 0;
++const AUDIOSTREAM_SOURCE_TYPE_MIC: i32 = 0;
++const AUDIOSTREAM_SOURCE_TYPE_VOICE_RECOGNITION: i32 = 1;
++const AUDIOSTREAM_INTERRUPT_HINT_STOP: i32 = 3;
++
++const DEFAULT_SAMPLE_RATE: i32 = 16_000;
++const DEFAULT_CHANNEL_COUNT: i32 = 1;
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct OhAudioCapturerCallbacks {
++    on_read_data: Option<
++        unsafe extern "C" fn(
++            capturer: *mut c_void,
++            user_data: *mut c_void,
++            buffer: *mut c_void,
++            length: i32,
++        ) -> i32,
++    >,
++    on_stream_event: Option<
++        unsafe extern "C" fn(capturer: *mut c_void, user_data: *mut c_void, event: i32) -> i32,
++    >,
++    on_interrupt_event: Option<
++        unsafe extern "C" fn(
++            capturer: *mut c_void,
++            user_data: *mut c_void,
++            force_type: i32,
++            hint: i32,
++        ) -> i32,
++    >,
++    on_error: Option<
++        unsafe extern "C" fn(capturer: *mut c_void, user_data: *mut c_void, error: i32) -> i32,
++    >,
++}
++
++type OhAudioCapturerOnReadDataCallback = unsafe extern "C" fn(
++    capturer: *mut c_void,
++    user_data: *mut c_void,
++    audio_data: *mut c_void,
++    audio_data_size: i32,
++);
++type OhAudioCapturerOnInterruptCallback = unsafe extern "C" fn(
++    capturer: *mut c_void,
++    user_data: *mut c_void,
++    force_type: i32,
++    hint: i32,
++);
++type OhAudioCapturerOnErrorCallback =
++    unsafe extern "C" fn(capturer: *mut c_void, user_data: *mut c_void, error: i32);
++
++struct OhAudioApi {
++    _lib: ModuleLoader,
++    builder_create: unsafe extern "C" fn(*mut *mut c_void, i32) -> i32,
++    builder_destroy: unsafe extern "C" fn(*mut c_void) -> i32,
++    builder_set_sampling_rate: unsafe extern "C" fn(*mut c_void, i32) -> i32,
++    builder_set_channel_count: unsafe extern "C" fn(*mut c_void, i32) -> i32,
++    builder_set_sample_format: unsafe extern "C" fn(*mut c_void, i32) -> i32,
++    builder_set_encoding_type: unsafe extern "C" fn(*mut c_void, i32) -> i32,
++    builder_set_latency_mode: unsafe extern "C" fn(*mut c_void, i32) -> i32,
++    builder_set_capturer_info: unsafe extern "C" fn(*mut c_void, i32) -> i32,
++    builder_set_capturer_callback:
++        unsafe extern "C" fn(*mut c_void, OhAudioCapturerCallbacks, *mut c_void) -> i32,
++    builder_set_read_data_callback:
++        Option<unsafe extern "C" fn(*mut c_void, OhAudioCapturerOnReadDataCallback, *mut c_void) -> i32>,
++    builder_set_interrupt_callback:
++        Option<unsafe extern "C" fn(*mut c_void, OhAudioCapturerOnInterruptCallback, *mut c_void) -> i32>,
++    builder_set_error_callback:
++        Option<unsafe extern "C" fn(*mut c_void, OhAudioCapturerOnErrorCallback, *mut c_void) -> i32>,
++    builder_generate_capturer: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32,
++    capturer_get_sampling_rate: unsafe extern "C" fn(*mut c_void, *mut i32) -> i32,
++    capturer_get_channel_count: unsafe extern "C" fn(*mut c_void, *mut i32) -> i32,
++    capturer_start: unsafe extern "C" fn(*mut c_void) -> i32,
++    capturer_stop: unsafe extern "C" fn(*mut c_void) -> i32,
++    capturer_release: unsafe extern "C" fn(*mut c_void) -> i32,
++}
++
++unsafe impl Send for OhAudioApi {}
++unsafe impl Sync for OhAudioApi {}
++
++impl OhAudioApi {
++    fn get() -> Option<&'static Self> {
++        static API: OnceLock<Option<OhAudioApi>> = OnceLock::new();
++        API.get_or_init(|| {
++            let lib = ModuleLoader::load("libohaudio.so").ok()?;
++            Some(OhAudioApi {
++                builder_create: lib.get_symbol("OH_AudioStreamBuilder_Create").ok()?,
++                builder_destroy: lib.get_symbol("OH_AudioStreamBuilder_Destroy").ok()?,
++                builder_set_sampling_rate: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetSamplingRate")
++                    .ok()?,
++                builder_set_channel_count: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetChannelCount")
++                    .ok()?,
++                builder_set_sample_format: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetSampleFormat")
++                    .ok()?,
++                builder_set_encoding_type: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetEncodingType")
++                    .ok()?,
++                builder_set_latency_mode: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetLatencyMode")
++                    .ok()?,
++                builder_set_capturer_info: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetCapturerInfo")
++                    .ok()?,
++                builder_set_capturer_callback: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetCapturerCallback")
++                    .ok()?,
++                builder_set_read_data_callback: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetCapturerReadDataCallback")
++                    .ok(),
++                builder_set_interrupt_callback: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetCapturerInterruptCallback")
++                    .ok(),
++                builder_set_error_callback: lib
++                    .get_symbol("OH_AudioStreamBuilder_SetCapturerErrorCallback")
++                    .ok(),
++                builder_generate_capturer: lib
++                    .get_symbol("OH_AudioStreamBuilder_GenerateCapturer")
++                    .ok()?,
++                capturer_get_sampling_rate: lib
++                    .get_symbol("OH_AudioCapturer_GetSamplingRate")
++                    .ok()?,
++                capturer_get_channel_count: lib
++                    .get_symbol("OH_AudioCapturer_GetChannelCount")
++                    .ok()?,
++                capturer_start: lib.get_symbol("OH_AudioCapturer_Start").ok()?,
++                capturer_stop: lib.get_symbol("OH_AudioCapturer_Stop").ok()?,
++                capturer_release: lib.get_symbol("OH_AudioCapturer_Release").ok()?,
++                _lib: lib,
++            })
++        })
++        .as_ref()
++    }
++}
++
++struct OhAudioInputStream {
++    device_id: AudioDeviceId,
++    sample_rate: f64,
++    channel_count: usize,
++    active: AtomicBool,
++    failed: Arc<AtomicBool>,
++    input_fn: Arc<Mutex<Option<AudioInputFn>>>,
++    audio_buffer: AudioBuffer,
++}
++
++impl OhAudioInputStream {
++    unsafe fn handle_pcm_bytes(&mut self, buffer: *mut c_void, length: i32) {
++        if !self.active.load(Ordering::Acquire) || buffer.is_null() || length <= 0 {
++            return;
++        }
++        let channels = self.channel_count.max(1);
++        let bytes = std::slice::from_raw_parts(buffer as *const u8, length as usize);
++        let bytes_per_frame = channels * 2;
++        let frame_count = bytes.len() / bytes_per_frame;
++        if frame_count == 0 {
++            return;
++        }
++        self.audio_buffer.resize(frame_count, channels);
++        for frame in 0..frame_count {
++            for ch in 0..channels {
++                let offset = (frame * channels + ch) * 2;
++                let sample = i16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
++                self.audio_buffer.data[frame + ch * frame_count] = (sample as f32) / 32768.0;
++            }
++        }
++        if let Ok(mut guard) = self.input_fn.lock() {
++            if let Some(cb) = guard.as_mut() {
++                cb(
++                    AudioInfo {
++                        device_id: self.device_id,
++                        time: None,
++                        sample_rate: self.sample_rate,
++                    },
++                    &self.audio_buffer,
++                );
++            }
++        }
++    }
++
++    fn mark_failed(&self) {
++        self.failed.store(true, Ordering::Release);
++        SignalToUI::set_ui_signal();
++    }
++}
++
++unsafe extern "C" fn on_read_data_v20(
++    _capturer: *mut c_void,
++    user_data: *mut c_void,
++    audio_data: *mut c_void,
++    audio_data_size: i32,
++) {
++    if !user_data.is_null() {
++        let stream = &mut *(user_data as *mut OhAudioInputStream);
++        stream.handle_pcm_bytes(audio_data, audio_data_size);
++    }
++}
++
++unsafe extern "C" fn on_interrupt_v20(
++    _capturer: *mut c_void,
++    user_data: *mut c_void,
++    _force_type: i32,
++    hint: i32,
++) {
++    if !user_data.is_null() && hint == AUDIOSTREAM_INTERRUPT_HINT_STOP {
++        let stream = &*(user_data as *const OhAudioInputStream);
++        stream.mark_failed();
++    }
++}
++
++unsafe extern "C" fn on_error_v20(
++    _capturer: *mut c_void,
++    user_data: *mut c_void,
++    error: i32,
++) {
++    crate::error!("ohos audio capturer error: {error}");
++    if !user_data.is_null() {
++        let stream = &*(user_data as *const OhAudioInputStream);
++        stream.mark_failed();
++    }
++}
++
++unsafe extern "C" fn on_read_data_v10(
++    _capturer: *mut c_void,
++    user_data: *mut c_void,
++    buffer: *mut c_void,
++    length: i32,
++) -> i32 {
++    if !user_data.is_null() {
++        let stream = &mut *(user_data as *mut OhAudioInputStream);
++        stream.handle_pcm_bytes(buffer, length);
++    }
++    0
++}
++
++unsafe extern "C" fn on_interrupt_v10(
++    _capturer: *mut c_void,
++    user_data: *mut c_void,
++    _force_type: i32,
++    hint: i32,
++) -> i32 {
++    if !user_data.is_null() && hint == AUDIOSTREAM_INTERRUPT_HINT_STOP {
++        let stream = &*(user_data as *const OhAudioInputStream);
++        stream.mark_failed();
++    }
++    0
++}
++
++unsafe extern "C" fn on_error_v10(
++    _capturer: *mut c_void,
++    user_data: *mut c_void,
++    error: i32,
++) -> i32 {
++    crate::error!("ohos audio capturer error: {error}");
++    if !user_data.is_null() {
++        let stream = &*(user_data as *const OhAudioInputStream);
++        stream.mark_failed();
++    }
++    0
++}
++
++struct RunningCapturer {
++    api: &'static OhAudioApi,
++    capturer: *mut c_void,
++    stream_ptr: *mut OhAudioInputStream,
++    device_id: AudioDeviceId,
++    failed: Arc<AtomicBool>,
++}
++
++unsafe impl Send for RunningCapturer {}
++
++impl RunningCapturer {
++    fn start(
++        api: &'static OhAudioApi,
++        device_id: AudioDeviceId,
++        input_fn: Arc<Mutex<Option<AudioInputFn>>>,
++    ) -> Result<Self, String> {
++        // Prefer voice-recognition source (hardware noise/gain tuning for ASR),
++        // falling back to plain microphone if the platform refuses it.
++        Self::start_with_source(
++            api,
++            device_id,
++            input_fn.clone(),
++            AUDIOSTREAM_SOURCE_TYPE_VOICE_RECOGNITION,
++        )
++        .or_else(|first_err| {
++            crate::log!(
++                "ohos audio: VOICE_RECOGNITION source failed ({first_err}), retrying MIC"
++            );
++            Self::start_with_source(api, device_id, input_fn, AUDIOSTREAM_SOURCE_TYPE_MIC)
++        })
++    }
++
++    fn start_with_source(
++        api: &'static OhAudioApi,
++        device_id: AudioDeviceId,
++        input_fn: Arc<Mutex<Option<AudioInputFn>>>,
++        source_type: i32,
++    ) -> Result<Self, String> {
++        unsafe {
++            let mut builder: *mut c_void = std::ptr::null_mut();
++            let rc = (api.builder_create)(&mut builder, AUDIOSTREAM_TYPE_CAPTURER);
++            if rc != AUDIOSTREAM_SUCCESS || builder.is_null() {
++                return Err(format!("OH_AudioStreamBuilder_Create failed ({rc})"));
++            }
++
++            let failed = Arc::new(AtomicBool::new(false));
++            let stream_ptr = Box::into_raw(Box::new(OhAudioInputStream {
++                device_id,
++                sample_rate: DEFAULT_SAMPLE_RATE as f64,
++                channel_count: DEFAULT_CHANNEL_COUNT as usize,
++                active: AtomicBool::new(false),
++                failed: failed.clone(),
++                input_fn,
++                audio_buffer: AudioBuffer::default(),
++            }));
++
++            let setup = (|| -> Result<*mut c_void, String> {
++                let checks = [
++                    (
++                        "SetSamplingRate",
++                        (api.builder_set_sampling_rate)(builder, DEFAULT_SAMPLE_RATE),
++                    ),
++                    (
++                        "SetChannelCount",
++                        (api.builder_set_channel_count)(builder, DEFAULT_CHANNEL_COUNT),
++                    ),
++                    (
++                        "SetSampleFormat",
++                        (api.builder_set_sample_format)(builder, AUDIOSTREAM_SAMPLE_S16LE),
++                    ),
++                    (
++                        "SetEncodingType",
++                        (api.builder_set_encoding_type)(builder, AUDIOSTREAM_ENCODING_TYPE_RAW),
++                    ),
++                    (
++                        "SetLatencyMode",
++                        (api.builder_set_latency_mode)(builder, AUDIOSTREAM_LATENCY_MODE_NORMAL),
++                    ),
++                    (
++                        "SetCapturerInfo",
++                        (api.builder_set_capturer_info)(builder, source_type),
++                    ),
++                ];
++                for (name, rc) in checks {
++                    if rc != AUDIOSTREAM_SUCCESS {
++                        return Err(format!("OH_AudioStreamBuilder_{name} failed ({rc})"));
++                    }
++                }
++
++                if let (Some(set_read), Some(set_interrupt), Some(set_error)) = (
++                    api.builder_set_read_data_callback,
++                    api.builder_set_interrupt_callback,
++                    api.builder_set_error_callback,
++                ) {
++                    let rc = set_read(builder, on_read_data_v20, stream_ptr as *mut c_void);
++                    if rc != AUDIOSTREAM_SUCCESS {
++                        return Err(format!(
++                            "OH_AudioStreamBuilder_SetCapturerReadDataCallback failed ({rc})"
++                        ));
++                    }
++                    let _ = set_interrupt(builder, on_interrupt_v20, stream_ptr as *mut c_void);
++                    let _ = set_error(builder, on_error_v20, stream_ptr as *mut c_void);
++                } else {
++                    let callbacks = OhAudioCapturerCallbacks {
++                        on_read_data: Some(on_read_data_v10),
++                        on_stream_event: None,
++                        on_interrupt_event: Some(on_interrupt_v10),
++                        on_error: Some(on_error_v10),
++                    };
++                    let rc = (api.builder_set_capturer_callback)(
++                        builder,
++                        callbacks,
++                        stream_ptr as *mut c_void,
++                    );
++                    if rc != AUDIOSTREAM_SUCCESS {
++                        return Err(format!(
++                            "OH_AudioStreamBuilder_SetCapturerCallback failed ({rc})"
++                        ));
++                    }
++                }
++
++                let mut capturer: *mut c_void = std::ptr::null_mut();
++                let rc = (api.builder_generate_capturer)(builder, &mut capturer);
++                if rc != AUDIOSTREAM_SUCCESS || capturer.is_null() {
++                    return Err(format!("OH_AudioStreamBuilder_GenerateCapturer failed ({rc})"));
++                }
++
++                let mut actual_rate: i32 = DEFAULT_SAMPLE_RATE;
++                if (api.capturer_get_sampling_rate)(capturer, &mut actual_rate)
++                    == AUDIOSTREAM_SUCCESS
++                    && actual_rate > 0
++                {
++                    (*stream_ptr).sample_rate = actual_rate as f64;
++                }
++                let mut actual_channels: i32 = DEFAULT_CHANNEL_COUNT;
++                if (api.capturer_get_channel_count)(capturer, &mut actual_channels)
++                    == AUDIOSTREAM_SUCCESS
++                    && actual_channels > 0
++                {
++                    (*stream_ptr).channel_count = actual_channels as usize;
++                }
++
++                (*stream_ptr).active.store(true, Ordering::Release);
++                let rc = (api.capturer_start)(capturer);
++                if rc != AUDIOSTREAM_SUCCESS {
++                    (*stream_ptr).active.store(false, Ordering::Release);
++                    let _ = (api.capturer_release)(capturer);
++                    return Err(format!("OH_AudioCapturer_Start failed ({rc})"));
++                }
++                crate::log!(
++                    "ohos audio: capturer started (rate={} Hz, ch={}, source={source_type})",
++                    (*stream_ptr).sample_rate,
++                    (*stream_ptr).channel_count
++                );
++                Ok(capturer)
++            })();
++
++            let _ = (api.builder_destroy)(builder);
++
++            match setup {
++                Ok(capturer) => Ok(Self {
++                    api,
++                    capturer,
++                    stream_ptr,
++                    device_id,
++                    failed,
++                }),
++                Err(err) => {
++                    let _ = Box::from_raw(stream_ptr);
++                    Err(err)
++                }
++            }
++        }
++    }
++
++    fn stop(mut self) {
++        unsafe {
++            if !self.stream_ptr.is_null() {
++                (*self.stream_ptr).active.store(false, Ordering::Release);
++            }
++            if !self.capturer.is_null() {
++                let _ = (self.api.capturer_stop)(self.capturer);
++                let _ = (self.api.capturer_release)(self.capturer);
++                self.capturer = std::ptr::null_mut();
++            }
++            if !self.stream_ptr.is_null() {
++                let _ = Box::from_raw(self.stream_ptr);
++                self.stream_ptr = std::ptr::null_mut();
++            }
++        }
++    }
++}
++
++impl Drop for RunningCapturer {
++    fn drop(&mut self) {
++        unsafe {
++            if !self.stream_ptr.is_null() {
++                (*self.stream_ptr).active.store(false, Ordering::Release);
++            }
++            if !self.capturer.is_null() {
++                let _ = (self.api.capturer_stop)(self.capturer);
++                let _ = (self.api.capturer_release)(self.capturer);
++                self.capturer = std::ptr::null_mut();
++            }
++            if !self.stream_ptr.is_null() {
++                let _ = Box::from_raw(self.stream_ptr);
++                self.stream_ptr = std::ptr::null_mut();
++            }
++        }
++    }
++}
++
++pub struct OhAudioAccess {
++    pub audio_input_cb: [Arc<Mutex<Option<AudioInputFn>>>; MAX_AUDIO_DEVICE_INDEX],
++    active: Option<RunningCapturer>,
++    default_id: AudioDeviceId,
++    available: bool,
++    failed: bool,
++    descs_dirty: bool,
++}
++
++impl OhAudioAccess {
++    pub fn new() -> Self {
++        let available = OhAudioApi::get().is_some();
++        Self {
++            audio_input_cb: Default::default(),
++            active: None,
++            default_id: AudioDeviceId(live_id!(ohos_default_microphone)),
++            available,
++            failed: false,
++            descs_dirty: true,
++        }
++    }
++
++    pub fn take_updated_descs(&mut self) -> Option<Vec<AudioDeviceDesc>> {
++        if let Some(running) = &self.active {
++            if running.failed.load(Ordering::Acquire) {
++                let dead = self.active.take();
++                if let Some(cap) = dead {
++                    cap.stop();
++                }
++                self.failed = true;
++                self.descs_dirty = true;
++            }
++        }
++        if !self.descs_dirty {
++            return None;
++        }
++        self.descs_dirty = false;
++        if !self.available {
++            return Some(Vec::new());
++        }
++        Some(vec![AudioDeviceDesc {
++            device_id: self.default_id,
++            device_type: AudioDeviceType::Input,
++            is_default: true,
++            has_failed: self.failed,
++            channel_count: DEFAULT_CHANNEL_COUNT as usize,
++            name: "Microphone".to_string(),
++        }])
++    }
++
++    pub fn use_audio_inputs(&mut self, devices: &[AudioDeviceId]) {
++        let wanted = devices.first().copied();
++        if wanted.is_none() {
++            if let Some(cap) = self.active.take() {
++                cap.stop();
++            }
++            return;
++        }
++        let target = wanted.unwrap();
++        if self
++            .active
++            .as_ref()
++            .is_some_and(|cap| cap.device_id == target && !cap.failed.load(Ordering::Acquire))
++        {
++            return;
++        }
++        if let Some(cap) = self.active.take() {
++            cap.stop();
++        }
++        let Some(api) = OhAudioApi::get() else {
++            self.available = false;
++            self.descs_dirty = true;
++            SignalToUI::set_ui_signal();
++            return;
++        };
++        if target != self.default_id {
++            crate::error!("ohos audio: unknown input device requested");
++            self.failed = true;
++            self.descs_dirty = true;
++            SignalToUI::set_ui_signal();
++            return;
++        }
++        match RunningCapturer::start(api, target, self.audio_input_cb[0].clone()) {
++            Ok(cap) => {
++                self.failed = false;
++                self.active = Some(cap);
++            }
++            Err(err) => {
++                crate::error!("ohos audio: failed to start microphone capture: {err}");
++                self.failed = true;
++                self.descs_dirty = true;
++                SignalToUI::set_ui_signal();
++            }
++        }
++    }
++}
+diff --git a/platform/src/os/linux/open_harmony/oh_media.rs b/platform/src/os/linux/open_harmony/oh_media.rs
+index 67c0b90e5..de4282064 100644
+--- a/platform/src/os/linux/open_harmony/oh_media.rs
++++ b/platform/src/os/linux/open_harmony/oh_media.rs
+@@ -1,4 +1,5 @@
+ use {
++    super::oh_audio::OhAudioAccess,
+     super::oh_camera::{take_capture_results, OhCameraAccess, OhCameraPlayer},
+     crate::{
+         audio::*,
+@@ -37,6 +38,7 @@ pub fn receive(&mut self) -> Option<(MidiPortId, MidiData)> {
+ 
+ #[derive(Default)]
+ pub struct CxOpenHarmonyMedia {
++    audio: Option<Arc<Mutex<OhAudioAccess>>>,
+     camera: Option<Arc<Mutex<OhCameraAccess>>>,
+     camera_descs_sent: bool,
+     /// Capture files that should go to the system gallery once written.
+@@ -46,6 +48,14 @@ pub struct CxOpenHarmonyMedia {
+ }
+ 
+ impl CxOpenHarmonyMedia {
++    /// The audio capture subsystem (`libohaudio.so`), initialized on first use.
++    pub fn audio(&mut self) -> Arc<Mutex<OhAudioAccess>> {
++        if self.audio.is_none() {
++            self.audio = Some(Arc::new(Mutex::new(OhAudioAccess::new())));
++        }
++        self.audio.as_ref().unwrap().clone()
++    }
++
+     /// The camera subsystem, enumerated on first use (no permission needed
+     /// for the listing).
+     pub fn camera(&mut self) -> Arc<Mutex<OhCameraAccess>> {
+@@ -58,6 +68,12 @@ pub fn camera(&mut self) -> Arc<Mutex<OhCameraAccess>> {
+ 
+ impl Cx {
+     pub(crate) fn handle_media_signals(&mut self) {
++        if self.os.media.audio.is_some() {
++            let descs = self.os.media.audio().lock().unwrap().take_updated_descs();
++            if let Some(descs) = descs {
++                self.call_event_handler(&Event::AudioDevices(AudioDevicesEvent { descs }));
++            }
++        }
+         // The camera list goes out once, on the first media signal after
+         // something asked for it (`video_input` raises the signal).
+         if self.os.media.camera.is_some() && !self.os.media.camera_descs_sent {
+@@ -171,13 +187,23 @@ fn use_midi_inputs(&mut self, _ports: &[MidiPortId]) {}
+ 
+     fn use_midi_outputs(&mut self, _ports: &[MidiPortId]) {}
+ 
+-    fn use_audio_inputs(&mut self, _devices: &[AudioDeviceId]) {}
++    fn use_audio_inputs(&mut self, devices: &[AudioDeviceId]) {
++        self.os.media.audio().lock().unwrap().use_audio_inputs(devices);
++    }
+ 
+     fn use_audio_outputs(&mut self, _devices: &[AudioDeviceId]) {}
+ 
+     fn audio_output_box_os(&mut self, _index: usize, _f: AudioOutputFn) {}
+ 
+-    fn audio_input_box(&mut self, _index: usize, _f: AudioInputFn) {}
++    fn audio_input_box(&mut self, index: usize, f: AudioInputFn) {
++        if index >= MAX_AUDIO_DEVICE_INDEX {
++            return;
++        }
++        *self.os.media.audio().lock().unwrap().audio_input_cb[index]
++            .lock()
++            .unwrap() = Some(f);
++        crate::thread::SignalToUI::set_ui_signal();
++    }
+ 
+     fn video_input_box(&mut self, index: usize, f: VideoInputFn) {
+         if index >= MAX_VIDEO_DEVICE_INDEX {

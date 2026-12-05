@@ -128,6 +128,7 @@ pub mod files_service;
 pub mod device_calendar;
 #[cfg(any(feature = "app-hub", native_mobile))]
 pub mod audio_service;
+pub mod voice_input;
 #[cfg(any(feature = "app-hub", native_mobile))]
 pub mod glance_routes;
 #[cfg(any(feature = "app-hub", native_mobile))]
@@ -4524,23 +4525,76 @@ impl App {
         true
     }
 
-    /// The developer-mode banner owns presses on itself: Turn off ends the
-    /// mode at once; the rest of the strip swallows the press.
+    /// The developer-mode banner and its floating Studio Voice Refine pill own
+    /// presses on themselves: Turn off ends developer mode, Voice Refine drives
+    /// spoken app refinement, and the rest of the strip/pill swallows the press.
     fn dev_banner_pointer(&mut self, cx: &mut Cx, event: &Event) -> bool {
-        let Event::MouseDown(e) = event else { return false };
-        let (off, claims) = {
+        let press_pos = match event {
+            Event::MouseDown(e) => Some(e.abs),
+            Event::TouchUpdate(tu) => {
+                use makepad_widgets::makepad_platform::event::TouchState;
+                let mut started = None;
+                let mut claimed = false;
+                let banner = self.ui.widget(cx, ids!(shell_dev_banner));
+                let banner = banner.borrow::<shell::dev_banner::ShellDevBanner>();
+                if let Some(b) = banner.as_ref() {
+                    for t in &tu.touches {
+                        if b.claims(t.abs) {
+                            claimed = true;
+                            if matches!(t.state, TouchState::Start) && started.is_none() {
+                                started = Some(t.abs);
+                            }
+                        }
+                    }
+                }
+                if let Some(p) = started {
+                    Some(p)
+                } else {
+                    return claimed;
+                }
+            }
+            _ => return false,
+        };
+        let Some(pos) = press_pos else { return false };
+        let hit = {
             let banner = self.ui.widget(cx, ids!(shell_dev_banner));
             let banner = banner.borrow::<shell::dev_banner::ShellDevBanner>();
-            match banner.as_ref() {
-                Some(b) => (b.off_hit(e.abs), b.claims(e.abs)),
-                None => (false, false),
-            }
+            banner
+                .as_ref()
+                .map(|b| b.hit_at(pos))
+                .unwrap_or(shell::dev_banner::BannerHit::None)
         };
-        if off {
-            dev_mode::turn_off("banner");
-            self.dev_mode_changed(cx);
+        match hit {
+            shell::dev_banner::BannerHit::None => false,
+            shell::dev_banner::BannerHit::Strip => true,
+            shell::dev_banner::BannerHit::TurnOff => {
+                voice_input::cancel(cx);
+                dev_mode::turn_off("banner");
+                self.dev_mode_changed(cx);
+                true
+            }
+            shell::dev_banner::BannerHit::VoiceStart { app_id, title } => {
+                voice_input::start(cx, voice_input::VoiceTarget::StudioRefine { app_id, title });
+                self.redraw_all(cx);
+                true
+            }
+            shell::dev_banner::BannerHit::VoiceStop => {
+                voice_input::stop(cx, true);
+                self.redraw_all(cx);
+                true
+            }
+            shell::dev_banner::BannerHit::VoiceCancel => {
+                voice_input::cancel(cx);
+                self.redraw_all(cx);
+                true
+            }
+            shell::dev_banner::BannerHit::OpenAssistant => {
+                system_chat::open();
+                self.focus_system_chat(cx);
+                self.system_chat_changed(cx);
+                true
+            }
         }
-        claims
     }
 
     /// Developer mode moved (on, off, expired): re-announce every app's
@@ -8128,10 +8182,40 @@ impl App {
             // installed one; a hosted Hub preview is none (`foreground_app`).
             state.clients.get(&client)?.foreground_app()
         });
+        let focused_studio = self.state.as_ref().and_then(|state| {
+            let client = if state.style.target.mobile() {
+                if state.phone.screen != mobile::PhoneScreen::App {
+                    return None;
+                }
+                state.phone.client?
+            } else {
+                state.layout.focused_client()?
+            };
+            let slot = state.clients.get(&client)?;
+            let id = slot
+                .foreground_app()
+                .filter(|id| id.starts_with("dev.studio."))
+                .or_else(|| {
+                    (slot.app.starts_with("dev.studio.")
+                        || slot.app.starts_with("studio-instance:"))
+                    .then(|| slot.app.clone())
+                })?;
+            let title = if slot.title.trim().is_empty() {
+                id.clone()
+            } else {
+                slot.title.clone()
+            };
+            Some((id, title))
+        });
         let foreground = glance.or(focused);
         files_service::set_foreground_app(foreground.clone());
         audio_service::set_foreground_app(foreground);
         audio_service::handle_event(cx, event);
+        voice_input::set_active_studio(focused_studio);
+        if voice_input::handle_event(cx, event) {
+            self.system_chat_changed(cx);
+            self.redraw_all(cx);
+        }
     }
 
     fn shell_handle_event_inner(&mut self, cx: &mut Cx, event: &Event) {
