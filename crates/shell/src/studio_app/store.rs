@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{mpsc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -96,6 +96,67 @@ pub enum ShellAction {
 }
 
 static SHELL_ACTIONS: OnceLock<Mutex<VecDeque<ShellAction>>> = OnceLock::new();
+
+enum PersistJob {
+    SaveMeta(StudioProject),
+    WriteFiles(StudioProject),
+    Delete(String),
+    Flush(mpsc::SyncSender<()>),
+}
+
+static PERSIST_TX: OnceLock<mpsc::Sender<PersistJob>> = OnceLock::new();
+
+fn persist_tx() -> &'static mpsc::Sender<PersistJob> {
+    PERSIST_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<PersistJob>();
+        let _ = std::thread::Builder::new()
+            .name("studio-persist".to_string())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        PersistJob::SaveMeta(proj) => {
+                            let _ = save_project(&proj);
+                        }
+                        PersistJob::WriteFiles(proj) => {
+                            let _ = write_project_files(&proj);
+                        }
+                        PersistJob::Delete(id) => {
+                            let _ = delete_project(&id);
+                        }
+                        PersistJob::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+/// Queue metadata persistence off the UI thread so taps and stage switches never block VSync.
+pub fn save_project_async(project: StudioProject) {
+    let _ = persist_tx().send(PersistJob::SaveMeta(project));
+}
+
+/// Queue full project bundle writes (manifest + Splash + listing + snapshot) off the UI thread.
+pub fn write_project_files_async(project: StudioProject) {
+    let _ = persist_tx().send(PersistJob::WriteFiles(project));
+}
+
+/// Queue project directory deletion off the UI thread.
+pub fn delete_project_async(project_id: String) {
+    let _ = persist_tx().send(PersistJob::Delete(project_id));
+}
+
+/// Wait until all queued async project writes have finished on disk before a read/install/export.
+pub fn flush_pending_writes() {
+    if let Some(tx) = PERSIST_TX.get() {
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        if tx.send(PersistJob::Flush(done_tx)).is_ok() {
+            let _ = done_rx.recv();
+        }
+    }
+}
 
 fn action_queue() -> &'static Mutex<VecDeque<ShellAction>> {
     SHELL_ACTIONS.get_or_init(Default::default)
@@ -253,6 +314,7 @@ pub fn save_snapshot_at(root: &Path, project: &StudioProject) -> Result<(), Stri
 }
 
 pub fn rollback_snapshot(project: &mut StudioProject) -> Result<String, String> {
+    flush_pending_writes();
     rollback_snapshot_at(&projects_root(), project)
 }
 
@@ -282,19 +344,15 @@ pub fn rollback_snapshot_at(root: &Path, project: &mut StudioProject) -> Result<
     Ok(project.last_status.clone())
 }
 
-pub fn create_from_template(template_id: &str) -> Result<StudioProject, String> {
-    create_from_template_at(&projects_root(), template_id)
-}
-
-pub fn create_from_template_at(root: &Path, template_id: &str) -> Result<StudioProject, String> {
+pub fn build_from_template(template_id: &str) -> StudioProject {
     let tpl = find_template(template_id).unwrap_or(&TEMPLATES[0]);
     let ts = now_secs();
     let id = format!("{}-{}", tpl.id, ts % 100_000);
     let app_id = slugify_app_id(tpl.name);
     let default_variant = find_style_variant(tpl.id, None);
-    let project = StudioProject {
-        id: id.clone(),
-        app_id: app_id.clone(),
+    StudioProject {
+        id,
+        app_id,
         title: tpl.name.to_string(),
         subtitle: tpl.subtitle.to_string(),
         idea: tpl.starter_idea.to_string(),
@@ -313,20 +371,27 @@ pub fn create_from_template_at(root: &Path, template_id: &str) -> Result<StudioP
         last_status: format!("Started from {} template", tpl.name),
         share_path: None,
         submission_path: None,
-    };
+    }
+}
+
+/// Zero-blocking template creation for UI taps: builds in memory and persists asynchronously.
+pub fn create_from_template_fast(template_id: &str) -> StudioProject {
+    let project = build_from_template(template_id);
+    write_project_files_async(project.clone());
+    project
+}
+
+pub fn create_from_template(template_id: &str) -> Result<StudioProject, String> {
+    create_from_template_at(&projects_root(), template_id)
+}
+
+pub fn create_from_template_at(root: &Path, template_id: &str) -> Result<StudioProject, String> {
+    let project = build_from_template(template_id);
     write_project_files_at(root, &project)?;
     Ok(project)
 }
 
-pub fn create_from_idea(idea: &str, style: StylePreset) -> Result<StudioProject, String> {
-    create_from_idea_at(&projects_root(), idea, style)
-}
-
-pub fn create_from_idea_at(
-    root: &Path,
-    idea: &str,
-    style: StylePreset,
-) -> Result<StudioProject, String> {
+pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
     let trimmed = idea.trim();
     let idea_text = if trimmed.is_empty() {
         TEMPLATES[0].starter_idea.to_string()
@@ -340,7 +405,7 @@ pub fn create_from_idea_at(
     let icon = infer_icon_from_idea(&idea_text);
     let category = infer_category_from_idea(&idea_text);
     let subtitle = format!("{} · Built in Studio", style.title());
-    let project = StudioProject {
+    StudioProject {
         id,
         app_id,
         title,
@@ -361,7 +426,26 @@ pub fn create_from_idea_at(
         last_status: "Ready to build".to_string(),
         share_path: None,
         submission_path: None,
-    };
+    }
+}
+
+/// Zero-blocking idea creation for UI taps: builds in memory and persists asynchronously.
+pub fn create_from_idea_fast(idea: &str, style: StylePreset) -> StudioProject {
+    let project = build_from_idea(idea, style);
+    write_project_files_async(project.clone());
+    project
+}
+
+pub fn create_from_idea(idea: &str, style: StylePreset) -> Result<StudioProject, String> {
+    create_from_idea_at(&projects_root(), idea, style)
+}
+
+pub fn create_from_idea_at(
+    root: &Path,
+    idea: &str,
+    style: StylePreset,
+) -> Result<StudioProject, String> {
+    let project = build_from_idea(idea, style);
     write_project_files_at(root, &project)?;
     Ok(project)
 }
@@ -425,6 +509,7 @@ pub fn write_project_files_at(root: &Path, project: &StudioProject) -> Result<()
 }
 
 pub fn read_project_source(project: &StudioProject) -> String {
+    flush_pending_writes();
     let path = project_src_dir(&projects_root(), &project.id).join("main.splash");
     std::fs::read_to_string(path).unwrap_or_else(|_| "// No source yet".to_string())
 }
@@ -439,6 +524,7 @@ pub fn delete_project(project_id: &str) -> Result<(), String> {
 
 /// Deterministic App Hub pre-flight gate run locally on the project bundle.
 pub fn run_preflight(project: &StudioProject) -> PreflightReport {
+    flush_pending_writes();
     run_preflight_at(&projects_root(), project)
 }
 
@@ -539,6 +625,7 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
 
 /// Install a Studio project persistently onto Home via Creator Sandbox (ADR 0016 §2).
 pub fn install_to_home(project: &mut StudioProject) -> Result<String, String> {
+    flush_pending_writes();
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
     {
         let src = project_src_dir(&projects_root(), &project.id);
@@ -563,6 +650,7 @@ pub fn install_to_home(project: &mut StudioProject) -> Result<String, String> {
 
 /// Export a hash-verified shareable `.octoapp.json` creator preview pack.
 pub fn export_share_pack(project: &mut StudioProject) -> Result<PathBuf, String> {
+    flush_pending_writes();
     export_share_pack_at(&projects_root(), project)
 }
 
@@ -604,6 +692,7 @@ pub fn export_share_pack_at(root: &Path, project: &mut StudioProject) -> Result<
 /// Prepare an App Hub submission bundle (index entry + listing + digest) and
 /// transition the project into Stage 4 (Live).
 pub fn prepare_apphub_submission(project: &mut StudioProject) -> Result<PathBuf, String> {
+    flush_pending_writes();
     prepare_apphub_submission_at(&projects_root(), project)
 }
 
@@ -661,6 +750,7 @@ pub fn prepare_apphub_submission_at(
 /// Dispatch an AI build or voice refinement turn for a Studio project through
 /// the system agent with full project context & >=95/100 UX rubric.
 pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) -> Result<(), String> {
+    flush_pending_writes();
     let trimmed = instruction.trim();
     if trimmed.is_empty() {
         return Err("Speak or type a refinement instruction first.".to_string());

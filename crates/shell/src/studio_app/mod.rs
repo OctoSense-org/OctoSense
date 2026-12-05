@@ -135,69 +135,69 @@ script_mod! {
             let sdf = Sdf2d.viewport(p)
             sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.radius * 0.5)
 
-            let drift = sin(self.time * 0.8) * 0.08
+            let drift = sin(self.time * 0.8) * 0.06
             let grad_t = clamp(self.pos.x * 0.72 + self.pos.y * 0.48 + drift, 0.0, 1.0)
             let bg = mix(self.color_a, self.color_b, grad_t)
 
             if self.mode < 1.5 {
-                // Modes 0 (Home Hero) and 1 (Developing Orb Stage)
+                // Modes 0 (Home Hero) and 1 (Developing Orb Stage) — zero exp/pow/per-pixel trig
                 let cx_frac = if self.mode < 0.5 { 0.80 } else { 0.50 }
                 let cy_frac = if self.mode < 0.5 { 0.41 } else { 0.50 }
                 let center = vec2(self.rect_size.x * cx_frac, self.rect_size.y * cy_frac)
                 let r_scale = if self.mode < 0.5 { 0.29 } else { 0.35 }
-                let r = min(self.rect_size.x, self.rect_size.y) * r_scale
+                let r = max(min(self.rect_size.x, self.rect_size.y) * r_scale, 1.0)
+                let inv_r = 1.0 / r
                 let delta = p - center
                 let d = length(delta)
 
-                // Ambient nebula aura behind orb
-                let aura = exp(-d / max(r * 1.35, 1.0)) * 0.42
+                // Ambient nebula aura behind orb (algebraic smooth falloff)
+                let ad = d * inv_r * 0.74
+                let aura = 0.44 / (1.0 + ad * ad * 1.45)
                 var col = bg + mix(self.orb_a, self.orb_b, clamp(self.pos.y, 0.0, 1.0)) * aura
 
-                // Back orbital ring
-                let a1 = -0.44 + sin(self.time * 0.6) * 0.05
-                let c1 = cos(a1)
-                let s1 = sin(a1)
-                let r1 = vec2(delta.x * c1 - delta.y * s1, (delta.x * s1 + delta.y * c1) * 2.35)
+                // Back orbital ring (pre-baked tilt angle: -0.44 rad -> cos 0.905, sin -0.426)
+                let r1 = vec2(delta.x * 0.905 + delta.y * 0.426, (-delta.x * 0.426 + delta.y * 0.905) * 2.35)
                 let d_ring1 = abs(length(r1) - r * 1.34)
-                let ring1 = exp(-d_ring1 * 0.52) * 0.65
+                let ring1 = 0.65 / (1.0 + d_ring1 * d_ring1 * 0.30)
                 col = col + mix(self.orb_a, vec4(0.95, 0.78, 1.0, 1.0), self.pos.x) * ring1
 
                 // 3D liquid glass sphere
                 if d < r {
-                    let n = delta / max(r, 1.0)
+                    let n = delta * inv_r
                     let z = sqrt(max(1.0 - dot(n, n), 0.0))
                     let wave = sin(n.x * 4.5 + self.time * 1.6) * 0.06
                     let sphere_t = clamp((n.y + wave) * 0.52 + 0.50, 0.0, 1.0)
                     let base = mix(self.orb_a, self.orb_b, sphere_t)
-                    let fresnel = pow(max(1.0 - z, 0.0001), 2.3)
-                    let spec1 = exp(-length(n - vec2(-0.30, -0.34)) * 3.8) * 0.82
-                    let spec2 = exp(-length(n - vec2(0.32, 0.36)) * 4.5) * 0.28
+                    let omz = 1.0 - z
+                    let fresnel = omz * omz
+                    let s1 = max(1.0 - length(n - vec2(-0.30, -0.34)) * 1.35, 0.0)
+                    let spec1 = s1 * s1 * s1 * 0.86
+                    let s2 = max(1.0 - length(n - vec2(0.32, 0.36)) * 1.60, 0.0)
+                    let spec2 = s2 * s2 * 0.28
                     let inner_col = mix(base * (0.72 + 0.28 * z), vec4(1.0, 1.0, 1.0, 1.0), clamp(spec1 + fresnel * 0.48, 0.0, 1.0))
                     col = inner_col + vec4(0.85, 0.72, 1.0, 1.0) * spec2
                 }
 
-                // Front crossing orbital ring
-                let a2 = 0.28 - sin(self.time * 0.5) * 0.04
-                let c2 = cos(a2)
-                let s2 = sin(a2)
-                let r2 = vec2(delta.x * c2 - delta.y * s2, (delta.x * s2 + delta.y * c2) * 2.55)
+                // Front crossing orbital ring (pre-baked tilt angle: +0.28 rad -> cos 0.961, sin 0.276)
+                let r2 = vec2(delta.x * 0.961 - delta.y * 0.276, (delta.x * 0.276 + delta.y * 0.961) * 2.55)
                 let d_ring2 = abs(length(r2) - r * 1.24)
-                let front_mask = clamp((delta.y + r * 0.2) / max(r * 0.5, 1.0), 0.25, 1.0)
-                let ring2 = exp(-d_ring2 * 0.62) * 0.58 * front_mask
+                let front_mask = clamp((delta.y + r * 0.2) * inv_r * 2.0, 0.25, 1.0)
+                let ring2 = (0.58 * front_mask) / (1.0 + d_ring2 * d_ring2 * 0.42)
                 col = col + vec4(0.76, 0.96, 1.0, 1.0) * ring2
 
-                let top_rim = exp(-p.y * 0.22) * 0.14
+                let top_rim = max(1.0 - p.y * 0.14, 0.0) * 0.14
                 col = col + vec4(1.0, 1.0, 1.0, 1.0) * top_rim
                 sdf.fill(vec4(col.rgb, 1.0))
             } else if self.mode < 2.5 {
                 // Mode 2: Parisian Golden-Hour Dusk Horizon & Seine Reflection
                 let sky = mix(self.color_a, self.color_b, clamp(self.pos.y * 0.92, 0.0, 1.0))
                 let sun_c = vec2(self.rect_size.x * 0.72, self.rect_size.y * 0.44)
-                let sun_r = min(self.rect_size.x, self.rect_size.y) * 0.20
+                let sun_r = max(min(self.rect_size.x, self.rect_size.y) * 0.20, 1.0)
                 let sun_d = length(p - sun_c)
-                var col = sky + vec4(1.0, 0.85, 0.68, 1.0) * exp(-sun_d / max(sun_r * 1.8, 1.0)) * 0.52
+                let sd = sun_d / (sun_r * 1.8)
+                var col = sky + vec4(1.0, 0.85, 0.68, 1.0) * (0.52 / (1.0 + sd * sd * 1.3))
                 if sun_d < sun_r {
-                    col = mix(vec4(1.0, 0.94, 0.78, 1.0), vec4(0.98, 0.68, 0.54, 1.0), clamp((p.y - sun_c.y) / max(sun_r, 1.0) + 0.5, 0.0, 1.0))
+                    col = mix(vec4(1.0, 0.94, 0.78, 1.0), vec4(0.98, 0.68, 0.54, 1.0), clamp((p.y - sun_c.y) / sun_r + 0.5, 0.0, 1.0))
                 }
                 let ridge = self.rect_size.y * 0.64 + sin(self.pos.x * 9.0) * 3.0
                 if p.y > ridge {
@@ -205,30 +205,32 @@ script_mod! {
                 }
                 let river = self.rect_size.y * 0.76 + sin(self.pos.x * 6.5 + self.time * 0.9) * 2.5
                 if p.y > river {
-                    let shimmer = exp(-abs(p.x - sun_c.x) * 0.04) * 0.32
+                    let rx = (p.x - sun_c.x) * 0.045
+                    let shimmer = 0.34 / (1.0 + rx * rx * 1.6)
                     col = mix(col, vec4(0.18, 0.16, 0.34, 1.0), 0.84) + vec4(1.0, 0.84, 0.64, 1.0) * shimmer
                 }
                 sdf.fill(vec4(col.rgb, 1.0))
             } else if self.mode < 3.5 {
                 // Mode 3: Publish to App Hub electric indigo-blue hero card
-                let sweep = exp(-abs(self.pos.x * 0.7 + self.pos.y * 0.4 - 0.55 - sin(self.time * 0.7) * 0.06) * 4.2) * 0.22
-                var col = bg + vec4(0.45, 0.82, 1.0, 1.0) * sweep
-                let top_rim = exp(-p.y * 0.20) * 0.16
-                col = col + vec4(1.0, 1.0, 1.0, 1.0) * top_rim
+                let sw = (self.pos.x * 0.7 + self.pos.y * 0.4 - 0.55 - drift) * 4.2
+                let sweep = 0.22 / (1.0 + sw * sw)
+                let top_rim = max(1.0 - p.y * 0.14, 0.0) * 0.16
+                let col = bg + vec4(0.45, 0.82, 1.0, 1.0) * sweep + vec4(1.0, 1.0, 1.0, 1.0) * top_rim
                 sdf.fill(vec4(col.rgb, 1.0))
             } else if self.mode < 4.5 {
                 // Mode 4: Sunlit Atmospheric Sky + Radiant Solar Disc & Cloud Veil (SkyPulse)
                 let sky_t = clamp(self.pos.y * 0.95 + self.pos.x * 0.15, 0.0, 1.0)
                 var col = mix(vec4(0.03, 0.36, 0.68, 1.0), vec4(0.32, 0.75, 0.96, 1.0), sky_t)
                 let sun_c = vec2(self.rect_size.x * 0.80, self.rect_size.y * 0.28)
-                let sun_r = min(self.rect_size.x, self.rect_size.y) * 0.22
+                let sun_r = max(min(self.rect_size.x, self.rect_size.y) * 0.22, 1.0)
                 let sun_d = length(p - sun_c)
-                let corona = exp(-sun_d / max(sun_r * 2.2, 1.0)) * 0.68
+                let cd = sun_d / (sun_r * 2.1)
+                let corona = 0.68 / (1.0 + cd * cd * 1.4)
                 col = col + vec4(1.0, 0.93, 0.68, 1.0) * corona
                 if sun_d < sun_r * 0.82 {
-                    col = mix(vec4(1.0, 0.98, 0.88, 1.0), vec4(1.0, 0.85, 0.44, 1.0), clamp(sun_d / max(sun_r, 1.0), 0.0, 1.0))
+                    col = mix(vec4(1.0, 0.98, 0.88, 1.0), vec4(1.0, 0.85, 0.44, 1.0), clamp(sun_d / sun_r, 0.0, 1.0))
                 }
-                let cloud_y = self.rect_size.y * 0.74 + sin(self.pos.x * 5.2 + self.time * 0.4) * 6.0 + cos(self.pos.x * 11.0) * 3.0
+                let cloud_y = self.rect_size.y * 0.74 + sin(self.pos.x * 5.2 + self.time * 0.4) * 6.0
                 if p.y > cloud_y {
                     let fade = clamp((p.y - cloud_y) / max(self.rect_size.y * 0.26, 1.0), 0.0, 1.0)
                     col = mix(col, vec4(0.95, 0.98, 1.0, 1.0), 0.28 + fade * 0.22)
@@ -236,27 +238,24 @@ script_mod! {
                 sdf.fill(vec4(col.rgb, 1.0))
             } else if self.mode < 5.5 {
                 // Mode 5: Travel Horizon + Glowing Parabolic Route Arc & Waypoints (WanderAtlas)
-                let sky = mix(vec4(0.05, 0.14, 0.25, 1.0), vec4(0.05, 0.46, 0.48, 1.0), clamp(self.pos.x * 0.55 + self.pos.y * 0.65, 0.0, 1.0))
-                var col = sky
-                // Subtle latitude/longitude grid lines
+                var col = mix(vec4(0.05, 0.14, 0.25, 1.0), vec4(0.05, 0.46, 0.48, 1.0), clamp(self.pos.x * 0.55 + self.pos.y * 0.65, 0.0, 1.0))
                 let gx = abs(fract(self.pos.x * 6.0) - 0.5)
                 let gy = abs(fract(self.pos.y * 4.0) - 0.5)
                 if gx < 0.014 || gy < 0.018 {
                     col = col + vec4(0.35, 0.85, 0.90, 1.0) * 0.08
                 }
-                // Parabolic travel route arc from left to right
                 let nx = clamp((self.pos.x - 0.14) / 0.72, 0.0, 1.0)
                 let arc_y = self.rect_size.y * (0.72 - 0.44 * (1.0 - (nx * 2.0 - 1.0) * (nx * 2.0 - 1.0)))
                 if self.pos.x > 0.13 && self.pos.x < 0.87 {
-                    let ad = abs(p.y - arc_y)
-                    let arc_glow = exp(-ad * 0.75) * 0.92
+                    let ad = p.y - arc_y
+                    let arc_glow = 0.92 / (1.0 + ad * ad * 0.55)
                     col = col + vec4(1.0, 0.82, 0.36, 1.0) * arc_glow
                 }
-                // Origin & destination waypoint beacons
-                let wp1 = length(p - vec2(self.rect_size.x * 0.14, self.rect_size.y * 0.72))
-                let wp2 = length(p - vec2(self.rect_size.x * 0.86, self.rect_size.y * 0.72))
-                let wp_mid = length(p - vec2(self.rect_size.x * 0.50, self.rect_size.y * 0.28))
-                col = col + vec4(1.0, 0.88, 0.48, 1.0) * (exp(-wp1 * 0.35) + exp(-wp2 * 0.35) + exp(-wp_mid * 0.42) * 0.75)
+                let wp1 = p - vec2(self.rect_size.x * 0.14, self.rect_size.y * 0.72)
+                let wp2 = p - vec2(self.rect_size.x * 0.86, self.rect_size.y * 0.72)
+                let wpm = p - vec2(self.rect_size.x * 0.50, self.rect_size.y * 0.28)
+                let beacons = 1.0 / (1.0 + dot(wp1, wp1) * 0.14) + 1.0 / (1.0 + dot(wp2, wp2) * 0.14) + 0.75 / (1.0 + dot(wpm, wpm) * 0.20)
+                col = col + vec4(1.0, 0.88, 0.48, 1.0) * beacons
                 sdf.fill(vec4(col.rgb, 1.0))
             } else {
                 // Mode 6: Obsidian FinTech Telemetry Grid + Glowing Emerald Area Curve
@@ -270,8 +269,8 @@ script_mod! {
                     let depth = clamp((p.y - curve) / max(self.rect_size.y * 0.4, 1.0), 0.0, 1.0)
                     col = mix(col, vec4(0.06, 0.73, 0.51, 1.0), 0.24 * (1.0 - depth * 0.55))
                 }
-                let ld = abs(p.y - curve)
-                col = col + vec4(0.20, 0.94, 0.72, 1.0) * exp(-ld * 0.70) * 0.90
+                let ld = p.y - curve
+                col = col + vec4(0.20, 0.94, 0.72, 1.0) * (0.90 / (1.0 + ld * ld * 0.52))
                 sdf.fill(vec4(col.rgb, 1.0))
             }
             return sdf.result
@@ -298,7 +297,7 @@ script_mod! {
                 max(self.rect_size.y - bw, 1.0),
                 self.radius * 0.5
             )
-            let sheen = exp(-p.y * 0.06) * 0.04
+            let sheen = max(1.0 - p.y * 0.045, 0.0) * 0.035
             let fill = vec4(clamp(self.color.rgb + vec3(sheen, sheen, sheen), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), self.color.w)
             sdf.fill_keep(fill)
             let stroke_col = if self.selected > 0.5 {
@@ -324,7 +323,7 @@ script_mod! {
             let sdf = Sdf2d.viewport(p)
             sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.radius * 0.5)
             let c = mix(self.color_a, self.color_b, clamp(self.pos.x * 0.85 + self.pos.y * 0.25, 0.0, 1.0))
-            let top = exp(-p.y * 0.16) * 0.14
+            let top = max(1.0 - p.y * 0.12, 0.0) * 0.12
             sdf.fill(vec4(c.rgb + vec3(top, top, top), c.w))
             return sdf.result
         }
@@ -348,7 +347,8 @@ script_mod! {
                 // 0: 3D Water Orb
                 sdf.circle(c.x, c.y, s * 0.42)
                 let col = mix(self.color_a, self.color_b, clamp(u.y * 0.55 + 0.5, 0.0, 1.0))
-                let spec = exp(-length(u - vec2(-0.28, -0.32)) * 4.0) * 0.78
+                let sp = max(1.0 - length(u - vec2(-0.28, -0.32)) * 1.40, 0.0)
+                let spec = sp * sp * sp * 0.80
                 sdf.fill(vec4(mix(col.rgb, vec3(1.0, 1.0, 1.0), spec), 1.0))
                 return sdf.result
             } else if self.kind < 1.5 {
@@ -405,9 +405,9 @@ script_mod! {
                 sdf.stroke(mix(self.color_a, self.color_b, clamp(u.x * 0.5 + 0.5, 0.0, 1.0)), s * 0.13)
                 return sdf.result
             } else if self.kind < 5.5 {
-                // 5: 4-Point Sparkle
-                let star = pow(max(abs(u.x), 0.0001), 0.55) + pow(max(abs(u.y), 0.0001), 0.55)
-                let a = clamp((0.85 - star) * 6.0, 0.0, 1.0)
+                // 5: 4-Point Sparkle (hardware sqrt instead of pow)
+                let star = sqrt(abs(u.x)) + sqrt(abs(u.y))
+                let a = clamp((0.88 - star) * 5.5, 0.0, 1.0)
                 let col = mix(self.color_a, self.color_b, clamp(u.y * 0.5 + 0.5, 0.0, 1.0))
                 return vec4(col.rgb * a, a)
             } else if self.kind < 6.5 {
@@ -577,6 +577,12 @@ pub struct StudioAppView {
     #[rust]
     scroll_y: f64,
     #[rust]
+    scroll_vel: f64,
+    #[rust]
+    scroll_stretch: f64,
+    #[rust]
+    scroll_stretch_vel: f64,
+    #[rust]
     max_scroll: f64,
     #[rust]
     viewport: Rect,
@@ -585,13 +591,23 @@ pub struct StudioAppView {
     #[rust]
     toast: Option<(String, bool, Instant)>,
     #[rust]
-    anim_timer: Timer,
+    toast_timer: Timer,
+    #[rust]
+    motion_frame: Option<NextFrame>,
+    #[rust]
+    last_frame_time: Option<f64>,
     #[rust]
     started_at: Option<Instant>,
     #[rust]
     touch_start: Option<(u64, Vec2d, f64, bool)>,
     #[rust]
+    touch_samples: Vec<(f64, f64)>,
+    #[rust]
     mouse_down: Option<(Vec2d, f64, bool)>,
+    #[rust]
+    cached_preflight: Option<(String, u32, Option<String>, PreflightReport)>,
+    #[rust]
+    cached_code_lines: Option<(String, u32, Option<String>, Vec<String>)>,
 }
 
 impl Default for Screen {
@@ -630,19 +646,15 @@ impl StudioAppView {
                 ("auraflow", 99u8, "Published on App Hub · Ready to remix"),
                 ("wanderatlas", 98u8, "Published on App Hub · Ready to remix"),
             ] {
-                if let Ok(mut proj) = store::create_from_template(tpl_id) {
-                    proj.stage = ProjectStage::Develop;
-                    proj.ux_score = score;
-                    proj.last_status = status.to_string();
-                    let _ = store::save_project(&proj);
-                    self.projects.push(proj);
-                }
+                let mut proj = store::build_from_template(tpl_id);
+                proj.stage = ProjectStage::Develop;
+                proj.ux_score = score;
+                proj.last_status = status.to_string();
+                store::write_project_files_async(proj.clone());
+                self.projects.push(proj);
             }
         }
-        if self.anim_timer.is_empty() {
-            // Smooth 30fps ambient shader motion (low power, fluid GPU orb & waveform).
-            self.anim_timer = cx.start_interval(0.033);
-        }
+        let _ = cx;
     }
 
     fn time_secs(&self) -> f32 {
@@ -651,8 +663,97 @@ impl StudioAppView {
             .unwrap_or(0.0)
     }
 
-    fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
+    fn elapsed_f64(&self) -> f64 {
+        self.started_at
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0)
+    }
+
+    #[inline]
+    fn rect_visible(&self, y: f64, h: f64) -> bool {
+        let top = self.viewport.pos.y - 28.0;
+        let bottom = self.viewport.pos.y + self.viewport.size.y + 28.0;
+        y + h >= top && y <= bottom
+    }
+
+    #[inline]
+    fn visual_scroll(&self) -> f64 {
+        self.scroll_y - self.scroll_stretch
+    }
+
+    fn reset_scroll(&mut self) {
+        self.scroll_y = 0.0;
+        self.scroll_vel = 0.0;
+        self.scroll_stretch = 0.0;
+        self.scroll_stretch_vel = 0.0;
+        self.touch_samples.clear();
+        self.last_frame_time = None;
+    }
+
+    fn invalidate_caches(&mut self) {
+        self.cached_preflight = None;
+        self.cached_code_lines = None;
+    }
+
+    fn ensure_motion_frame(&mut self, cx: &mut Cx) {
+        if self.motion_frame.is_none() {
+            self.motion_frame = Some(cx.new_next_frame());
+        }
+    }
+
+    fn voice_or_ai_active(&self) -> bool {
+        if crate::system_chat::is_turn_active() {
+            return true;
+        }
+        matches!(
+            voice_input::snapshot(),
+            VoiceSnapshot::Recording {
+                target: VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. },
+                ..
+            } | VoiceSnapshot::Preparing {
+                target: VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. }
+            } | VoiceSnapshot::Transcribing {
+                target: VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. }
+            }
+        )
+    }
+
+    fn preflight_for(&mut self, project: &StudioProject) -> PreflightReport {
+        if let Some((ref id, ver, ref var, ref report)) = self.cached_preflight {
+            if *id == project.id && ver == project.version && *var == project.style_variant {
+                return report.clone();
+            }
+        }
+        let report = store::run_preflight(project);
+        self.cached_preflight = Some((
+            project.id.clone(),
+            project.version,
+            project.style_variant.clone(),
+            report.clone(),
+        ));
+        report
+    }
+
+    fn code_lines_for(&mut self, project: &StudioProject) -> Vec<String> {
+        if let Some((ref id, ver, ref var, ref lines)) = self.cached_code_lines {
+            if *id == project.id && ver == project.version && *var == project.style_variant {
+                return lines.clone();
+            }
+        }
+        let src = store::read_project_source(project);
+        let lines: Vec<String> = src.lines().take(7).map(str::to_string).collect();
+        self.cached_code_lines = Some((
+            project.id.clone(),
+            project.version,
+            project.style_variant.clone(),
+            lines.clone(),
+        ));
+        lines
+    }
+
+    fn show_toast(&mut self, cx: &mut Cx, text: impl Into<String>, is_error: bool) {
         self.toast = Some((text.into(), is_error, Instant::now()));
+        self.toast_timer = cx.start_timeout(5.0);
     }
 
     fn current_project(&self) -> Option<&StudioProject> {
@@ -747,6 +848,9 @@ impl StudioAppView {
         let content_w = (screen.size.x - pad * 2.0).min(620.0).max(260.0);
         let left = screen.pos.x + (screen.size.x - content_w) * 0.5;
 
+        let vis_scroll = self.visual_scroll();
+        let start_y = screen.pos.y + safe_top - vis_scroll;
+
         match self.screen.clone() {
             Screen::Home => {
                 let nav_h = 58.0;
@@ -754,12 +858,12 @@ impl StudioAppView {
                 let end_y = self.draw_home_screen(
                     cx,
                     left,
-                    screen.pos.y + safe_top - self.scroll_y,
+                    start_y,
                     content_w,
                     t,
                     &tok,
                 );
-                let content_h = (end_y - (screen.pos.y + safe_top - self.scroll_y)).max(0.0);
+                let content_h = (end_y - start_y).max(0.0);
                 let visible_h = (scroll_bottom - (screen.pos.y + safe_top)).max(1.0);
                 self.max_scroll = (content_h - visible_h).max(0.0);
                 self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
@@ -787,12 +891,12 @@ impl StudioAppView {
                 let end_y = self.draw_my_work_screen(
                     cx,
                     left,
-                    screen.pos.y + safe_top - self.scroll_y,
+                    start_y,
                     content_w,
                     t,
                     &tok,
                 );
-                let content_h = (end_y - (screen.pos.y + safe_top - self.scroll_y)).max(0.0);
+                let content_h = (end_y - start_y).max(0.0);
                 let visible_h = (scroll_bottom - (screen.pos.y + safe_top)).max(1.0);
                 self.max_scroll = (content_h - visible_h).max(0.0);
                 self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
@@ -819,12 +923,12 @@ impl StudioAppView {
                 let end_y = self.draw_publish_overview(
                     cx,
                     left,
-                    screen.pos.y + safe_top - self.scroll_y,
+                    start_y,
                     content_w,
                     t,
                     &tok,
                 );
-                let content_h = (end_y - (screen.pos.y + safe_top - self.scroll_y)).max(0.0);
+                let content_h = (end_y - start_y).max(0.0);
                 let visible_h = (scroll_bottom - (screen.pos.y + safe_top)).max(1.0);
                 self.max_scroll = (content_h - visible_h).max(0.0);
                 self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
@@ -862,7 +966,7 @@ impl StudioAppView {
                         cx,
                         &project,
                         left,
-                        screen.pos.y + safe_top - self.scroll_y,
+                        start_y,
                         content_w,
                         t,
                         &tok,
@@ -871,7 +975,7 @@ impl StudioAppView {
                         cx,
                         &project,
                         left,
-                        screen.pos.y + safe_top - self.scroll_y,
+                        start_y,
                         content_w,
                         t,
                         &tok,
@@ -880,13 +984,13 @@ impl StudioAppView {
                         cx,
                         &project,
                         left,
-                        screen.pos.y + safe_top - self.scroll_y,
+                        start_y,
                         content_w,
                         t,
                         &tok,
                     ),
                 };
-                let content_h = (end_y - (screen.pos.y + safe_top - self.scroll_y)).max(0.0);
+                let content_h = (end_y - start_y).max(0.0);
                 let visible_h = (scroll_bottom - (screen.pos.y + safe_top)).max(1.0);
                 self.max_scroll = (content_h - visible_h).max(0.0);
                 self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
@@ -989,183 +1093,201 @@ impl StudioAppView {
         let blue = rgb(0x02, 0x84, 0xC7);
 
         // Header: "Studio" + frosted "Creator" pill
-        self.d.label(cx, rect(x, y, 160.0, 38.0), true, 28.0, ink, HAlign::Left, "Studio");
-        let badge_w = 82.0;
-        let badge_r = rect(x + w - badge_w, y + 4.0, badge_w, 30.0);
-        self.draw_card_box(cx, badge_r, 15.0, alpha(white, 0.92), border, false);
-        self.d.label(cx, badge_r, true, 12.5, rgb(0x33, 0x41, 0x55), HAlign::Center, "Creator");
+        if self.rect_visible(y, 40.0) {
+            self.d.label(cx, rect(x, y, 160.0, 38.0), true, 28.0, ink, HAlign::Left, "Studio");
+            let badge_w = 82.0;
+            let badge_r = rect(x + w - badge_w, y + 4.0, badge_w, 30.0);
+            self.draw_card_box(cx, badge_r, 15.0, alpha(white, 0.92), border, false);
+            self.d.label(cx, badge_r, true, 12.5, rgb(0x33, 0x41, 0x55), HAlign::Center, "Creator");
+        }
         y += 48.0;
 
-        // Living Aurora Hero Card ("Turn any idea into a real app")
+        // Living Aurora Hero Card ("Turn any idea into a real app") — culled when scrolled off top
         let hero_h = 196.0;
-        let hero_r = rect(x, y, w, hero_h);
-        self.aurora.color_a = rgb(0x0D, 0x14, 0x2E);
-        self.aurora.color_b = rgb(0x2D, 0x1B, 0x5B);
-        self.aurora.orb_a = rgb(0x4E, 0xE6, 0xFF);
-        self.aurora.orb_b = rgb(0xA8, 0x55, 0xF7);
-        self.aurora.radius = 26.0;
-        self.aurora.time = t;
-        self.aurora.mode = 0.0;
-        self.aurora.draw_abs(cx, hero_r);
+        if self.rect_visible(y, hero_h) {
+            let hero_r = rect(x, y, w, hero_h);
+            self.aurora.color_a = rgb(0x0D, 0x14, 0x2E);
+            self.aurora.color_b = rgb(0x2D, 0x1B, 0x5B);
+            self.aurora.orb_a = rgb(0x4E, 0xE6, 0xFF);
+            self.aurora.orb_b = rgb(0xA8, 0x55, 0xF7);
+            self.aurora.radius = 26.0;
+            self.aurora.time = t;
+            self.aurora.mode = 0.0;
+            self.aurora.draw_abs(cx, hero_r);
 
-        let text_w = (w * 0.62).max(170.0);
-        self.d.label(
-            cx,
-            rect(x + 20.0, y + 20.0, text_w, 16.0),
-            true,
-            10.5,
-            rgb(0x94, 0xA3, 0xB8),
-            HAlign::Left,
-            "SPEAK OR TYPE AN IDEA",
-        );
-        self.d.label(
-            cx,
-            rect(x + 20.0, y + 40.0, text_w, 32.0),
-            true,
-            23.0,
-            white,
-            HAlign::Left,
-            "Turn any idea",
-        );
-        self.d.label(
-            cx,
-            rect(x + 20.0, y + 70.0, text_w, 32.0),
-            true,
-            23.0,
-            white,
-            HAlign::Left,
-            "into a real app",
-        );
+            let text_w = (w * 0.62).max(170.0);
+            self.d.label(
+                cx,
+                rect(x + 20.0, y + 20.0, text_w, 16.0),
+                true,
+                10.5,
+                rgb(0x94, 0xA3, 0xB8),
+                HAlign::Left,
+                "SPEAK OR TYPE AN IDEA",
+            );
+            self.d.label(
+                cx,
+                rect(x + 20.0, y + 40.0, text_w, 32.0),
+                true,
+                23.0,
+                white,
+                HAlign::Left,
+                "Turn any idea",
+            );
+            self.d.label(
+                cx,
+                rect(x + 20.0, y + 70.0, text_w, 32.0),
+                true,
+                23.0,
+                white,
+                HAlign::Left,
+                "into a real app",
+            );
 
-        let btn_y = y + hero_h - 56.0;
-        let speak_w = 148.0;
-        let speak_r = rect(x + 20.0, btn_y, speak_w, 40.0);
-        self.draw_grad_pill(cx, speak_r, 20.0, rgb(0xA5, 0xF3, 0xFC), rgb(0x67, 0xE8, 0xF9));
-        self.draw_icon_glyph(
-            cx,
-            rect(speak_r.pos.x + 12.0, speak_r.pos.y + 8.0, 24.0, 24.0),
-            6.0,
-            rgb(0x0F, 0x17, 0x2A),
-            rgb(0x02, 0x84, 0xC7),
-            t,
-        );
-        self.d.label(
-            cx,
-            rect(speak_r.pos.x + 36.0, speak_r.pos.y, speak_w - 44.0, 40.0),
-            true,
-            13.5,
-            ink,
-            HAlign::Left,
-            "Tap & Speak",
-        );
-        self.push_hit(speak_r, HitAction::HeroSpeak);
+            let btn_y = y + hero_h - 56.0;
+            let speak_w = 148.0;
+            let speak_r = rect(x + 20.0, btn_y, speak_w, 40.0);
+            self.draw_grad_pill(cx, speak_r, 20.0, rgb(0xA5, 0xF3, 0xFC), rgb(0x67, 0xE8, 0xF9));
+            self.draw_icon_glyph(
+                cx,
+                rect(speak_r.pos.x + 12.0, speak_r.pos.y + 8.0, 24.0, 24.0),
+                6.0,
+                rgb(0x0F, 0x17, 0x2A),
+                rgb(0x02, 0x84, 0xC7),
+                t,
+            );
+            self.d.label(
+                cx,
+                rect(speak_r.pos.x + 36.0, speak_r.pos.y, speak_w - 44.0, 40.0),
+                true,
+                13.5,
+                ink,
+                HAlign::Left,
+                "Tap & Speak",
+            );
+            self.push_hit(speak_r, HitAction::HeroSpeak);
 
-        let type_w = 104.0;
-        let type_r = rect(speak_r.pos.x + speak_w + 10.0, btn_y, type_w, 40.0);
-        self.draw_card_box(
-            cx,
-            type_r,
-            20.0,
-            alpha(white, 0.16),
-            alpha(white, 0.34),
-            false,
-        );
-        self.d.label(cx, type_r, true, 13.0, white, HAlign::Center, "Type Idea");
-        self.push_hit(type_r, HitAction::HeroTypeIdea);
+            let type_w = 104.0;
+            let type_r = rect(speak_r.pos.x + speak_w + 10.0, btn_y, type_w, 40.0);
+            self.draw_card_box(
+                cx,
+                type_r,
+                20.0,
+                alpha(white, 0.16),
+                alpha(white, 0.34),
+                false,
+            );
+            self.d.label(cx, type_r, true, 13.0, white, HAlign::Center, "Type Idea");
+            self.push_hit(type_r, HitAction::HeroTypeIdea);
+        }
 
         y += hero_h + 22.0;
 
-        // MY WORK Section
-        self.d.label(cx, rect(x, y, 160.0, 20.0), true, 12.0, muted, HAlign::Left, "MY WORK");
-        let see_r = rect(x + w - 70.0, y - 4.0, 70.0, 28.0);
-        self.d.label(cx, see_r, true, 13.5, blue, HAlign::Right, "See all");
-        self.push_hit(see_r, HitAction::Tab(BottomTab::MyWork));
+        // MY WORK Section (culled when scrolled off-screen)
+        if self.rect_visible(y, 26.0) {
+            self.d.label(cx, rect(x, y, 160.0, 20.0), true, 12.0, muted, HAlign::Left, "MY WORK");
+            let see_r = rect(x + w - 70.0, y - 4.0, 70.0, 28.0);
+            self.d.label(cx, see_r, true, 13.5, blue, HAlign::Right, "See all");
+            self.push_hit(see_r, HitAction::Tab(BottomTab::MyWork));
+        }
         y += 26.0;
 
         let card_gap = 10.0;
         let work_w = (w - card_gap) * 0.5;
         let work_h = 122.0;
-        let shown_projects: Vec<StudioProject> = self.projects.iter().take(2).cloned().collect();
-        for (i, proj) in shown_projects.iter().enumerate() {
-            let cx_x = x + (i as f64) * (work_w + card_gap);
-            let cr = rect(cx_x, y, work_w, work_h);
-            self.draw_card_box(cx, cr, 20.0, white, border, false);
+        if self.rect_visible(y, work_h) {
+            let shown_len = self.projects.len().min(2);
+            for i in 0..shown_len {
+                let cx_x = x + (i as f64) * (work_w + card_gap);
+                let cr = rect(cx_x, y, work_w, work_h);
+                self.draw_card_box(cx, cr, 20.0, white, border, false);
 
-            // Miniature glowing icon tile
-            let icon_box = rect(cx_x + 12.0, y + 14.0, 46.0, 46.0);
-            self.draw_card_box(cx, icon_box, 14.0, rgb(0xF1, 0xF5, 0xF9), border, false);
-            self.draw_icon_glyph(
-                cx,
-                rect(icon_box.pos.x + 5.0, icon_box.pos.y + 5.0, 36.0, 36.0),
-                proj.icon.shader_id(),
-                rgb(0x38, 0xBD, 0xF8),
-                rgb(0x81, 0x8C, 0xF8),
-                t,
-            );
+                let icon_id = self.projects[i].icon.shader_id();
+                let title = self.projects[i].title.clone();
+                let installed = self.projects[i].installed;
+                let stage = self.projects[i].stage;
+                let ux_score = self.projects[i].ux_score;
+                let version = self.projects[i].version;
+                let updated_at = self.projects[i].updated_at;
+                let proj_id = self.projects[i].id.clone();
+                let app_id = self.projects[i].app_id.clone();
 
-            let tx = icon_box.pos.x + 54.0;
-            let tw = (cx_x + work_w - tx - 10.0).max(40.0);
-            self.d.label_elided(cx, rect(tx, y + 12.0, tw, 22.0), true, 15.0, ink, HAlign::Left, &proj.title);
+                let icon_box = rect(cx_x + 12.0, y + 14.0, 46.0, 46.0);
+                self.draw_card_box(cx, icon_box, 14.0, rgb(0xF1, 0xF5, 0xF9), border, false);
+                self.draw_icon_glyph(
+                    cx,
+                    rect(icon_box.pos.x + 5.0, icon_box.pos.y + 5.0, 36.0, 36.0),
+                    icon_id,
+                    rgb(0x38, 0xBD, 0xF8),
+                    rgb(0x81, 0x8C, 0xF8),
+                    t,
+                );
 
-            let (pill_bg, pill_fg, pill_txt) = if proj.installed || proj.stage == ProjectStage::Live {
-                (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D), format!("Live \u{00b7} {}/100", proj.ux_score))
-            } else {
-                (rgb(0xE0, 0xF2, 0xFE), rgb(0x03, 0x69, 0xA1), format!("{} \u{00b7} v{}", proj.stage.badge(), proj.version))
-            };
-            let pr = rect(tx, y + 36.0, tw.min(108.0), 20.0);
-            self.d.rounded(cx, pr, 10.0, pill_bg);
-            self.d.label_elided(cx, rect(pr.pos.x + 6.0, pr.pos.y, pr.size.x - 12.0, 20.0), true, 10.5, pill_fg, HAlign::Center, &pill_txt);
+                let tx = icon_box.pos.x + 54.0;
+                let tw = (cx_x + work_w - tx - 10.0).max(40.0);
+                self.d.label_elided(cx, rect(tx, y + 12.0, tw, 22.0), true, 15.0, ink, HAlign::Left, &title);
 
-            let sub = format!("v{} \u{00b7} {}", proj.version, store::relative_time(proj.updated_at));
-            self.d.label_elided(cx, rect(cx_x + 12.0, y + 68.0, work_w - 24.0, 18.0), false, 11.5, muted, HAlign::Left, &sub);
+                let (pill_bg, pill_fg, pill_txt) = if installed || stage == ProjectStage::Live {
+                    (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D), format!("Live \u{00b7} {ux_score}/100"))
+                } else {
+                    (rgb(0xE0, 0xF2, 0xFE), rgb(0x03, 0x69, 0xA1), format!("{} \u{00b7} v{version}", stage.badge()))
+                };
+                let pr = rect(tx, y + 36.0, tw.min(108.0), 20.0);
+                self.d.rounded(cx, pr, 10.0, pill_bg);
+                self.d.label_elided(cx, rect(pr.pos.x + 6.0, pr.pos.y, pr.size.x - 12.0, 20.0), true, 10.5, pill_fg, HAlign::Center, &pill_txt);
 
-            let open_r = rect(cx_x + 12.0, y + work_h - 32.0, 68.0, 24.0);
-            self.draw_card_box(cx, open_r, 12.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
-            self.d.label(
-                cx,
-                open_r,
-                true,
-                11.5,
-                blue,
-                HAlign::Center,
-                if proj.installed { "Open" } else { "Edit" },
-            );
-            if proj.installed {
-                self.push_hit(open_r, HitAction::LaunchInstalled(proj.app_id.clone()));
+                let sub = format!("v{version} \u{00b7} {}", store::relative_time(updated_at));
+                self.d.label_elided(cx, rect(cx_x + 12.0, y + 68.0, work_w - 24.0, 18.0), false, 11.5, muted, HAlign::Left, &sub);
+
+                let open_r = rect(cx_x + 12.0, y + work_h - 32.0, 68.0, 24.0);
+                self.draw_card_box(cx, open_r, 12.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
+                self.d.label(
+                    cx,
+                    open_r,
+                    true,
+                    11.5,
+                    blue,
+                    HAlign::Center,
+                    if installed { "Open" } else { "Edit" },
+                );
+                if installed {
+                    self.push_hit(open_r, HitAction::LaunchInstalled(app_id));
+                }
+                self.push_hit(cr, HitAction::OpenProject(proj_id));
             }
-            self.push_hit(cr, HitAction::OpenProject(proj.id.clone()));
-        }
-        // Keep a balanced 2-card row when only 1 project exists by showing a frosted "+ New App" card.
-        if shown_projects.len() == 1 {
-            let cx_x = x + work_w + card_gap;
-            let cr = rect(cx_x, y, work_w, work_h);
-            self.draw_card_box(cx, cr, 20.0, rgb(0xF8, 0xFA, 0xFC), rgb(0xCB, 0xD5, 0xE1), false);
-            let icon_box = rect(cx_x + 12.0, y + 14.0, 46.0, 46.0);
-            self.draw_card_box(cx, icon_box, 14.0, rgb(0xE0, 0xF2, 0xFE), alpha(blue, 0.25), false);
-            self.draw_icon_glyph(
-                cx,
-                rect(icon_box.pos.x + 8.0, icon_box.pos.y + 8.0, 30.0, 30.0),
-                5.0,
-                rgb(0x02, 0x84, 0xC7),
-                rgb(0x63, 0x66, 0xF1),
-                t,
-            );
-            let tx = icon_box.pos.x + 54.0;
-            let tw = (cx_x + work_w - tx - 10.0).max(40.0);
-            self.d.label_elided(cx, rect(tx, y + 14.0, tw, 22.0), true, 15.0, ink, HAlign::Left, "New App");
-            self.d.label_elided(cx, rect(tx, y + 36.0, tw, 18.0), false, 11.5, muted, HAlign::Left, "From idea");
-            self.d.label_elided(cx, rect(cx_x + 12.0, y + 68.0, work_w - 24.0, 18.0), false, 11.5, muted, HAlign::Left, "Speak or type");
-            let new_btn = rect(cx_x + 12.0, y + work_h - 32.0, 74.0, 24.0);
-            self.draw_grad_pill(cx, new_btn, 12.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
-            self.d.label(cx, new_btn, true, 11.5, white, HAlign::Center, "+ Start");
-            self.push_hit(cr, HitAction::HeroTypeIdea);
+            if shown_len == 1 {
+                let cx_x = x + work_w + card_gap;
+                let cr = rect(cx_x, y, work_w, work_h);
+                self.draw_card_box(cx, cr, 20.0, rgb(0xF8, 0xFA, 0xFC), rgb(0xCB, 0xD5, 0xE1), false);
+                let icon_box = rect(cx_x + 12.0, y + 14.0, 46.0, 46.0);
+                self.draw_card_box(cx, icon_box, 14.0, rgb(0xE0, 0xF2, 0xFE), alpha(blue, 0.25), false);
+                self.draw_icon_glyph(
+                    cx,
+                    rect(icon_box.pos.x + 8.0, icon_box.pos.y + 8.0, 30.0, 30.0),
+                    5.0,
+                    rgb(0x02, 0x84, 0xC7),
+                    rgb(0x63, 0x66, 0xF1),
+                    t,
+                );
+                let tx = icon_box.pos.x + 54.0;
+                let tw = (cx_x + work_w - tx - 10.0).max(40.0);
+                self.d.label_elided(cx, rect(tx, y + 14.0, tw, 22.0), true, 15.0, ink, HAlign::Left, "New App");
+                self.d.label_elided(cx, rect(tx, y + 36.0, tw, 18.0), false, 11.5, muted, HAlign::Left, "From idea");
+                self.d.label_elided(cx, rect(cx_x + 12.0, y + 68.0, work_w - 24.0, 18.0), false, 11.5, muted, HAlign::Left, "Speak or type");
+                let new_btn = rect(cx_x + 12.0, y + work_h - 32.0, 74.0, 24.0);
+                self.draw_grad_pill(cx, new_btn, 12.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+                self.d.label(cx, new_btn, true, 11.5, white, HAlign::Center, "+ Start");
+                self.push_hit(cr, HitAction::HeroTypeIdea);
+            }
         }
         y += work_h + 18.0;
 
         // TEMPLATES Section + Wrapping Filter Pills
-        self.d.label(cx, rect(x, y, w, 20.0), true, 12.0, muted, HAlign::Left, "TEMPLATES");
-        let count_lbl = format!("{} distinct designs", TEMPLATES.len());
-        self.d.label(cx, rect(x + w - 130.0, y, 130.0, 20.0), false, 11.5, muted, HAlign::Right, &count_lbl);
+        if self.rect_visible(y, 24.0) {
+            self.d.label(cx, rect(x, y, w, 20.0), true, 12.0, muted, HAlign::Left, "TEMPLATES");
+            let count_lbl = format!("{} distinct designs", TEMPLATES.len());
+            self.d.label(cx, rect(x + w - 130.0, y, 130.0, 20.0), false, 11.5, muted, HAlign::Right, &count_lbl);
+        }
         y += 26.0;
 
         let mut fx = x;
@@ -1176,31 +1298,37 @@ impl StudioAppView {
                 fx = x;
                 y += 34.0;
             }
-            let fr = rect(fx, y, fw, 28.0);
-            if active {
-                self.d.rounded(cx, fr, 14.0, ink);
-                self.d.label(cx, fr, true, 11.5, white, HAlign::Center, cat.label());
-            } else {
-                self.draw_card_box(cx, fr, 14.0, white, border, false);
-                self.d.label(cx, fr, true, 11.5, rgb(0x33, 0x41, 0x55), HAlign::Center, cat.label());
+            if self.rect_visible(y, 28.0) {
+                let fr = rect(fx, y, fw, 28.0);
+                if active {
+                    self.d.rounded(cx, fr, 14.0, ink);
+                    self.d.label(cx, fr, true, 11.5, white, HAlign::Center, cat.label());
+                } else {
+                    self.draw_card_box(cx, fr, 14.0, white, border, false);
+                    self.d.label(cx, fr, true, 11.5, rgb(0x33, 0x41, 0x55), HAlign::Center, cat.label());
+                }
+                self.push_hit(fr, HitAction::FilterCategory(cat));
             }
-            self.push_hit(fr, HitAction::FilterCategory(cat));
             fx += fw + 6.0;
         }
         y += 38.0;
 
-        // 2xN Visual Showcase Template Gallery (each card renders a live bespoke mini-preview!)
-        let filtered: Vec<&'static templates::StudioTemplate> = TEMPLATES
-            .iter()
-            .filter(|tpl| self.category == TemplateCategory::All || tpl.category == self.category)
-            .collect();
+        // 2xN Visual Showcase Template Gallery (viewport-culled so off-screen shaders cost 0 GPU!)
         let tpl_w = (w - card_gap) * 0.5;
         let tpl_h = 172.0;
-        for (idx, tpl) in filtered.iter().enumerate() {
+        let mut idx = 0usize;
+        for tpl in TEMPLATES.iter() {
+            if self.category != TemplateCategory::All && tpl.category != self.category {
+                continue;
+            }
             let col = idx % 2;
             let row = idx / 2;
             let tx = x + (col as f64) * (tpl_w + card_gap);
             let ty = y + (row as f64) * (tpl_h + card_gap);
+            idx += 1;
+            if !self.rect_visible(ty, tpl_h) {
+                continue;
+            }
             let tr = rect(tx, ty, tpl_w, tpl_h);
             self.draw_card_box(cx, tr, 20.0, white, border, false);
 
@@ -1230,7 +1358,7 @@ impl StudioAppView {
             }
             self.push_hit(tr, HitAction::OpenTemplate(tpl.id));
         }
-        let rows = filtered.len().div_ceil(2);
+        let rows = idx.div_ceil(2);
         y += (rows as f64) * (tpl_h + card_gap) + 12.0;
         y
     }
@@ -1416,49 +1544,63 @@ impl StudioAppView {
         let border = rgb(0xE2, 0xE8, 0xF0);
         let blue = rgb(0x02, 0x84, 0xC7);
 
-        self.d.label(cx, rect(x, y, 200.0, 36.0), true, 26.0, ink, HAlign::Left, "My Work");
-        let new_r = rect(x + w - 112.0, y + 2.0, 112.0, 34.0);
-        self.draw_grad_pill(cx, new_r, 17.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
-        self.d.label(cx, new_r, true, 13.0, white, HAlign::Center, "+ New App");
-        self.push_hit(new_r, HitAction::HeroTypeIdea);
+        if self.rect_visible(y, 40.0) {
+            self.d.label(cx, rect(x, y, 200.0, 36.0), true, 26.0, ink, HAlign::Left, "My Work");
+            let new_r = rect(x + w - 112.0, y + 2.0, 112.0, 34.0);
+            self.draw_grad_pill(cx, new_r, 17.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+            self.d.label(cx, new_r, true, 13.0, white, HAlign::Center, "+ New App");
+            self.push_hit(new_r, HitAction::HeroTypeIdea);
+        }
         y += 50.0;
 
-        let projects = self.projects.clone();
-        for proj in &projects {
-            let cr = rect(x, y, w, 108.0);
-            self.draw_card_box(cx, cr, 22.0, white, border, false);
+        let count = self.projects.len();
+        for idx in 0..count {
+            if self.rect_visible(y, 108.0) {
+                let icon_id = self.projects[idx].icon.shader_id();
+                let title = self.projects[idx].title.clone();
+                let subtitle = self.projects[idx].subtitle.clone();
+                let badge = format!(
+                    "{} \u{00b7} v{} \u{00b7} UX {}/100",
+                    self.projects[idx].stage.badge(),
+                    self.projects[idx].version,
+                    self.projects[idx].ux_score
+                );
+                let proj_id = self.projects[idx].id.clone();
 
-            let ib = rect(x + 14.0, y + 16.0, 56.0, 56.0);
-            self.draw_card_box(cx, ib, 16.0, rgb(0xF1, 0xF5, 0xF9), border, false);
-            self.draw_icon_glyph(
-                cx,
-                rect(ib.pos.x + 6.0, ib.pos.y + 6.0, 44.0, 44.0),
-                proj.icon.shader_id(),
-                rgb(0x38, 0xBD, 0xF8),
-                rgb(0x81, 0x8C, 0xF8),
-                t,
-            );
+                let cr = rect(x, y, w, 108.0);
+                self.draw_card_box(cx, cr, 22.0, white, border, false);
 
-            let tx = ib.pos.x + 68.0;
-            let tw = (w - 96.0).max(80.0);
-            self.d.label_elided(cx, rect(tx, y + 14.0, tw - 74.0, 22.0), true, 16.0, ink, HAlign::Left, &proj.title);
-            self.d.label_elided(cx, rect(tx, y + 38.0, tw, 18.0), false, 12.5, muted, HAlign::Left, &proj.subtitle);
+                let ib = rect(x + 14.0, y + 16.0, 56.0, 56.0);
+                self.draw_card_box(cx, ib, 16.0, rgb(0xF1, 0xF5, 0xF9), border, false);
+                self.draw_icon_glyph(
+                    cx,
+                    rect(ib.pos.x + 6.0, ib.pos.y + 6.0, 44.0, 44.0),
+                    icon_id,
+                    rgb(0x38, 0xBD, 0xF8),
+                    rgb(0x81, 0x8C, 0xF8),
+                    t,
+                );
 
-            let badge = format!("{} \u{00b7} v{} \u{00b7} UX {}/100", proj.stage.badge(), proj.version, proj.ux_score);
-            let br = rect(tx, y + 66.0, (tw - 80.0).min(175.0), 24.0);
-            self.d.rounded(cx, br, 12.0, rgb(0xDC, 0xFC, 0xE7));
-            self.d.label_elided(cx, rect(br.pos.x + 8.0, br.pos.y, br.size.x - 16.0, 24.0), true, 11.0, rgb(0x15, 0x80, 0x3D), HAlign::Center, &badge);
+                let tx = ib.pos.x + 68.0;
+                let tw = (w - 96.0).max(80.0);
+                self.d.label_elided(cx, rect(tx, y + 14.0, tw - 74.0, 22.0), true, 16.0, ink, HAlign::Left, &title);
+                self.d.label_elided(cx, rect(tx, y + 38.0, tw, 18.0), false, 12.5, muted, HAlign::Left, &subtitle);
 
-            let open_r = rect(x + w - 82.0, y + 64.0, 68.0, 28.0);
-            self.draw_card_box(cx, open_r, 14.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
-            self.d.label(cx, open_r, true, 12.0, blue, HAlign::Center, "Open");
-            self.push_hit(open_r, HitAction::OpenProject(proj.id.clone()));
+                let br = rect(tx, y + 66.0, (tw - 80.0).min(175.0), 24.0);
+                self.d.rounded(cx, br, 12.0, rgb(0xDC, 0xFC, 0xE7));
+                self.d.label_elided(cx, rect(br.pos.x + 8.0, br.pos.y, br.size.x - 16.0, 24.0), true, 11.0, rgb(0x15, 0x80, 0x3D), HAlign::Center, &badge);
 
-            let del_r = rect(x + w - 68.0, y + 12.0, 54.0, 24.0);
-            self.d.label(cx, del_r, false, 11.5, muted, HAlign::Right, "Delete");
-            self.push_hit(del_r, HitAction::DeleteProject(proj.id.clone()));
+                let open_r = rect(x + w - 82.0, y + 64.0, 68.0, 28.0);
+                self.draw_card_box(cx, open_r, 14.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
+                self.d.label(cx, open_r, true, 12.0, blue, HAlign::Center, "Open");
+                self.push_hit(open_r, HitAction::OpenProject(proj_id.clone()));
 
-            self.push_hit(cr, HitAction::OpenProject(proj.id.clone()));
+                let del_r = rect(x + w - 68.0, y + 12.0, 54.0, 24.0);
+                self.d.label(cx, del_r, false, 11.5, muted, HAlign::Right, "Delete");
+                self.push_hit(del_r, HitAction::DeleteProject(proj_id.clone()));
+
+                self.push_hit(cr, HitAction::OpenProject(proj_id));
+            }
             y += 120.0;
         }
         y + 16.0
@@ -1675,6 +1817,9 @@ impl StudioAppView {
             let row = i / 2;
             let sx = x + (col as f64) * (sw + gap);
             let sy = y + (row as f64) * (sh + gap);
+            if !self.rect_visible(sy, sh) {
+                continue;
+            }
             let sr = rect(sx, sy, sw, sh);
             let selected = self.idea_style == style;
             self.draw_card_box(cx, sr, 20.0, white, border, selected);
@@ -1881,23 +2026,25 @@ impl StudioAppView {
         }
         y += 40.0;
 
-        // Optional collapsible Code Inspector drawer (toggled via </> button in dock)
+        // Optional collapsible Code Inspector drawer (cached — zero disk I/O per frame!)
         if self.code_drawer_open {
             let code_h = 160.0;
-            let code_r = rect(x, y, w, code_h);
-            self.d.rounded(cx, code_r, 18.0, rgb(0x0F, 0x17, 0x2A));
-            self.d.label(cx, rect(x + 14.0, y + 10.0, w - 28.0, 18.0), true, 11.5, rgb(0x38, 0xBD, 0xF8), HAlign::Left, "src/main.splash (read-only preview)");
-            let src = store::read_project_source(project);
-            for (li, line) in src.lines().take(7).enumerate() {
-                self.d.label_elided(
-                    cx,
-                    rect(x + 14.0, y + 32.0 + (li as f64) * 17.0, w - 28.0, 17.0),
-                    false,
-                    11.0,
-                    rgb(0xE2, 0xE8, 0xF0),
-                    HAlign::Left,
-                    line,
-                );
+            if self.rect_visible(y, code_h) {
+                let code_r = rect(x, y, w, code_h);
+                self.d.rounded(cx, code_r, 18.0, rgb(0x0F, 0x17, 0x2A));
+                self.d.label(cx, rect(x + 14.0, y + 10.0, w - 28.0, 18.0), true, 11.5, rgb(0x38, 0xBD, 0xF8), HAlign::Left, "src/main.splash (read-only preview)");
+                let lines = self.code_lines_for(project);
+                for (li, line) in lines.iter().enumerate() {
+                    self.d.label_elided(
+                        cx,
+                        rect(x + 14.0, y + 32.0 + (li as f64) * 17.0, w - 28.0, 17.0),
+                        false,
+                        11.0,
+                        rgb(0xE2, 0xE8, 0xF0),
+                        HAlign::Left,
+                        line,
+                    );
+                }
             }
             y += code_h + 12.0;
         }
@@ -3912,8 +4059,8 @@ impl StudioAppView {
         }
         y += list_h + 18.0;
 
-        // READY FOR APP HUB — Real Deterministic Pre-Flight Checks (2x2 green badges)
-        let report: PreflightReport = store::run_preflight(project);
+        // READY FOR APP HUB — Cached Deterministic Pre-Flight Checks (zero disk I/O per frame!)
+        let report: PreflightReport = self.preflight_for(project);
         self.d.label(
             cx,
             rect(x, y, w, 18.0),
@@ -4100,8 +4247,7 @@ impl StudioAppView {
             HitAction::Tab(tab) => {
                 self.editing_idea = false;
                 cx.hide_text_ime();
-                self.scroll_y = 0.0;
-                self.projects = store::load_all_projects();
+                self.reset_scroll();
                 self.screen = match tab {
                     BottomTab::Create => Screen::Home,
                     BottomTab::MyWork => Screen::MyWork,
@@ -4110,42 +4256,41 @@ impl StudioAppView {
             }
             HitAction::FilterCategory(cat) => {
                 self.category = cat;
+                self.reset_scroll();
             }
             HitAction::HeroSpeak => {
                 self.idea_draft.clear();
                 self.idea_style = StylePreset::LiquidOrb;
-                if let Ok(proj) = store::create_from_idea("", StylePreset::LiquidOrb) {
-                    let id = proj.id.clone();
-                    self.projects.insert(0, proj);
-                    self.screen = Screen::Workspace { project_id: id };
-                    self.scroll_y = 0.0;
-                }
+                let proj = store::create_from_idea_fast("", StylePreset::LiquidOrb);
+                let id = proj.id.clone();
+                self.projects.insert(0, proj);
+                self.screen = Screen::Workspace { project_id: id };
+                self.reset_scroll();
+                self.invalidate_caches();
                 voice_input::start(cx, VoiceTarget::StudioIdea);
+                self.ensure_motion_frame(cx);
             }
             HitAction::HeroTypeIdea => {
                 self.idea_draft.clear();
                 self.idea_style = StylePreset::LiquidOrb;
-                if let Ok(proj) = store::create_from_idea("", StylePreset::LiquidOrb) {
-                    let id = proj.id.clone();
-                    self.projects.insert(0, proj);
-                    self.screen = Screen::Workspace { project_id: id };
-                    self.scroll_y = 0.0;
-                    self.editing_idea = false;
-                }
+                let proj = store::create_from_idea_fast("", StylePreset::LiquidOrb);
+                let id = proj.id.clone();
+                self.projects.insert(0, proj);
+                self.screen = Screen::Workspace { project_id: id };
+                self.reset_scroll();
+                self.invalidate_caches();
+                self.editing_idea = false;
             }
             HitAction::OpenTemplate(tpl_id) => {
-                match store::create_from_template(tpl_id) {
-                    Ok(proj) => {
-                        let id = proj.id.clone();
-                        let title = proj.title.clone();
-                        self.projects.insert(0, proj);
-                        self.screen = Screen::Workspace { project_id: id };
-                        self.preview_step = 0;
-                        self.scroll_y = 0.0;
-                        self.show_toast(format!("Created {title} from template"), false);
-                    }
-                    Err(e) => self.show_toast(e, true),
-                }
+                let proj = store::create_from_template_fast(tpl_id);
+                let id = proj.id.clone();
+                let title = proj.title.clone();
+                self.projects.insert(0, proj);
+                self.screen = Screen::Workspace { project_id: id };
+                self.preview_step = 0;
+                self.reset_scroll();
+                self.invalidate_caches();
+                self.show_toast(cx, format!("Created {title} from template"), false);
             }
             HitAction::OpenProject(id) => {
                 if let Some(p) = self.projects.iter().find(|p| p.id == id).cloned() {
@@ -4153,7 +4298,8 @@ impl StudioAppView {
                     self.idea_style = p.style;
                     self.preview_step = 0;
                     self.screen = Screen::Workspace { project_id: id };
-                    self.scroll_y = 0.0;
+                    self.reset_scroll();
+                    self.invalidate_caches();
                 }
             }
             HitAction::LaunchInstalled(app_id) => {
@@ -4162,8 +4308,7 @@ impl StudioAppView {
             HitAction::BackToHome => {
                 self.editing_idea = false;
                 cx.hide_text_ime();
-                self.scroll_y = 0.0;
-                self.projects = store::load_all_projects();
+                self.reset_scroll();
                 self.screen = Screen::Home;
             }
             HitAction::SetStage(stage) => {
@@ -4171,16 +4316,17 @@ impl StudioAppView {
                 cx.hide_text_ime();
                 if let Some(p) = self.current_project_mut() {
                     p.stage = stage;
-                    let _ = store::save_project(p);
+                    store::save_project_async(p.clone());
                 }
-                self.scroll_y = 0.0;
+                self.reset_scroll();
             }
             HitAction::SelectStyle(style) => {
                 self.idea_style = style;
                 if let Some(p) = self.current_project_mut() {
                     p.style = style;
-                    let _ = store::write_project_files(p);
+                    store::write_project_files_async(p.clone());
                 }
+                self.invalidate_caches();
             }
             HitAction::SelectVariant(variant_id) => {
                 let toast_msg = if let Some(p) = self.current_project_mut() {
@@ -4193,13 +4339,14 @@ impl StudioAppView {
                     } else {
                         variant_id.to_string()
                     };
-                    let _ = store::write_project_files(p);
+                    store::write_project_files_async(p.clone());
                     Some(title)
                 } else {
                     None
                 };
+                self.invalidate_caches();
                 if let Some(msg) = toast_msg {
-                    self.show_toast(format!("Switched UX style: {msg}"), false);
+                    self.show_toast(cx, format!("Switched UX style: {msg}"), false);
                 }
             }
             HitAction::FocusIdeaInput => {
@@ -4218,17 +4365,20 @@ impl StudioAppView {
                 if !draft.is_empty() {
                     if let Some(p) = self.current_project_mut() {
                         p.idea = draft;
-                        let _ = store::write_project_files(p);
+                        store::write_project_files_async(p.clone());
                     }
+                    self.invalidate_caches();
                 }
             }
             HitAction::IdeaSpeak => {
                 self.editing_idea = false;
                 cx.hide_text_ime();
                 voice_input::start(cx, VoiceTarget::StudioIdea);
+                self.ensure_motion_frame(cx);
             }
             HitAction::IdeaStopVoice => {
                 voice_input::stop(cx, true);
+                self.ensure_motion_frame(cx);
             }
             HitAction::IdeaCancelVoice => {
                 voice_input::cancel(cx);
@@ -4238,31 +4388,39 @@ impl StudioAppView {
                 cx.hide_text_ime();
                 let draft = self.idea_draft.trim().to_string();
                 let style = self.idea_style;
+                let mut started_ai = false;
                 if let Some(p) = self.current_project_mut() {
                     if !draft.is_empty() {
                         p.idea = draft.clone();
                     }
                     p.style = style;
                     p.stage = ProjectStage::Develop;
-                    let _ = store::write_project_files(p);
+                    store::write_project_files_async(p.clone());
                     if crate::ai_host::can_transcribe() && !p.idea.is_empty() {
                         let prompt = format!(
                             "Build this OctoSense app: {} (style: {})",
                             p.idea,
                             p.style.title()
                         );
-                        let _ = store::dispatch_ai_refinement(p, &prompt);
+                        if store::dispatch_ai_refinement(p, &prompt).is_ok() {
+                            started_ai = true;
+                        }
                     }
                 }
-                self.scroll_y = 0.0;
-                self.show_toast("Building app with live GPU shader preview", false);
+                self.reset_scroll();
+                self.invalidate_caches();
+                if started_ai {
+                    self.ensure_motion_frame(cx);
+                }
+                self.show_toast(cx, "Building app with live GPU shader preview", false);
             }
             HitAction::RollbackVersion => {
                 let res = self.current_project_mut().map(store::rollback_snapshot);
+                self.invalidate_caches();
                 if let Some(res) = res {
                     match res {
-                        Ok(msg) => self.show_toast(msg, false),
-                        Err(e) => self.show_toast(e, true),
+                        Ok(msg) => self.show_toast(cx, msg, false),
+                        Err(e) => self.show_toast(cx, e, true),
                     }
                 }
             }
@@ -4282,10 +4440,10 @@ impl StudioAppView {
                 if let Some(res) = res {
                     match res {
                         Ok(app_id) => {
-                            self.show_toast("Opening live app fullscreen\u{2026}", false);
+                            self.show_toast(cx, "Opening live app fullscreen\u{2026}", false);
                             store::request_shell_action(ShellAction::LaunchApp(app_id));
                         }
-                        Err(e) => self.show_toast(e, true),
+                        Err(e) => self.show_toast(cx, e, true),
                     }
                 }
             }
@@ -4294,8 +4452,11 @@ impl StudioAppView {
                 let instruction = format!("Refine {focus}: make it {chip}");
                 if let Some(p) = self.current_project_mut() {
                     match store::dispatch_ai_refinement(p, &instruction) {
-                        Ok(()) => self.show_toast(format!("Refining: {chip}"), false),
-                        Err(e) => self.show_toast(e, true),
+                        Ok(()) => {
+                            self.show_toast(cx, format!("Refining: {chip}"), false);
+                            self.ensure_motion_frame(cx);
+                        }
+                        Err(e) => self.show_toast(cx, e, true),
                     }
                 }
             }
@@ -4308,10 +4469,12 @@ impl StudioAppView {
                             title: p.title.clone(),
                         },
                     );
+                    self.ensure_motion_frame(cx);
                 }
             }
             HitAction::RefineStopVoice => {
                 voice_input::stop(cx, true);
+                self.ensure_motion_frame(cx);
             }
             HitAction::RefineCancelVoice => {
                 voice_input::cancel(cx);
@@ -4334,10 +4497,10 @@ impl StudioAppView {
                     match store::install_to_home(&mut self.projects[idx]) {
                         Ok(app_id) => {
                             let name = self.projects[idx].title.clone();
-                            self.show_toast(format!("{name} installed on Home \u{2713}"), false);
+                            self.show_toast(cx, format!("{name} installed on Home \u{2713}"), false);
                             store::request_shell_action(ShellAction::LaunchApp(app_id));
                         }
-                        Err(e) => self.show_toast(e, true),
+                        Err(e) => self.show_toast(cx, e, true),
                     }
                 }
             }
@@ -4356,9 +4519,9 @@ impl StudioAppView {
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_default();
-                            self.show_toast(format!("Share pack exported: {name}"), false);
+                            self.show_toast(cx, format!("Share pack exported: {name}"), false);
                         }
-                        Err(e) => self.show_toast(e, true),
+                        Err(e) => self.show_toast(cx, e, true),
                     }
                 }
             }
@@ -4374,19 +4537,22 @@ impl StudioAppView {
                     match store::prepare_apphub_submission(&mut self.projects[idx]) {
                         Ok(_) => {
                             let title = self.projects[idx].title.clone();
+                            self.invalidate_caches();
                             self.show_toast(
+                                cx,
                                 format!("{title} passed Pre-Flight & queued for App Hub \u{2713}"),
                                 false,
                             );
                         }
-                        Err(e) => self.show_toast(e, true),
+                        Err(e) => self.show_toast(cx, e, true),
                     }
                 }
             }
             HitAction::DeleteProject(id) => {
-                let _ = store::delete_project(&id);
+                store::delete_project_async(id.clone());
                 self.projects.retain(|p| p.id != id);
-                self.show_toast("Project removed", false);
+                self.invalidate_caches();
+                self.show_toast(cx, "Project removed", false);
             }
             HitAction::DismissToast => {
                 self.toast = None;
@@ -4447,9 +4613,9 @@ impl Widget for StudioAppView {
         self.ensure_init(cx.cx);
         cx.begin_turtle(walk, self.layout);
         let screen = cx.turtle().rect();
-        self.d.begin_surface(cx);
+        // Studio is an opaque full-screen app with zero web views or glass backdrop captures;
+        // skipping `d.begin_surface/end_surface` avoids 80-120 cover_web_views locks per frame.
         self.draw_all(cx, screen);
-        self.d.end_surface(cx);
         cx.end_turtle_with_area(&mut self.area);
         DrawStep::done()
     }
@@ -4464,16 +4630,20 @@ impl Widget for StudioAppView {
                     self.idea_draft = text.clone();
                     if let Some(p) = self.current_project_mut() {
                         p.idea = text.clone();
-                        let _ = store::write_project_files(p);
+                        store::write_project_files_async(p.clone());
                     }
-                    self.show_toast(format!("Heard: \"{text}\""), false);
+                    self.invalidate_caches();
+                    self.show_toast(cx, format!("Heard: \"{text}\""), false);
                     cx.redraw_area(self.area);
                 }
                 VoiceTarget::StudioProjectRefine { project_id, .. } => {
                     if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
                         match store::dispatch_ai_refinement(p, &text) {
-                            Ok(()) => self.show_toast(format!("Refining: \"{text}\""), false),
-                            Err(e) => self.show_toast(e, true),
+                            Ok(()) => {
+                                self.show_toast(cx, format!("Refining: \"{text}\""), false);
+                                self.ensure_motion_frame(cx);
+                            }
+                            Err(e) => self.show_toast(cx, e, true),
                         }
                     }
                     cx.redraw_area(self.area);
@@ -4483,44 +4653,124 @@ impl Widget for StudioAppView {
         }
 
         match event {
-            Event::Timer(te) if !self.anim_timer.is_empty() && self.anim_timer.is_timer(te).is_some() => {
+            Event::Timer(te) if !self.toast_timer.is_empty() && self.toast_timer.is_timer(te).is_some() => {
+                self.toast_timer = Timer::empty();
+                if self.toast.as_ref().is_some_and(|(_, _, since)| since.elapsed().as_secs() >= 5) {
+                    self.toast = None;
+                    cx.redraw_area(self.area);
+                }
+            }
+            Event::NextFrame(nf) if self.motion_frame.is_some_and(|mf| mf.is_event(event).is_some()) => {
+                self.motion_frame = None;
+                let dt = self
+                    .last_frame_time
+                    .map(|prev| (nf.time - prev).clamp(0.001, 0.05))
+                    .unwrap_or(1.0 / 60.0);
+                self.last_frame_time = Some(nf.time);
+
+                let scroll_active = if self.touch_start.is_none() && self.mouse_down.is_none() {
+                    crate::mobile_motion::scroll(
+                        &mut self.scroll_y,
+                        &mut self.scroll_vel,
+                        &mut self.scroll_stretch,
+                        &mut self.scroll_stretch_vel,
+                        self.max_scroll,
+                        dt,
+                        4.0,
+                        crate::shell::ui::reduce_motion(),
+                    )
+                } else {
+                    false
+                };
+                let live_wave = self.voice_or_ai_active();
+                if scroll_active || live_wave {
+                    self.motion_frame = Some(cx.new_next_frame());
+                } else {
+                    self.last_frame_time = None;
+                }
                 cx.redraw_area(self.area);
             }
             Event::TouchUpdate(tu) => {
+                let now = self.elapsed_f64();
                 for t in &tu.touches {
                     match t.state {
                         TouchState::Start => {
                             if contains(self.viewport, t.abs) && self.touch_start.is_none() {
-                                self.touch_start = Some((t.uid, t.abs, self.scroll_y, false));
+                                let arrested = self.scroll_vel.abs() > 80.0;
+                                self.scroll_vel = 0.0;
+                                self.scroll_stretch_vel = 0.0;
+                                self.last_frame_time = None;
+                                self.touch_samples.clear();
+                                self.touch_samples.push((now, t.abs.y));
+                                self.touch_start = Some((t.uid, t.abs, t.abs.y, arrested));
                             }
                         }
                         TouchState::Move => {
-                            if let Some((uid, start_pos, start_scroll, ref mut dragged)) =
+                            if let Some((uid, start_pos, ref mut last_y, ref mut dragged)) =
                                 self.touch_start
                             {
                                 if uid == t.uid {
-                                    let dy = start_pos.y - t.abs.y;
-                                    if dy.abs() > 10.0 || (t.abs.x - start_pos.x).abs() > 10.0 {
-                                        *dragged = true;
+                                    if !*dragged {
+                                        let total_dy = (start_pos.y - t.abs.y).abs();
+                                        let total_dx = (start_pos.x - t.abs.x).abs();
+                                        if total_dy > 8.0 || total_dx > 10.0 {
+                                            *dragged = true;
+                                            *last_y = t.abs.y;
+                                            self.touch_samples.clear();
+                                            self.touch_samples.push((now, t.abs.y));
+                                        }
                                     }
                                     if *dragged {
-                                        self.scroll_y =
-                                            (start_scroll + dy).clamp(0.0, self.max_scroll);
-                                        cx.redraw_area(self.area);
+                                        let dy = *last_y - t.abs.y;
+                                        *last_y = t.abs.y;
+                                        self.touch_samples.push((now, t.abs.y));
+                                        while self.touch_samples.len() > 2
+                                            && now - self.touch_samples[0].0 > 0.09
+                                        {
+                                            self.touch_samples.remove(0);
+                                        }
+                                        if dy.abs() > 0.01 {
+                                            crate::mobile_motion::drag(
+                                                &mut self.scroll_y,
+                                                &mut self.scroll_stretch,
+                                                dy,
+                                                self.max_scroll,
+                                            );
+                                            cx.redraw_area(self.area);
+                                        }
                                     }
                                 }
                             }
                         }
                         TouchState::Stop => {
-                            if let Some((uid, _start_pos, _start_scroll, dragged)) =
-                                self.touch_start
-                            {
+                            if let Some((uid, _start_pos, _last_y, dragged)) = self.touch_start {
                                 if uid == t.uid {
                                     self.touch_start = None;
-                                    if !dragged {
-                                        if let Some(action) = self.hit_at(t.abs) {
-                                            self.execute_action(cx, action);
+                                    if dragged {
+                                        let finger_vel = match (
+                                            self.touch_samples.first(),
+                                            self.touch_samples.last(),
+                                        ) {
+                                            (Some(&(t0, y0)), Some(&(t1, y1))) if t1 - t0 > 0.004 => {
+                                                ((y0 - y1) / (t1 - t0)).clamp(-4000.0, 4000.0)
+                                            }
+                                            _ => 0.0,
+                                        };
+                                        self.touch_samples.clear();
+                                        if self.scroll_stretch != 0.0 {
+                                            self.scroll_stretch_vel =
+                                                crate::mobile_motion::stretch_velocity(
+                                                    self.scroll_stretch,
+                                                    -finger_vel,
+                                                );
+                                            self.scroll_vel = 0.0;
+                                            self.ensure_motion_frame(cx);
+                                        } else if finger_vel.abs() > 120.0 {
+                                            self.scroll_vel = finger_vel;
+                                            self.ensure_motion_frame(cx);
                                         }
+                                    } else if let Some(action) = self.hit_at(t.abs) {
+                                        self.execute_action(cx, action);
                                     }
                                 }
                             }
@@ -4531,32 +4781,50 @@ impl Widget for StudioAppView {
             }
             Event::MouseDown(e) => {
                 if contains(self.viewport, e.abs) {
-                    self.mouse_down = Some((e.abs, self.scroll_y, false));
+                    let arrested = self.scroll_vel.abs() > 80.0;
+                    self.scroll_vel = 0.0;
+                    self.scroll_stretch_vel = 0.0;
+                    self.last_frame_time = None;
+                    self.mouse_down = Some((e.abs, e.abs.y, arrested));
                 }
             }
             Event::MouseMove(e) => {
-                if let Some((start_pos, start_scroll, ref mut dragged)) = self.mouse_down {
-                    let dy = start_pos.y - e.abs.y;
-                    if dy.abs() > 8.0 {
+                if let Some((start_pos, ref mut last_y, ref mut dragged)) = self.mouse_down {
+                    if !*dragged && (start_pos.y - e.abs.y).abs() > 8.0 {
                         *dragged = true;
+                        *last_y = e.abs.y;
                     }
                     if *dragged {
-                        self.scroll_y = (start_scroll + dy).clamp(0.0, self.max_scroll);
-                        cx.redraw_area(self.area);
+                        let dy = *last_y - e.abs.y;
+                        *last_y = e.abs.y;
+                        if dy.abs() > 0.01 {
+                            crate::mobile_motion::drag(
+                                &mut self.scroll_y,
+                                &mut self.scroll_stretch,
+                                dy,
+                                self.max_scroll,
+                            );
+                            cx.redraw_area(self.area);
+                        }
                     }
                 }
             }
             Event::MouseUp(e) => {
-                if let Some((_start, _scroll, dragged)) = self.mouse_down.take() {
-                    if !dragged {
-                        if let Some(action) = self.hit_at(e.abs) {
-                            self.execute_action(cx, action);
+                if let Some((_start, _last_y, dragged)) = self.mouse_down.take() {
+                    if dragged {
+                        if self.scroll_stretch != 0.0 {
+                            self.ensure_motion_frame(cx);
                         }
+                    } else if let Some(action) = self.hit_at(e.abs) {
+                        self.execute_action(cx, action);
                     }
                 }
             }
             Event::Scroll(e) => {
                 if contains(self.viewport, e.abs) {
+                    self.scroll_vel = 0.0;
+                    self.scroll_stretch = 0.0;
+                    self.scroll_stretch_vel = 0.0;
                     self.scroll_y = (self.scroll_y - e.scroll.y).clamp(0.0, self.max_scroll);
                     cx.redraw_area(self.area);
                 }
@@ -4586,8 +4854,9 @@ impl Widget for StudioAppView {
                     let draft = self.idea_draft.clone();
                     if let Some(p) = self.current_project_mut() {
                         p.idea = draft;
-                        let _ = store::write_project_files(p);
+                        store::write_project_files_async(p.clone());
                     }
+                    self.invalidate_caches();
                     cx.redraw_area(self.area);
                 }
                 KeyCode::Escape => {
@@ -4690,6 +4959,11 @@ mod tests {
             assert!(
                 widget.borrow::<StudioAppView>().is_some(),
                 "StudioAppView widget must instantiate cleanly"
+            );
+            let view = widget.borrow::<StudioAppView>().unwrap();
+            assert!(
+                view.motion_frame.is_none() && view.toast_timer.is_empty(),
+                "StudioAppView must start completely idle (zero background timers/frames)"
             );
         });
     }
