@@ -109,29 +109,31 @@ impl ShellDevBanner {
         self.off = None;
         self.voice_pill = None;
         self.voice_hits.clear();
-        let Some((active, profile)) = dev_mode::status() else {
-            self.shown = None;
-            return;
-        };
         let tok = self.d.tokens(self.tokens);
-        let line = dev_mode::banner_text(&active);
-        let lasts = dev_mode::lasts_text(&active, profile, dev_mode::now());
-        let strip = rect(screen.pos.x, screen.pos.y + screen.size.y - HEIGHT, screen.size.x, HEIGHT);
-        // A warning colour no theme uses for chrome, so it never blends in.
-        let ground = rgb(0xE0, 0x8A, 0x00);
-        let ink = rgb(0x1A, 0x12, 0x00);
-        self.d.solid(cx, strip, ground);
-        let px = tok.font.body;
-        let off_w = self.d.measure(cx, true, px, OFF_LABEL) + 24.0;
-        let off = rect(strip.pos.x + strip.size.x - off_w - 8.0, strip.pos.y + 4.0, off_w, HEIGHT - 8.0);
-        self.d.solid(cx, off, ink);
-        self.d.label(cx, off, true, px, ground, HAlign::Center, OFF_LABEL);
-        let text = rect(strip.pos.x + 12.0, strip.pos.y, (off.pos.x - strip.pos.x - 24.0).max(0.0), HEIGHT);
-        let full = format!("{line} · {lasts}");
-        self.d.label_elided(cx, text, true, px, ink, HAlign::Left, &full);
-        self.strip = Some(strip);
-        self.off = Some(off);
-        self.shown = Some(full);
+        let strip = if let Some((active, profile)) = dev_mode::status() {
+            let line = dev_mode::banner_text(&active);
+            let lasts = dev_mode::lasts_text(&active, profile, dev_mode::now());
+            let strip = rect(screen.pos.x, screen.pos.y + screen.size.y - HEIGHT, screen.size.x, HEIGHT);
+            // A warning colour no theme uses for chrome, so it never blends in.
+            let ground = rgb(0xE0, 0x8A, 0x00);
+            let ink = rgb(0x1A, 0x12, 0x00);
+            self.d.solid(cx, strip, ground);
+            let px = tok.font.body;
+            let off_w = self.d.measure(cx, true, px, OFF_LABEL) + 24.0;
+            let off = rect(strip.pos.x + strip.size.x - off_w - 8.0, strip.pos.y + 4.0, off_w, HEIGHT - 8.0);
+            self.d.solid(cx, off, ink);
+            self.d.label(cx, off, true, px, ground, HAlign::Center, OFF_LABEL);
+            let text = rect(strip.pos.x + 12.0, strip.pos.y, (off.pos.x - strip.pos.x - 24.0).max(0.0), HEIGHT);
+            let full = format!("{line} · {lasts}");
+            self.d.label_elided(cx, text, true, px, ink, HAlign::Left, &full);
+            self.strip = Some(strip);
+            self.off = Some(off);
+            self.shown = Some(full);
+            strip
+        } else {
+            self.shown = None;
+            rect(screen.pos.x, screen.pos.y + screen.size.y - 12.0, screen.size.x, 12.0)
+        };
 
         self.draw_studio_voice_pill(cx, screen, strip, &tok);
     }

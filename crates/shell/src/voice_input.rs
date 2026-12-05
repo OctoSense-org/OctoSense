@@ -41,6 +41,10 @@ pub enum VoiceTarget {
     AppChat,
     /// Live Studio app overlay refinement while viewing a `dev.studio.*` app.
     StudioRefine { app_id: String, title: String },
+    /// Speaking a new app idea inside OctoSense Studio (Step 1: Ideaing).
+    StudioIdea,
+    /// Speaking a refinement inside OctoSense Studio (Step 2: Developing).
+    StudioProjectRefine { project_id: String, title: String },
 }
 
 /// Snapshot drawn by Assistant and the floating Studio Voice Refine bar.
@@ -158,6 +162,8 @@ struct State {
     timer: Timer,
     /// Most recent live Studio app in front, updated by the shell on every event.
     active_studio: Option<(String, String)>,
+    /// Delivered transcript waiting to be consumed by OctoSense Studio UI.
+    studio_inbox: Option<(VoiceTarget, String)>,
 }
 
 impl Default for State {
@@ -169,6 +175,7 @@ impl Default for State {
             default_input: None,
             timer: Timer::default(),
             active_studio: None,
+            studio_inbox: None,
         }
     }
 }
@@ -205,6 +212,12 @@ pub fn set_active_studio(app: Option<(String, String)>) {
 /// Current foreground Studio app `(app_id, title)`, if any.
 pub fn active_studio() -> Option<(String, String)> {
     STATE.with(|s| s.borrow().active_studio.clone())
+}
+
+/// Take the latest transcript delivered to OctoSense Studio (`StudioIdea` or
+/// `StudioProjectRefine`), if any.
+pub fn take_studio_transcript() -> Option<(VoiceTarget, String)> {
+    STATE.with(|s| s.borrow_mut().studio_inbox.take())
 }
 
 /// Current UI snapshot for rendering the Assistant composer or floating Studio bar.
@@ -303,6 +316,12 @@ pub(crate) fn asr_prompt(target: &VoiceTarget) -> String {
              Common terms: layout, hero, header, button, card, icon, gradient, spacing, typography, \
              contrast, dark mode, light mode, font size, chart, list, padding, margin, color."
         ),
+        VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. } => {
+            "OctoSense Studio mobile app creator voice input. Common terms: \
+             Hydrate, orb, shader, liquid glass, animation, tracker, timer, notes, ledger, \
+             color, colorful, dark mode, icon, card, layout, Makepad, graphics."
+                .to_string()
+        }
         VoiceTarget::SystemChat | VoiceTarget::AppChat => {
             "OctoSense AI assistant and App Studio voice request. Common terms: \
              App Studio, Splash, Makepad, layout, design, mockup, button, card, color, typography."
@@ -677,6 +696,25 @@ fn deliver_transcript(
             let preview: String = text.chars().take(48).collect();
             let ellipsis = if text.chars().count() > 48 { "\u{2026}" } else { "" };
             Some((format!("Sent to {title}: \"{preview}{ellipsis}\""), false))
+        }
+        VoiceTarget::StudioIdea => {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.studio_inbox = Some((VoiceTarget::StudioIdea, text.to_string()));
+                bump(&mut s);
+            });
+            None
+        }
+        VoiceTarget::StudioProjectRefine { project_id, title } => {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.studio_inbox = Some((
+                    VoiceTarget::StudioProjectRefine { project_id, title },
+                    text.to_string(),
+                ));
+                bump(&mut s);
+            });
+            None
         }
     }
 }

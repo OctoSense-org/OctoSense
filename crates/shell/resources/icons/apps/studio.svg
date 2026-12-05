@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- OctoSense Studio creator app launcher icon: midnight-indigo liquid glass orb with orbital ring and sparkle. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#131936"/>
+      <stop offset="55%" stop-color="#221d52"/>
+      <stop offset="100%" stop-color="#3c1f6e"/>
+    </linearGradient>
+    <radialGradient id="studio_orb" cx="38%" cy="32%" r="62%">
+      <stop offset="0%" stop-color="#a5f3fc"/>
+      <stop offset="38%" stop-color="#38bdf8"/>
+      <stop offset="75%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </radialGradient>
+    <linearGradient id="studio_ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#67e8f9"/>
+      <stop offset="50%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#e879f9"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#tile)"/>
+  <ellipse cx="32" cy="33" rx="22" ry="9" transform="rotate(-24 32 33)" fill="none" stroke="url(#studio_ring)" stroke-width="2.2" stroke-opacity="0.72"/>
+  <circle cx="32" cy="32" r="14.5" fill="url(#studio_orb)"/>
+  <ellipse cx="27.5" cy="25.5" rx="5.2" ry="3.1" transform="rotate(-26 27.5 25.5)" fill="#ffffff" fill-opacity="0.58"/>
+  <ellipse cx="32" cy="33" rx="22" ry="9" transform="rotate(18 32 33)" fill="none" stroke="#a5f3fc" stroke-width="1.5" stroke-opacity="0.65"/>
+  <path d="M47 13 L48.4 16.6 L52 18 L48.4 19.4 L47 23 L45.6 19.4 L42 18 L45.6 16.6 Z" fill="#f0f9ff"/>
+</svg>

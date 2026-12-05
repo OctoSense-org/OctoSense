@@ -129,6 +129,7 @@ pub mod device_calendar;
 #[cfg(any(feature = "app-hub", native_mobile))]
 pub mod audio_service;
 pub mod voice_input;
+pub mod studio_app;
 #[cfg(any(feature = "app-hub", native_mobile))]
 pub mod glance_routes;
 #[cfg(any(feature = "app-hub", native_mobile))]
@@ -950,6 +951,21 @@ impl App {
                 self.studio_clients.insert(instance, client);
             } else {
                 studio::apps::shutdown(cx, &instance);
+            }
+        }
+        for action in studio_app::store::take_shell_actions() {
+            match action {
+                studio_app::store::ShellAction::LaunchApp(app_id) => {
+                    self.launch_app(cx, &app_id);
+                }
+                studio_app::store::ShellAction::OpenAssistant => {
+                    system_chat::open();
+                    self.focus_system_chat(cx);
+                    self.system_chat_changed(cx);
+                }
+                studio_app::store::ShellAction::OpenAiProviders => {
+                    self.launch_app(cx, "ai-providers");
+                }
             }
         }
         let generation = host_tools::studio_bundles::generation();
@@ -7975,9 +7991,7 @@ impl MatchEvent for App {
                 wasm_service::warm(&id);
             }
             #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-            if cfg!(dev_mode) {
-                self.drain_studio(cx);
-            }
+            self.drain_studio(cx);
             // "Open Mail" on a Mac's sheet that couldn't send for want of the account.
             #[cfg(any(feature = "app-hub", native_mobile))]
             if connected_review::take_open_mail() {
@@ -8231,9 +8245,9 @@ impl App {
                 self.top_edge.want(cx, false);
             }
         }
+        #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+        studio::apps::tick(cx, event);
         if cfg!(dev_mode) {
-            #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-            studio::apps::tick(cx, event);
             let studio_surface = studio::surface_geometry(cx);
             self.studio.event(cx, event, studio_surface);
         }

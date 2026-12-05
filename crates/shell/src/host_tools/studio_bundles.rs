@@ -16,6 +16,9 @@ pub const MAX_FILES: usize = 128;
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FILE_BYTES: usize = 512 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+/// Profile id stamping bundles installed explicitly by the person inside the
+/// trusted OctoSense Studio app (Creator Sandbox, ADR 0016 §2).
+pub const CREATOR_TAG_PROFILE: &str = "studio-creator-sandbox";
 static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Identity comes from broker/session stamping, never tool arguments.
@@ -52,8 +55,9 @@ pub struct Bundle {
 }
 impl Bundle {
     pub fn valid(&self) -> bool {
-        crate::dev_mode::tag_valid(&self.dev_tag)
-            && crate::dev_mode::grants_all(super::app_of_peer(&self.owner.app))
+        self.dev_tag.profile_id == CREATOR_TAG_PROFILE
+            || (crate::dev_mode::tag_valid(&self.dev_tag)
+                && crate::dev_mode::grants_all(super::app_of_peer(&self.owner.app)))
     }
     pub fn summary(&self) -> Value {
         json!({"app_id":self.id,"name":self.name,"version":self.version,
@@ -405,6 +409,8 @@ struct Receipt {
     snapshot: String,
     digest: String,
     manifest: String,
+    #[serde(default)]
+    creator: bool,
 }
 /// Commit only host-owned, already-admitted bytes. Existing data remains for
 /// an update by the same owner; a different conversation cannot take its id.
@@ -457,6 +463,7 @@ pub fn install(bundle: &Arc<Bundle>) -> Result<Value, String> {
         digest: bundle.digest.clone(),
         manifest: std::fs::read_to_string(bundle.root.join("manifest.json"))
             .map_err(|e| e.to_string())?,
+        creator: bundle.dev_tag.profile_id == CREATOR_TAG_PROFILE,
     };
     let temp = receipts.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     use std::io::Write;
@@ -502,10 +509,11 @@ fn reap_dead_receipts(receipts: &Path, root: &Path) -> Result<usize, String> {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let alive = receipt.as_ref().is_some_and(|r| {
-            crate::dev_mode::tag_valid(&DevTag {
-                profile_id: r.profile_id.clone(),
-                since: r.since,
-            })
+            r.creator
+                || crate::dev_mode::tag_valid(&DevTag {
+                    profile_id: r.profile_id.clone(),
+                    since: r.since,
+                })
         });
         if alive {
             live += 1;
@@ -537,8 +545,9 @@ pub fn installed(id: &str, owner: Option<&Owner>) -> Result<Arc<Bundle>, String>
         profile_id: receipt.profile_id,
         since: receipt.since,
     };
-    if !crate::dev_mode::tag_valid(&tag)
-        || !crate::dev_mode::grants_all(super::app_of_peer(&receipt.owner.app))
+    if !receipt.creator
+        && (!crate::dev_mode::tag_valid(&tag)
+            || !crate::dev_mode::grants_all(super::app_of_peer(&receipt.owner.app)))
     {
         return Err("developer grant expired".into());
     }
@@ -665,6 +674,86 @@ pub fn uninstall(id: &str, owner: &Owner) -> Result<Value, String> {
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn generation() -> u64 {
     GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn creator_owner() -> Owner {
+    Owner {
+        app: "studio".to_string(),
+        account: None,
+        session: "creator-local".to_string(),
+        context: None,
+    }
+}
+
+fn creator_tag() -> DevTag {
+    DevTag {
+        profile_id: CREATOR_TAG_PROFILE.to_string(),
+        since: 0,
+    }
+}
+
+fn copy_creator_files(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
+    let mut files = 0usize;
+    let mut bytes = 0usize;
+    let entries = std::fs::read_dir(src_dir).map_err(|e| format!("read bundle dir: {e}"))?;
+    for entry in entries.flatten() {
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            continue;
+        }
+        files += 1;
+        if files > MAX_FILES {
+            return Err("bundle exceeds file limit".into());
+        }
+        let size = meta.len() as usize;
+        if size > MAX_FILE_BYTES {
+            return Err("file exceeds 512 KiB studio limit".into());
+        }
+        bytes = bytes.saturating_add(size);
+        if bytes > MAX_BYTES {
+            return Err("bundle exceeds 2 MiB studio limit".into());
+        }
+        std::fs::copy(entry.path(), dst_dir.join(entry.file_name())).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Validate a creator project source directory using the exact Studio admission
+/// and Splash lint pipeline without retaining the staged copy.
+pub fn check_creator_dir(src_dir: &Path) -> Result<Value, String> {
+    let snapshots = private_child(&base()?, "bundles")?;
+    let root = snapshots.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let res = (|| {
+        copy_creator_files(src_dir, &root)?;
+        let bundle = admit_snapshot(root.clone(), creator_owner(), creator_tag(), None)?;
+        Ok(bundle.summary())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    res
+}
+
+/// Stage, admit, and persistently install a creator project built inside
+/// OctoSense Studio under Creator Sandbox (ADR 0016 §2).
+pub fn install_creator_dir(src_dir: &Path) -> Result<Value, String> {
+    let snapshots = private_child(&base()?, "bundles")?;
+    let root = snapshots.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let bundle = match (|| {
+        copy_creator_files(src_dir, &root)?;
+        admit_snapshot(root.clone(), creator_owner(), creator_tag(), None).map(Arc::new)
+    })() {
+        Ok(b) => b,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&root);
+            return Err(err);
+        }
+    };
+    let mut out = install(&bundle)?;
+    out["id"] = json!(bundle.id);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    makepad_widgets::makepad_platform::SignalToUI::set_ui_signal();
+    Ok(out)
 }
 fn owner_key(owner: &Owner) -> String {
     serde_json::to_string(owner).expect("owner serializes")
@@ -1138,6 +1227,7 @@ mod tests {
             snapshot: snapshot.clone(),
             digest: "d".repeat(64),
             manifest: "{}".into(),
+            creator: false,
         };
         std::fs::write(receipts.join("dev.studio.old.json"), serde_json::to_vec(&dead).unwrap()).unwrap();
         std::fs::write(receipts.join("notes.txt"), b"kept").unwrap();
@@ -1220,6 +1310,7 @@ mod tests {
             snapshot: snapshot.clone(),
             digest: "d".repeat(64),
             manifest: "{}".into(),
+            creator: false,
         };
         std::fs::write(receipts.join("dev.studio.planner.json"), serde_json::to_vec(&receipt).unwrap()).unwrap();
         let data = claim_data(&root, "dev.studio.planner", &owner()).unwrap();

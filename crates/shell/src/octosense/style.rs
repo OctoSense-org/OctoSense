@@ -262,6 +262,8 @@ pub fn icon_assets(style: UpstreamStyle) -> Vec<app_icon::IconAsset> {
     // The system chat's dock entry and home chip (#143): its own art, so it
     // never reads as the AI pane's app.
     wear(&mut assets, "assistant", icon_frame::styled_svg(include_str!("../../resources/icons/apps/assistant.svg"), style));
+    // OctoSense Studio creator app icon (ADR 0016).
+    wear(&mut assets, "studio", icon_frame::styled_svg(include_str!("../../resources/icons/apps/studio.svg"), style));
     // The Mac Dock's Trash.
     wear(&mut assets, "trash", icon_frame::styled_svg(include_str!("../../resources/icons/apps/trash.svg"), style));
     // The same Trash with papers in it, while there is something to empty.
@@ -506,7 +508,7 @@ mod tests {
 
     #[test]
     fn added_app_icons_follow_the_selected_platform_shape() {
-        for name in ["apphub", "assistant"] {
+        for name in ["apphub", "assistant", "studio"] {
             let android = icon_assets(UpstreamStyle::Android);
             assert!(svg_of(&android, name).contains("<circle cx=\"32\" cy=\"32\" r=\"31\""),
                 "{name} must share Android's circular silhouette");
@@ -530,7 +532,7 @@ mod tests {
             // Assert the union, rather than a fixed delta from today's catalog.
             let mut expected: std::collections::BTreeSet<&str> = framework.iter().map(|asset| asset.name.as_str()).collect();
             expected.extend(icon_family::ICONS.iter().map(|&(name, _, _)| name));
-            expected.extend(["maps", "apphub", "assistant", "trash", "trash-full"]);
+            expected.extend(["maps", "apphub", "assistant", "studio", "trash", "trash-full"]);
             assert_eq!(assets.iter().map(|asset| asset.name.as_str()).collect::<std::collections::BTreeSet<_>>(), expected, "{}", style.id());
             assert_eq!(assets.len(), expected.len(), "identities must not be duplicated");
             assert!(svg_of(&assets, "assistant").contains("OctoSense #143"), "{}", style.id());
@@ -555,7 +557,7 @@ mod tests {
     fn this_shells_artwork_is_what_the_renderer_can_draw() {
         for style in UpstreamStyle::ALL {
             let assets = icon_assets(style);
-            for name in ["news", "maps", "apphub"] {
+            for name in ["news", "maps", "apphub", "studio"] {
                 let svg = svg_of(&assets, name);
                 assert!(svg.starts_with("<svg "), "{} {name}", style.id());
                 // No clip paths, masks, filters or text: the renderer has none.

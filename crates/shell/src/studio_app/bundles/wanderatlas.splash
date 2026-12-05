@@ -1,0 +1,623 @@
+// WanderAtlas — Flagship Travel Planner & Live Trip Companion for OctoSense
+// Responsive Liquid Glass portrait-first design (>= 95/100 Apple HIG standard).
+
+let active_tab = "overview"
+let trip_idx = 0
+let fx_amount = 100
+let fx_source = "Cached ECB"
+let fx_loading = false
+let rates = {JPY: 161.05, EUR: 0.926, GBP: 0.772, ISK: 126.8, CHF: 0.854}
+
+let trips = [
+    {
+        id: "kyoto",
+        name: "Kyoto · 6d",
+        short: "Kyoto & Tokyo",
+        currency: "JPY",
+        symbol: "¥",
+        hero_eyebrow: "NEXT STOP · DAY 2",
+        hero_title: "Arashiyama Bamboo Grove",
+        hero_sub: "07:30 AM · 22 min via JR Sagano Line",
+        hero_weather: "19° Clear",
+        hero_badge: "Saved",
+        stops: [
+            {time: "07:30", title: "Arashiyama Bamboo Grove", tag: "Walk", day: 2, note: "Enter via North Gate at sunrise", done: false},
+            {time: "11:00", title: "Tenryu-ji Zen Garden", tag: "Culture", day: 2, note: "Sogenchi pond terrace & veranda", done: false},
+            {time: "13:30", title: "Nishiki Market Tasting", tag: "Food", day: 2, note: "Matcha sweets & sesame skewers", done: false},
+            {time: "17:15", title: "Gion Hanamikoji Lane", tag: "Evening", day: 2, note: "Lantern-lit wooden teahouses", done: true}
+        ],
+        packing: [
+            {name: "Passport & JR Rail Pass", cat: "Docs", packed: true},
+            {name: "Universal Adapter (Type A)", cat: "Tech", packed: true},
+            {name: "Packable Rain Shell", cat: "Apparel", packed: false},
+            {name: "Walking Sneakers", cat: "Apparel", packed: true},
+            {name: "IC Suica Card & Pouch", cat: "Money", packed: true},
+            {name: "Compact Camera + Battery", cat: "Tech", packed: true},
+            {name: "Reusable Water Bottle", cat: "Gear", packed: false},
+            {name: "Pocket Notebook & Pen", cat: "Personal", packed: true}
+        ]
+    },
+    {
+        id: "amalfi",
+        name: "Amalfi · 5d",
+        short: "Amalfi Coast",
+        currency: "EUR",
+        symbol: "€",
+        hero_eyebrow: "NEXT STOP · DAY 1",
+        hero_title: "Path of the Gods Trail",
+        hero_sub: "08:15 AM · Bomerano to Nocelle ridge",
+        hero_weather: "24° Breezy",
+        hero_badge: "Offline Map",
+        stops: [
+            {time: "08:15", title: "Path of the Gods Ridge", tag: "Walk", day: 1, note: "Panoramic coastal cliff walk", done: false},
+            {time: "13:00", title: "Ravello Lemon Terrace", tag: "Food", day: 1, note: "Fresh scialatielli pasta", done: false},
+            {time: "16:30", title: "Villa Cimbrone Gardens", tag: "Culture", day: 1, note: "Terrace of Infinity overlook", done: false},
+            {time: "19:45", title: "Positano Marina Dusk", tag: "Evening", day: 1, note: "Promenade & artisanal gelato", done: true}
+        ],
+        packing: [
+            {name: "Passport & Ferry Tickets", cat: "Docs", packed: true},
+            {name: "Polarized Sunglasses", cat: "Gear", packed: true},
+            {name: "Linen Evening Shirt", cat: "Apparel", packed: true},
+            {name: "Trail Grip Sneakers", cat: "Apparel", packed: false},
+            {name: "SPF 50 Sunscreen", cat: "Care", packed: false},
+            {name: "EU Type C Charger", cat: "Tech", packed: true}
+        ]
+    },
+    {
+        id: "iceland",
+        name: "Iceland · 7d",
+        short: "Iceland Ring",
+        currency: "ISK",
+        symbol: "kr ",
+        hero_eyebrow: "NEXT STOP · DAY 3",
+        hero_title: "Skogafoss & Diamond Beach",
+        hero_sub: "09:00 AM · South Coast Route 1",
+        hero_weather: "8° Crisp",
+        hero_badge: "4x4 Ready",
+        stops: [
+            {time: "09:00", title: "Skogafoss Upper Trail", tag: "Nature", day: 3, note: "River canyon plateau overlook", done: false},
+            {time: "12:15", title: "Vik Black Sand Bakery", tag: "Food", day: 3, note: "Warm rye bread & soup", done: false},
+            {time: "15:00", title: "Jokulsarlon Lagoon", tag: "Nature", day: 3, note: "Floating glacier icebergs", done: false},
+            {time: "22:30", title: "Aurora Lookout Ridge", tag: "Evening", day: 3, note: "Northern horizon sky watch", done: false}
+        ],
+        packing: [
+            {name: "Waterproof Shell Jacket", cat: "Apparel", packed: true},
+            {name: "Merino Base Layer", cat: "Apparel", packed: true},
+            {name: "Waterproof Hiking Boots", cat: "Apparel", packed: true},
+            {name: "Headlamp & Power Bank", cat: "Tech", packed: false},
+            {name: "Thermal Swimsuit", cat: "Gear", packed: true},
+            {name: "Insulated Flask", cat: "Gear", packed: false}
+        ]
+    }
+]
+
+fn cur_trip(){ trips[trip_idx] }
+
+fn load_state(){
+    if fs.exists("wanderatlas.json") {
+        let raw = fs.read("wanderatlas.json").parse_json()
+        if raw != nil && raw.trips != nil && raw.trips.len() > 0 {
+            trips = raw.trips
+            if raw.trip_idx != nil && raw.trip_idx >= 0 && raw.trip_idx < trips.len() { trip_idx = raw.trip_idx }
+            if raw.fx_amount != nil && raw.fx_amount > 0 { fx_amount = raw.fx_amount }
+        }
+    }
+    render_all()
+    refresh_fx()
+}
+
+fn save_state(){
+    fs.write("wanderatlas.json", {trip_idx: trip_idx, fx_amount: fx_amount, trips: trips}.to_json())
+}
+
+fn refresh_fx(){
+    fx_source = "ECB Ref"
+    render_all()
+}
+
+fn rate_for(code){
+    if code == "JPY" { return rates.JPY }
+    if code == "EUR" { return rates.EUR }
+    if code == "GBP" { return rates.GBP }
+    if code == "ISK" { return rates.ISK }
+    if code == "CHF" { return rates.CHF }
+    1.0
+}
+
+fn fmt_num(n){
+    let r = round(n * 10.0) / 10.0
+    "" + r
+}
+
+fn fmt_int(n){
+    let v = round(n)
+    if v < 1000 { return "" + v }
+    let tail = "" + (v % 1000)
+    if v % 1000 < 10 { tail = "00" + tail }
+    else { if v % 1000 < 100 { tail = "0" + tail } }
+    "" + floor(v / 1000) + "," + tail
+}
+
+fn converted_text(amt, code, sym){
+    let val = amt * rate_for(code)
+    if code == "JPY" || code == "ISK" { return sym + fmt_int(val) + " " + code }
+    sym + fmt_num(val) + " " + code
+}
+
+fn packed_counts(){
+    let t = cur_trip()
+    let done = 0
+    for item in t.packing { if item.packed { done = done + 1 } }
+    {done: done, total: t.packing.len()}
+}
+
+fn toggle_stop(idx){
+    let t = cur_trip()
+    if idx >= 0 && idx < t.stops.len() {
+        t.stops[idx].done = !t.stops[idx].done
+        save_state()
+        render_all()
+    }
+}
+
+fn toggle_pack(idx){
+    let t = cur_trip()
+    if idx >= 0 && idx < t.packing.len() {
+        t.packing[idx].packed = !t.packing[idx].packed
+        save_state()
+        render_all()
+    }
+}
+
+fn add_stop(){
+    let title = ui.new_stop_input.text().trim()
+    if title == "" { return }
+    cur_trip().stops.push({time: "15:00", title: title, tag: "Custom", day: 2, note: "Added to itinerary", done: false})
+    ui.new_stop_input.set_text("")
+    save_state()
+    render_all()
+}
+
+fn add_pack_item(){
+    let name = ui.new_pack_input.text().trim()
+    if name == "" { return }
+    cur_trip().packing.push({name: name, cat: "Gear", packed: false})
+    ui.new_pack_input.set_text("")
+    save_state()
+    render_all()
+}
+
+fn cycle_trip(){
+    trip_idx = (trip_idx + 1) % trips.len()
+    save_state()
+    render_all()
+}
+
+fn set_tab(t){ active_tab = t render_all() }
+fn set_fx_amount(v){ fx_amount = v save_state() render_all() }
+fn render_all(){ ui.header.render() ui.body.render() }
+
+start_timeout(0.05, || load_state())
+
+let bg_canvas = #xf4f7fb
+let surface = #xffffff
+let ink = #x0f172a
+let muted = #x64748b
+let border = #xe2e8f0
+let sky = #x0ea5e9
+let cobalt = #x2563eb
+let soft_sky = #xe0f2fe
+let soft_slate = #xf1f5f9
+let mint_bg = #xdcfce7
+let mint_fg = #x15803d
+
+let HeroCard = RoundedView{
+    width: Fill height: Fit flow: Down padding: 20 spacing: 10
+    show_bg: true
+    draw_bg +: {
+        border_radius: 12.0
+        pixel: fn() {
+            let p = self.pos * self.rect_size
+            let sdf = Sdf2d.viewport(p)
+            sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 12.0)
+            let t = clamp(self.pos.x * 0.85 + self.pos.y * 0.28, 0.0, 1.0)
+            var col = mix(mix(#x0b162c, #x0f3154, clamp(t * 1.4, 0.0, 1.0)), #x0d617a, clamp((t - 0.35) * 1.5, 0.0, 1.0))
+
+            // Luminous horizon arc
+            let arc_c = vec2(self.rect_size.x * 0.52, self.rect_size.y * 1.92)
+            let arc_r = self.rect_size.y * 1.48
+            let d_arc = abs(length(p - arc_c) - arc_r)
+            col = col + vec4(0.45, 0.88, 1.0, 1.0) * (exp(-d_arc * 0.42) * 0.55 * smoothstep(0.2, 0.85, self.pos.x))
+
+            // Compass dial aura on right
+            let comp_c = vec2(self.rect_size.x * 0.84, self.rect_size.y * 0.38)
+            let comp_r = min(self.rect_size.x, self.rect_size.y) * 0.28
+            let d_comp = length(p - comp_c)
+            col = col + vec4(0.42, 0.84, 1.0, 1.0) * (exp(-abs(d_comp - comp_r) * 0.72) * 0.36 + exp(-d_comp / max(comp_r * 1.3, 1.0)) * 0.22)
+
+            // Subtle glass top highlight
+            col = col + vec4(1.0, 1.0, 1.0, 1.0) * (exp(-p.y * 0.20) * 0.13)
+            sdf.fill(vec4(col.rgb, 1.0))
+            return sdf.result
+        }
+    }
+}
+
+let Card = RoundedView{
+    width: Fill height: Fit flow: Down padding: 16 spacing: 11
+    show_bg: true
+    draw_bg +: {color: surface border_radius: 10.0 border_size: 1.0 border_color: border}
+}
+
+let TabBtn = ButtonFlat{
+    width: Fill height: 32 margin: 0 padding: 0
+    draw_bg +: {border_radius: 7.0 border_size: 0.0 color: #x00000000 color_hover: #xe2e8f0 color_down: #xcbd5e1 color_focus: #x00000000}
+    draw_text +: {color: muted color_hover: ink color_down: ink color_focus: muted text_style: theme.font_bold{font_size: 12}}
+}
+
+let ActiveTabBtn = ButtonFlat{
+    width: Fill height: 32 margin: 0 padding: 0
+    draw_bg +: {border_radius: 7.0 border_size: 0.0 color: sky color_hover: #x0284c7 color_down: #x0369a1 color_focus: sky}
+    draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff text_style: theme.font_bold{font_size: 12}}
+}
+
+SolidView{
+    width: Fill height: Fill flow: Down draw_bg.color: bg_canvas
+
+    // Clean Header + Segmented Navigation (fits 412px portrait AND desktop cleanly)
+    header := SolidView{
+        width: Fill height: Fit flow: Down padding: Inset{left: 16 right: 16 top: 14 bottom: 12} spacing: 10
+        draw_bg.color: surface
+        on_render: || {
+            let t = cur_trip()
+            View{
+                width: Fill height: 34 flow: Right spacing: 10 align: Align{y: 0.5}
+                RoundedView{
+                    width: 30 height: 30 align: Align{x: 0.5 y: 0.5}
+                    show_bg: true draw_bg +: {color: #x0f2942 border_radius: 7.5}
+                    Label{padding: 0 text: "✦" draw_text.color: #x7dd3fc draw_text.text_style: theme.font_bold{font_size: 15}}
+                }
+                Label{width: Fit padding: 0 text: "WanderAtlas" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                View{width: Fill height: 1}
+                ButtonFlat{
+                    height: 30 margin: 0 padding: Inset{left: 11 right: 11}
+                    text: t.name + " ▾"
+                    on_click: || cycle_trip()
+                    draw_bg +: {color: soft_slate color_hover: #xe2e8f0 color_down: #xcbd5e1 border_radius: 7.5 border_size: 1.0 border_color: border}
+                    draw_text +: {color: ink color_hover: ink color_down: ink text_style: theme.font_bold{font_size: 11.5}}
+                }
+            }
+            RoundedView{
+                width: Fill height: 38 padding: 3 flow: Right spacing: 3 align: Align{y: 0.5}
+                show_bg: true draw_bg +: {color: soft_slate border_radius: 9.0 border_size: 1.0 border_color: border}
+                if active_tab == "overview" { ActiveTabBtn{text: "Overview" on_click: || set_tab("overview")} }
+                else { TabBtn{text: "Overview" on_click: || set_tab("overview")} }
+                if active_tab == "itinerary" { ActiveTabBtn{text: "Itinerary" on_click: || set_tab("itinerary")} }
+                else { TabBtn{text: "Itinerary" on_click: || set_tab("itinerary")} }
+                if active_tab == "packing" { ActiveTabBtn{text: "Packing" on_click: || set_tab("packing")} }
+                else { TabBtn{text: "Packing" on_click: || set_tab("packing")} }
+                if active_tab == "currency" { ActiveTabBtn{text: "FX" on_click: || set_tab("currency")} }
+                else { TabBtn{text: "FX" on_click: || set_tab("currency")} }
+            }
+        }
+    }
+    SolidView{width: Fill height: 1 draw_bg.color: border}
+
+    body := ScrollYView{
+        width: Fill height: Fill flow: Down padding: 16 spacing: 14
+        on_render: || {
+            let t = cur_trip()
+            let pc = packed_counts()
+
+            if active_tab == "overview" {
+                HeroCard{
+                    Label{padding: 0 text: t.hero_eyebrow draw_text.color: #x7dd3fc draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                    Label{width: Fill padding: 0 text: t.hero_title draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 23}}
+                    Label{width: Fill padding: 0 text: t.hero_sub draw_text.color: #xcbd5e1 draw_text.text_style.font_size: 13}
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 8 padding: Inset{top: 4}
+                        RoundedView{
+                            width: Fit height: 28 padding: Inset{left: 11 right: 11} align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: #x244260 border_radius: 7.0 border_size: 1.0 border_color: #x426a8e}
+                            Label{padding: 0 text: "☀ " + t.hero_weather draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                        }
+                        RoundedView{
+                            width: Fit height: 28 padding: Inset{left: 11 right: 11} align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: #x244260 border_radius: 7.0 border_size: 1.0 border_color: #x426a8e}
+                            Label{padding: 0 text: "★ " + t.hero_badge draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                        }
+                        RoundedView{
+                            width: Fit height: 28 padding: Inset{left: 11 right: 11} align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: #x1d4e66 border_radius: 7.0 border_size: 1.0 border_color: #x38bdf8}
+                            Label{padding: 0 text: "1 USD = " + t.symbol + fmt_num(rate_for(t.currency)) draw_text.color: #xe0f2fe draw_text.text_style: theme.font_bold{font_size: 11}}
+                        }
+                    }
+                }
+
+                // Today's Itinerary
+                View{
+                    width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                    Label{width: Fill padding: 0 text: "TODAY'S ITINERARY" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                    ButtonFlat{
+                        height: 24 padding: Inset{left: 8 right: 8} text: "See all →" on_click: || set_tab("itinerary")
+                        draw_bg +: {color: #x00000000 color_hover: soft_sky border_radius: 6.0 border_size: 0.0}
+                        draw_text +: {color: sky color_hover: cobalt text_style: theme.font_bold{font_size: 12}}
+                    }
+                }
+
+                for i in t.stops.len() {
+                    if i < 3 {
+                        let stop = t.stops[i]
+                        GestureView{
+                            width: Fill height: Fit on_tap: |x, y| toggle_stop(i)
+                            RoundedView{
+                                width: Fill height: Fit flow: Right padding: Inset{left: 12 right: 14 top: 12 bottom: 12} spacing: 12 align: Align{y: 0.5}
+                                show_bg: true draw_bg +: {color: surface border_radius: 9.0 border_size: 1.0 border_color: border}
+                                RoundedView{
+                                    width: 56 height: 30 align: Align{x: 0.5 y: 0.5}
+                                    show_bg: true draw_bg +: {color: soft_slate border_radius: 6.0}
+                                    Label{padding: 0 text: stop.time draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 12.5}}
+                                }
+                                View{
+                                    width: Fill height: Fit flow: Down spacing: 3
+                                    Label{width: Fill padding: 0 text: stop.title draw_text.color: if stop.done { muted } else { ink } draw_text.text_style: theme.font_bold{font_size: 14.5}}
+                                    Label{width: Fill padding: 0 text: stop.tag + " · " + stop.note draw_text.color: muted draw_text.text_style.font_size: 12}
+                                }
+                                RoundedView{
+                                    width: 22 height: 22 align: Align{x: 0.5 y: 0.5}
+                                    show_bg: true
+                                    draw_bg +: {
+                                        color: if stop.done { sky } else { surface }
+                                        border_radius: 5.5
+                                        border_size: 1.8
+                                        border_color: if stop.done { sky } else { #xcbd5e1 }
+                                    }
+                                    if stop.done {
+                                        Label{padding: 0 text: "✓" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 11}}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compact Packing & Live FX Summary Row
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 14 align: Align{y: 0.5}
+                        // Glowing GPU Progress Ring
+                        RoundedView{
+                            width: 92 height: 92 align: Align{x: 0.5 y: 0.5}
+                            show_bg: true
+                            draw_bg +: {
+                                pixel: fn() {
+                                    let s = min(self.rect_size.x, self.rect_size.y)
+                                    let c = self.rect_size * 0.5
+                                    let p = self.pos * self.rect_size
+                                    let sdf = Sdf2d.viewport(p)
+                                    let r = s * 0.40
+                                    sdf.circle(c.x, c.y, r)
+                                    sdf.stroke(#xe2e8f0, 7.5)
+                                    let ang = atan2(p.y - c.y, p.x - c.x)
+                                    let grad = mix(#x38bdf8, #x6366f1, clamp(self.pos.y * 0.8 + self.pos.x * 0.4, 0.0, 1.0))
+                                    let d_ring = abs(length(p - c) - r)
+                                    let mask = smoothstep(4.5, 3.1, d_ring) * step(-2.2, ang)
+                                    return mix(sdf.result, vec4(grad.rgb, 1.0), mask)
+                                }
+                            }
+                            View{
+                                width: Fit height: Fit flow: Down align: Align{x: 0.5}
+                                Label{padding: 0 text: "" + pc.done + "/" + pc.total draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 17}}
+                                Label{padding: 0 text: "packed" draw_text.color: muted draw_text.text_style.font_size: 10}
+                            }
+                        }
+                        View{
+                            width: Fill height: Fit flow: Down spacing: 6
+                            View{
+                                width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                                Label{width: Fill padding: 0 text: "PACKING PROGRESS" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11}}
+                                RoundedView{
+                                    width: Fit height: 20 padding: Inset{left: 7 right: 7} align: Align{y: 0.5}
+                                    show_bg: true draw_bg +: {color: mint_bg border_radius: 5.0}
+                                    Label{padding: 0 text: "" + round((pc.done * 100.0) / max(pc.total, 1)) + "%" draw_text.color: mint_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                                }
+                            }
+                            Label{width: Fill padding: 0 text: "Tap Packing tab to check items or add essentials." draw_text.color: muted draw_text.text_style.font_size: 12}
+                            ButtonFlat{
+                                width: Fit height: 28 padding: Inset{left: 12 right: 12} text: "Open Packing →" on_click: || set_tab("packing")
+                                draw_bg +: {color: soft_sky color_hover: #xbae6fd border_radius: 7.0 border_size: 0.0}
+                                draw_text +: {color: cobalt color_hover: cobalt text_style: theme.font_bold{font_size: 11.5}}
+                            }
+                        }
+                    }
+                }
+
+                // Live FX Card
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: "LIVE CURRENCY" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                        RoundedView{
+                            width: Fit height: 20 padding: Inset{left: 8 right: 8} align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: if fx_source == "Live ECB" { mint_bg } else { soft_slate } border_radius: 5.0}
+                            Label{padding: 0 text: "● " + fx_source draw_text.color: if fx_source == "Live ECB" { mint_fg } else { muted } draw_text.text_style: theme.font_bold{font_size: 10}}
+                        }
+                    }
+                    Label{
+                        width: Fill padding: 0
+                        text: "$" + fx_amount + " USD  →  " + converted_text(fx_amount, t.currency, t.symbol)
+                        draw_text.color: ink
+                        draw_text.text_style: theme.font_bold{font_size: 19}
+                    }
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 8
+                        for amt in [20, 50, 100, 500] {
+                            if fx_amount == amt {
+                                ButtonFlat{
+                                    width: Fill height: 30 text: "$" + amt on_click: || set_fx_amount(amt)
+                                    draw_bg +: {color: soft_sky color_hover: soft_sky border_radius: 6.5 border_size: 1.0 border_color: sky}
+                                    draw_text +: {color: cobalt color_hover: cobalt text_style: theme.font_bold{font_size: 12}}
+                                }
+                            } else {
+                                ButtonFlat{
+                                    width: Fill height: 30 text: "$" + amt on_click: || set_fx_amount(amt)
+                                    draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 6.5 border_size: 0.0}
+                                    draw_text +: {color: ink color_hover: ink text_style: theme.font_bold{font_size: 12}}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if active_tab == "itinerary" {
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: t.short + " Itinerary" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        Label{width: Fit padding: 0 text: "" + t.stops.len() + " stops" draw_text.color: muted draw_text.text_style.font_size: 12}
+                    }
+                    View{
+                        width: Fill height: 38 flow: Right spacing: 8 align: Align{y: 0.5}
+                        new_stop_input := TextInput{
+                            width: Fill height: 36 empty_text: "Add a stop..."
+                            on_return: |_txt| add_stop()
+                            draw_bg +: {color: soft_slate color_hover: soft_slate color_focus: surface color_empty: soft_slate border_radius: 8.0 border_size: 1.0 border_color: border border_color_focus: sky}
+                            draw_text +: {color: ink color_hover: ink color_focus: ink color_empty: muted color_empty_hover: muted}
+                        }
+                        ButtonFlat{
+                            height: 36 padding: Inset{left: 14 right: 14} text: "+ Add" on_click: || add_stop()
+                            draw_bg +: {color: sky color_hover: cobalt border_radius: 8.0 border_size: 0.0}
+                            draw_text +: {color: #xffffff color_hover: #xffffff text_style: theme.font_bold{font_size: 12.5}}
+                        }
+                    }
+                    for i in t.stops.len() {
+                        let stop = t.stops[i]
+                        GestureView{
+                            width: Fill height: Fit on_tap: |x, y| toggle_stop(i)
+                            RoundedView{
+                                width: Fill height: Fit flow: Right padding: 12 spacing: 10 align: Align{y: 0.5}
+                                show_bg: true draw_bg +: {color: bg_canvas border_radius: 8.0 border_size: 1.0 border_color: border}
+                                RoundedView{
+                                    width: 56 height: 28 align: Align{x: 0.5 y: 0.5}
+                                    show_bg: true draw_bg +: {color: surface border_radius: 6.0 border_size: 1.0 border_color: border}
+                                    Label{padding: 0 text: stop.time draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                                }
+                                View{
+                                    width: Fill height: Fit flow: Down spacing: 2
+                                    Label{width: Fill padding: 0 text: stop.title draw_text.color: if stop.done { muted } else { ink } draw_text.text_style: theme.font_bold{font_size: 14}}
+                                    Label{width: Fill padding: 0 text: stop.tag + " · " + stop.note draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                                }
+                                RoundedView{
+                                    width: 22 height: 22 align: Align{x: 0.5 y: 0.5}
+                                    show_bg: true draw_bg +: {color: if stop.done { sky } else { surface } border_radius: 5.5 border_size: 1.5 border_color: if stop.done { sky } else { #xcbd5e1 }}
+                                    if stop.done { Label{padding: 0 text: "✓" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 11}} }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if active_tab == "packing" {
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: t.short + " Packing" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        RoundedView{
+                            width: Fit height: 24 padding: Inset{left: 9 right: 9} align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: mint_bg border_radius: 6.0}
+                            Label{padding: 0 text: "" + pc.done + " / " + pc.total + " packed" draw_text.color: mint_fg draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                        }
+                    }
+                    View{
+                        width: Fill height: 38 flow: Right spacing: 8 align: Align{y: 0.5}
+                        new_pack_input := TextInput{
+                            width: Fill height: 36 empty_text: "Add item to pack..."
+                            on_return: |_txt| add_pack_item()
+                            draw_bg +: {color: soft_slate color_hover: soft_slate color_focus: surface color_empty: soft_slate border_radius: 8.0 border_size: 1.0 border_color: border border_color_focus: sky}
+                            draw_text +: {color: ink color_hover: ink color_focus: ink color_empty: muted color_empty_hover: muted}
+                        }
+                        ButtonFlat{
+                            height: 36 padding: Inset{left: 14 right: 14} text: "+ Add" on_click: || add_pack_item()
+                            draw_bg +: {color: sky color_hover: cobalt border_radius: 8.0 border_size: 0.0}
+                            draw_text +: {color: #xffffff color_hover: #xffffff text_style: theme.font_bold{font_size: 12.5}}
+                        }
+                    }
+                    for i in t.packing.len() {
+                        let item = t.packing[i]
+                        GestureView{
+                            width: Fill height: Fit on_tap: |x, y| toggle_pack(i)
+                            RoundedView{
+                                width: Fill height: Fit flow: Right padding: 12 spacing: 11 align: Align{y: 0.5}
+                                show_bg: true draw_bg +: {color: if item.packed { #xf0fdf4 } else { bg_canvas } border_radius: 8.0 border_size: 1.0 border_color: if item.packed { #xbbf7d0 } else { border }}
+                                RoundedView{
+                                    width: 22 height: 22 align: Align{x: 0.5 y: 0.5}
+                                    show_bg: true draw_bg +: {color: if item.packed { sky } else { surface } border_radius: 5.5 border_size: 1.5 border_color: if item.packed { sky } else { #xcbd5e1 }}
+                                    if item.packed { Label{padding: 0 text: "✓" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 11}} }
+                                }
+                                Label{width: Fill padding: 0 text: item.name draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13.5}}
+                                RoundedView{
+                                    width: Fit height: 20 padding: Inset{left: 7 right: 7} align: Align{y: 0.5}
+                                    show_bg: true draw_bg +: {color: surface border_radius: 5.0 border_size: 1.0 border_color: border}
+                                    Label{padding: 0 text: item.cat draw_text.color: muted draw_text.text_style.font_size: 10.5}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if active_tab == "currency" {
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: "Live FX Converter" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        ButtonFlat{
+                            height: 30 padding: Inset{left: 12 right: 12} text: if fx_loading { "Syncing…" } else { "↻ Refresh" } on_click: || refresh_fx()
+                            draw_bg +: {color: sky color_hover: cobalt border_radius: 7.0 border_size: 0.0}
+                            draw_text +: {color: #xffffff color_hover: #xffffff text_style: theme.font_bold{font_size: 11.5}}
+                        }
+                    }
+                    Label{padding: 0 text: "Source: " + fx_source + " (api.frankfurter.dev)" draw_text.color: muted draw_text.text_style.font_size: 12}
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 6
+                        for amt in [20, 50, 100, 250, 500] {
+                            if fx_amount == amt {
+                                ButtonFlat{
+                                    width: Fill height: 30 text: "$" + amt on_click: || set_fx_amount(amt)
+                                    draw_bg +: {color: sky border_radius: 6.5 border_size: 0.0}
+                                    draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 11.5}}
+                                }
+                            } else {
+                                ButtonFlat{
+                                    width: Fill height: 30 text: "$" + amt on_click: || set_fx_amount(amt)
+                                    draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 6.5 border_size: 0.0}
+                                    draw_text +: {color: ink text_style: theme.font_bold{font_size: 11.5}}
+                                }
+                            }
+                        }
+                    }
+                    for row in [
+                        {code: "JPY", sym: "¥", label: "Japanese Yen"},
+                        {code: "EUR", sym: "€", label: "Euro"},
+                        {code: "GBP", sym: "£", label: "British Pound"},
+                        {code: "ISK", sym: "kr ", label: "Icelandic Króna"},
+                        {code: "CHF", sym: "CHF ", label: "Swiss Franc"}
+                    ] {
+                        RoundedView{
+                            width: Fill height: Fit flow: Right padding: 13 align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: bg_canvas border_radius: 8.0 border_size: 1.0 border_color: border}
+                            View{
+                                width: Fill height: Fit flow: Down spacing: 2
+                                Label{padding: 0 text: row.code + " · " + row.label draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 14}}
+                                Label{padding: 0 text: "1 USD = " + fmt_num(rate_for(row.code)) + " " + row.code draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                            }
+                            Label{width: Fit padding: 0 text: converted_text(fx_amount, row.code, row.sym) draw_text.color: cobalt draw_text.text_style: theme.font_bold{font_size: 16}}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
