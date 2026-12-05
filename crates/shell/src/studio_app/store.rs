@@ -3,8 +3,9 @@
 //! for OctoSense Studio (ADR 0016).
 
 use super::templates::{
-    find_template, generate_listing, generate_manifest, generate_splash_source, slugify_app_id,
-    IconKind, StylePreset, TEMPLATES,
+    find_style_variant, find_template, generate_listing, generate_manifest,
+    generate_splash_source_with_variant, slugify_app_id, styles_for_template, IconKind,
+    StylePreset, TEMPLATES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -68,6 +69,8 @@ pub struct StudioProject {
     pub idea: String,
     pub category: String,
     pub template_id: Option<String>,
+    #[serde(default)]
+    pub style_variant: Option<String>,
     pub style: StylePreset,
     pub icon: IconKind,
     pub stage: ProjectStage,
@@ -179,6 +182,7 @@ pub fn load_all_projects_at(root: &Path) -> Vec<StudioProject> {
                 idea: format!("Installed Studio app {}", bundle.name),
                 category: "lifestyle".to_string(),
                 template_id: None,
+                style_variant: None,
                 style: StylePreset::LiquidOrb,
                 icon: IconKind::WaterOrb,
                 stage: ProjectStage::Live,
@@ -287,6 +291,7 @@ pub fn create_from_template_at(root: &Path, template_id: &str) -> Result<StudioP
     let ts = now_secs();
     let id = format!("{}-{}", tpl.id, ts % 100_000);
     let app_id = slugify_app_id(tpl.name);
+    let default_variant = find_style_variant(tpl.id, None);
     let project = StudioProject {
         id: id.clone(),
         app_id: app_id.clone(),
@@ -295,12 +300,13 @@ pub fn create_from_template_at(root: &Path, template_id: &str) -> Result<StudioP
         idea: tpl.starter_idea.to_string(),
         category: tpl.store_category.to_string(),
         template_id: Some(tpl.id.to_string()),
+        style_variant: default_variant.map(|v| v.id.to_string()),
         style: tpl.default_style,
         icon: tpl.icon,
         stage: ProjectStage::Develop,
         version: 1,
         semver: "1.0.0".to_string(),
-        ux_score: 96,
+        ux_score: default_variant.map(|v| v.judge_score).unwrap_or(96),
         installed: false,
         published_to_hub: false,
         updated_at: ts,
@@ -342,6 +348,7 @@ pub fn create_from_idea_at(
         idea: idea_text,
         category: category.to_string(),
         template_id: None,
+        style_variant: None,
         style,
         icon,
         stage: ProjectStage::Idea,
@@ -373,10 +380,11 @@ pub fn write_project_files_at(root: &Path, project: &StudioProject) -> Result<()
         serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let splash = generate_splash_source(
+    let splash = generate_splash_source_with_variant(
         &project.title,
         project.template_id.as_deref(),
         project.style,
+        project.style_variant.as_deref(),
     );
     std::fs::write(src.join("main.splash"), splash).map_err(|e| e.to_string())?;
     let listing = generate_listing(
@@ -391,10 +399,18 @@ pub fn write_project_files_at(root: &Path, project: &StudioProject) -> Result<()
         serde_json::to_string_pretty(&listing).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+    let variant_title = project
+        .template_id
+        .as_deref()
+        .and_then(|tid| find_style_variant(tid, project.style_variant.as_deref()))
+        .map(|v| v.title)
+        .unwrap_or_else(|| project.style.title());
     let brief = json!({
         "title": project.title,
         "idea": project.idea,
         "style": project.style.id(),
+        "style_variant": project.style_variant,
+        "style_movement": variant_title,
         "style_hint": project.style.prompt_hint(),
         "capabilities": ["storage"],
     });
@@ -694,6 +710,12 @@ fn infer_title_from_idea(idea: &str) -> String {
     if lower.contains("habit") || lower.contains("streak") || idea.contains("习惯") || idea.contains("打卡") {
         return "Habit Grid".to_string();
     }
+    if lower.contains("budget") || lower.contains("expense") || lower.contains("money") || lower.contains("ledger") || idea.contains("记账") {
+        return "Pocket Ledger".to_string();
+    }
+    if lower.contains("focus") || lower.contains("pomodoro") || lower.contains("timer") || lower.contains("chrono") || idea.contains("专注") || idea.contains("番茄") {
+        return "Focus Studio".to_string();
+    }
     let words: Vec<&str> = idea
         .split_whitespace()
         .filter(|w| w.chars().any(|c| c.is_alphanumeric()))
@@ -795,6 +817,35 @@ mod tests {
         assert!(sub.is_file());
         assert_eq!(proj.stage, ProjectStage::Live);
         assert!(proj.published_to_hub);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn all_25_artistic_ux_variants_pass_offline_preflight_and_lint() {
+        let tmp = std::env::temp_dir().join(format!("octo-studio-25ux-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let categories = ["wanderatlas", "auraflow", "skypulse", "parislumiere", "pulsewire"];
+        let mut total_variants = 0usize;
+        for tid in categories {
+            let variants = styles_for_template(tid);
+            assert_eq!(variants.len(), 5, "category {tid} must expose 5 distinct UX styles");
+            for v in variants {
+                assert!(v.judge_score >= 95, "variant {} score < 95", v.id);
+                let mut proj = create_from_template_at(&tmp, tid).unwrap();
+                proj.id = format!("{}-{}", tid, v.id);
+                proj.style_variant = Some(v.id.to_string());
+                proj.ux_score = v.judge_score;
+                write_project_files_at(&tmp, &proj).unwrap();
+                let report = run_preflight_at(&tmp, &proj);
+                assert!(
+                    report.all_passed,
+                    "variant {tid}/{} failed preflight: {:?}",
+                    v.id, report.checks
+                );
+                total_variants += 1;
+            }
+        }
+        assert_eq!(total_variants, 25);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
