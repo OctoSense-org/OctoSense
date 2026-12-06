@@ -706,11 +706,31 @@ impl StudioAppView {
         );
         self.push_hit(edit_r, HitAction::ExitFullScreenToEditor);
 
-        // Center: Active UX Style live cycle pill (tap to flip all 5 styles while in Full Screen!)
+        // Center: Live pulsing AI Building badge while AI runs in background, else active UX Style switcher!
         let variants = templates::styles_for_template(archetype);
         let mid_x = back_r.pos.x + back_w + 8.0;
         let mid_w = (edit_r.pos.x - mid_x - 8.0).max(60.0);
         let mid_r = rect(mid_x, y + 4.0, mid_w, h - 8.0);
+        if crate::system_chat::is_turn_active() {
+            let secs = self
+                .ai_build_started
+                .map(|s| s.elapsed().as_secs())
+                .unwrap_or(0);
+            let lbl = format!("\u{27f3} AI Building {secs}s");
+            self.draw_grad_pill(cx, mid_r, 16.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x63, 0x66, 0xF1));
+            self.d.label_elided(
+                cx,
+                rect(mid_r.pos.x + 8.0, mid_r.pos.y, mid_w - 16.0, mid_r.size.y),
+                true,
+                11.0,
+                rgb(0xFF, 0xFF, 0xFF),
+                HAlign::Center,
+                &lbl,
+            );
+            self.push_hit(mid_r, HitAction::OpenAssistant);
+            self.ensure_motion_frame(cx.cx);
+            return;
+        }
         if let Some(v) = variant {
             if !variants.is_empty() {
                 let idx = variants.iter().position(|it| it.id == v.id).unwrap_or(0) + 1;

@@ -632,6 +632,8 @@ enum HitAction {
     ToggleCodeDrawer,
     OpenAssistant,
     OpenAiProviders,
+    StopAiBuild,
+    NextBuildTip,
     InstallToHome,
     ShareQrPack,
     PublishToAppHub,
@@ -745,16 +747,60 @@ pub struct StudioAppView {
     last_bundle_gen: u64,
     #[rust]
     cached_agent_status: (u64, AgentBuildBadge),
+    #[rust]
+    ai_build_started: Option<Instant>,
+    #[rust]
+    build_tip_idx: usize,
 }
 
 #[derive(Clone, Debug, Default)]
 struct AgentBuildBadge {
     running_step: Option<String>,
+    stage_idx: usize,
+    recent_tools: Vec<(String, u8)>,
+    tools_done: usize,
+    stream_snippet: Option<String>,
     needs_approval: bool,
     has_question: bool,
     no_provider: bool,
     error_notice: Option<String>,
     last_reply: Option<String>,
+}
+
+fn stage_for_tool(name: &str) -> usize {
+    match name {
+        "studio_inspect" | "studio.inspect" | "studio_input" | "studio.input" | "view_image"
+        | "studio_close" | "studio.close" => 4,
+        "studio_install" | "studio.install" | "studio_open" | "studio.open" => 3,
+        "studio_bundle_check" | "studio.bundle_check" => 2,
+        "write_file" | "edit_file" => 1,
+        n if n.contains("image") => 1,
+        _ => 0,
+    }
+}
+
+fn friendly_tool_label(name: &str) -> &'static str {
+    match name {
+        "read_file" | "list_dir" | "search_files" | "glob" | "grep" => "Read template",
+        "write_file" | "edit_file" => "Edit main.splash",
+        "studio_bundle_check" | "studio.bundle_check" => "Check Splash lint",
+        "studio_install" | "studio.install" => "Install bundle",
+        "studio_open" | "studio.open" => "Launch preview",
+        "studio_inspect" | "studio.inspect" => "Inspect 95+ UX",
+        "studio_input" | "studio.input" => "Test tap flow",
+        "view_image" => "Visual UX audit",
+        "studio_close" | "studio.close" => "Finalize build",
+        n if n.contains("image") => "Generate artwork",
+        _ => "Run studio tool",
+    }
+}
+
+fn compute_build_progress(stage_idx: usize, tools_done: usize, elapsed_secs: f32) -> f32 {
+    const STAGE_BASE: [f32; 5] = [0.14, 0.36, 0.60, 0.78, 0.90];
+    let base = STAGE_BASE[stage_idx.min(4)];
+    let tool_boost = (tools_done.min(5) as f32) * 0.025;
+    let time_ease = (1.0 - 1.0 / (1.0 + elapsed_secs.max(0.0) * 0.09)) * 0.14;
+    (base + tool_boost + time_ease).clamp(0.10, 0.97)
 }
 
 impl Default for Screen {
@@ -2250,6 +2296,17 @@ impl StudioAppView {
         // 4-Step Progress Bar
         y = self.draw_stepper(cx, x, y, w, ProjectStage::Develop);
 
+        // Live Animated Interactive AI Forge Stage (shown right at the top while AI is building!)
+        let ai_badge = self.agent_build_badge();
+        let ai_running = ai_badge.running_step.is_some();
+        if ai_running {
+            if self.ai_build_started.is_none() {
+                self.ai_build_started = Some(Instant::now());
+            }
+            self.ensure_motion_frame(cx.cx);
+            y = self.draw_ai_live_forge_stage(cx, project, &ai_badge, x, y, w, t);
+        }
+
         // 5-Style Artistic UX Switcher (25 Judge-Certified >= 95/100 Styles across 5 categories!)
         let archetype = self.preview_archetype(project);
         let variants = templates::styles_for_template(archetype);
@@ -2304,19 +2361,45 @@ impl StudioAppView {
 
         let prev_h = 478.0;
         let prev_r = rect(x + 6.0, y, w - 12.0, prev_h);
-        // Subtle outer live aura ring accented by the active artistic movement
-        let aura_accent = active_variant
-            .map(|v| rgb(v.accent_a.0, v.accent_a.1, v.accent_a.2))
-            .unwrap_or_else(|| rgb(0x0E, 0xA5, 0xE9));
+        // Subtle outer live aura ring (pulses smoothly with scanning highlight while AI is building!)
+        let aura_accent = if ai_running {
+            rgb(0x38, 0xBD, 0xF8)
+        } else {
+            active_variant
+                .map(|v| rgb(v.accent_a.0, v.accent_a.1, v.accent_a.2))
+                .unwrap_or_else(|| rgb(0x0E, 0xA5, 0xE9))
+        };
+        let aura_alpha = if ai_running {
+            0.22 + (t * 3.2).sin().abs() * 0.20
+        } else {
+            0.14
+        };
+        let aura_bd_alpha = if ai_running {
+            0.55 + (t * 3.2).sin().abs() * 0.40
+        } else {
+            0.45
+        };
         self.draw_card_box(
             cx,
             rect(prev_r.pos.x - 3.0, prev_r.pos.y - 3.0, prev_r.size.x + 6.0, prev_r.size.y + 6.0),
             30.0,
-            alpha(aura_accent, 0.14),
-            alpha(aura_accent, 0.45),
+            alpha(aura_accent, aura_alpha),
+            alpha(aura_accent, aura_bd_alpha),
             false,
         );
         self.draw_card_box(cx, prev_r, 26.0, frame_bg, frame_border, false);
+
+        // Sweeping cyan progress lightbar along the top of the preview frame while AI is building
+        if ai_running {
+            let track_x = prev_r.pos.x + 22.0;
+            let track_w = (prev_r.size.x - 44.0).max(60.0);
+            let track_y = prev_r.pos.y + 2.0;
+            self.d.rounded(cx, rect(track_x, track_y, track_w, 3.0), 1.5, alpha(rgb(0x38, 0xBD, 0xF8), 0.22));
+            let sweep_w = (track_w * 0.32).max(40.0);
+            let phase = (t * 0.65).fract() as f64;
+            let sweep_x = track_x + (track_w - sweep_w) * phase;
+            self.d.rounded(cx, rect(sweep_x, track_y, sweep_w, 3.0), 1.5, rgb(0x38, 0xBD, 0xF8));
+        }
 
         // Top-left 4-Page + Locale indicator + Top-right Full Screen ⤢ CTA inside preview frame
         let pg_r = rect(prev_r.pos.x + 14.0, prev_r.pos.y + 10.0, 148.0, 26.0);
@@ -2384,8 +2467,10 @@ impl StudioAppView {
 
         y += prev_h + 12.0;
 
-        // Live AI Build Status & Run-Real-App Card (shows exact progress, errors, approvals, and applied changes!)
-        y = self.draw_ai_build_status_card(cx, project, x, y, w);
+        // Compact Status & Run-Real-App Card (always shown when idle, errored, or needing approval)
+        if !ai_running || ai_badge.needs_approval || ai_badge.has_question {
+            y = self.draw_ai_build_status_card(cx, project, x, y, w);
+        }
 
         // One-Tap Polish & Language Chips (`中文 / EN` first for instant bilingual toggle!)
         let chips = ["中文 / EN", "More colorful", "Dark mode", "Wave motion"];
@@ -2452,8 +2537,13 @@ impl StudioAppView {
         }
         let snap = crate::system_chat::snapshot();
         let running_step = crate::system_chat::active_turn_activity();
+        let active_turn = snap.phase().running_turn().map(str::to_string);
         let mut badge = AgentBuildBadge {
             running_step,
+            stage_idx: 0,
+            recent_tools: Vec::new(),
+            tools_done: 0,
+            stream_snippet: None,
             needs_approval: false,
             has_question: snap.open_question().is_some(),
             no_provider: matches!(
@@ -2470,6 +2560,32 @@ impl StudioAppView {
         }
         for item in snap.items.iter().rev() {
             match item {
+                crate::system_chat::model::Item::Tool {
+                    name,
+                    status,
+                    turn,
+                    ..
+                } => {
+                    let in_active = active_turn
+                        .as_deref()
+                        .is_some_and(|at| turn.is_none() || turn.as_deref() == Some(at));
+                    if in_active {
+                        badge.stage_idx = badge.stage_idx.max(stage_for_tool(name));
+                        let st = match status {
+                            crate::system_chat::model::ToolStatus::Running => 0u8,
+                            crate::system_chat::model::ToolStatus::Done => {
+                                badge.tools_done += 1;
+                                1u8
+                            }
+                            crate::system_chat::model::ToolStatus::Failed => 2u8,
+                        };
+                        if badge.recent_tools.len() < 3 {
+                            badge
+                                .recent_tools
+                                .push((friendly_tool_label(name).to_string(), st));
+                        }
+                    }
+                }
                 crate::system_chat::model::Item::Approval {
                     state: crate::system_chat::model::ApprovalState::Waiting,
                     ..
@@ -2485,22 +2601,286 @@ impl StudioAppView {
                 crate::system_chat::model::Item::Message {
                     role: crate::system_chat::model::Role::Assistant,
                     text,
+                    turn,
                     ..
-                } if badge.last_reply.is_none() => {
+                } => {
+                    let in_active = active_turn
+                        .as_deref()
+                        .is_some_and(|at| turn.is_none() || turn.as_deref() == Some(at));
                     let first_line = text
                         .lines()
                         .map(str::trim)
                         .find(|l| !l.is_empty())
                         .unwrap_or("");
                     if !first_line.is_empty() {
-                        badge.last_reply = Some(first_line.chars().take(88).collect());
+                        if in_active && badge.stream_snippet.is_none() {
+                            badge.stream_snippet = Some(first_line.chars().take(86).collect());
+                            badge.stage_idx = badge.stage_idx.max(1);
+                        }
+                        if badge.last_reply.is_none() {
+                            badge.last_reply = Some(first_line.chars().take(88).collect());
+                        }
                     }
                 }
                 _ => {}
             }
         }
+        badge.recent_tools.reverse();
         self.cached_agent_status = (gen, badge.clone());
         badge
+    }
+
+    /// Animated, interactive AI Build Forge Console rendered right above the preview
+    /// while the System Agent is actively building/refining the app.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ai_live_forge_stage(
+        &mut self,
+        cx: &mut Cx2d,
+        project: &StudioProject,
+        badge: &AgentBuildBadge,
+        x: f64,
+        y: f64,
+        w: f64,
+        t: f32,
+    ) -> f64 {
+        let card_h = 214.0;
+        if !self.rect_visible(y, card_h) {
+            return y + card_h + 12.0;
+        }
+        let white = rgb(0xFF, 0xFF, 0xFF);
+        let cyan = rgb(0x38, 0xBD, 0xF8);
+        let emerald = rgb(0x34, 0xD3, 0x99);
+        let amber = rgb(0xFB, 0xBF, 0x24);
+
+        let cr = rect(x, y, w, card_h);
+        self.aurora.color_a = rgb(0x0B, 0x12, 0x29);
+        self.aurora.color_b = rgb(0x1E, 0x1B, 0x4B);
+        self.aurora.orb_a = rgb(0x02, 0x84, 0xC7);
+        self.aurora.orb_b = rgb(0x63, 0x66, 0xF1);
+        self.aurora.radius = 22.0;
+        self.aurora.time = t;
+        self.aurora.mode = 3.0;
+        self.aurora.draw_abs(cx, cr);
+
+        let elapsed = self
+            .ai_build_started
+            .map(|s| s.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
+        let secs = elapsed.floor() as u32;
+        let progress = compute_build_progress(badge.stage_idx, badge.tools_done, elapsed);
+        let pct = (progress * 100.0).round() as u32;
+
+        // Row 1: Pulsing Live Radar Beacon + Elapsed Clock + `AI Log` & `Stop` pills
+        let pulse = 0.5 + 0.5 * (t * 4.0).sin();
+        let ring_r = 7.0 + (pulse as f64) * 3.0;
+        let bx = x + 22.0;
+        let by = y + 22.0;
+        self.d.rounded(
+            cx,
+            rect(bx - ring_r, by - ring_r, ring_r * 2.0, ring_r * 2.0),
+            ring_r,
+            alpha(cyan, 0.22 + 0.25 * (1.0 - pulse)),
+        );
+        self.d.rounded(cx, rect(bx - 4.0, by - 4.0, 8.0, 8.0), 4.0, cyan);
+
+        let live_hdr = format!("AI FORGE \u{00b7} {:02}:{:02} \u{00b7} {pct}%", secs / 60, secs % 60);
+        self.d.label_elided(
+            cx,
+            rect(x + 36.0, y + 13.0, (w - 178.0).max(90.0), 18.0),
+            true,
+            11.0,
+            cyan,
+            HAlign::Left,
+            &live_hdr,
+        );
+
+        let stop_w = 54.0;
+        let stop_r = rect(x + w - stop_w - 12.0, y + 10.0, stop_w, 24.0);
+        self.d.rounded(cx, stop_r, 12.0, alpha(rgb(0xEF, 0x44, 0x44), 0.28));
+        self.d.label(cx, stop_r, true, 10.5, rgb(0xFC, 0xA5, 0xA5), HAlign::Center, "Stop");
+        self.push_hit(stop_r, HitAction::StopAiBuild);
+
+        let log_w = 64.0;
+        let log_r = rect(stop_r.pos.x - log_w - 6.0, y + 10.0, log_w, 24.0);
+        self.d.rounded(cx, log_r, 12.0, alpha(white, 0.14));
+        self.d.label(cx, log_r, true, 10.5, white, HAlign::Center, "AI Log");
+        self.push_hit(log_r, HitAction::OpenAssistant);
+
+        // Row 2: Active Step Headline + Sparkle Glyph
+        self.draw_icon_glyph(
+            cx,
+            rect(x + 12.0, y + 38.0, 22.0, 22.0),
+            5.0,
+            cyan,
+            emerald,
+            t,
+        );
+        let step_txt = badge
+            .running_step
+            .as_deref()
+            .unwrap_or("Building your app\u{2026}");
+        let head_line = format!("{step_txt}");
+        self.d.label_elided(
+            cx,
+            rect(x + 38.0, y + 39.0, w - 52.0, 20.0),
+            true,
+            14.5,
+            white,
+            HAlign::Left,
+            &head_line,
+        );
+
+        // Row 3: Animated Sweeping Progress Bar + 5-Stage Visual Pipeline
+        let bar_x = x + 14.0;
+        let bar_w = w - 28.0;
+        let bar_y = y + 66.0;
+        self.d.rounded(cx, rect(bar_x, bar_y, bar_w, 6.0), 3.0, alpha(white, 0.14));
+        let fill_w = (bar_w * (progress as f64)).max(18.0);
+        self.d.rounded(cx, rect(bar_x, bar_y, fill_w, 6.0), 3.0, cyan);
+        // Sweeping luminous comet along the filled progress bar
+        let comet_w = (fill_w * 0.28).clamp(16.0, 48.0);
+        let comet_phase = (t * 0.85).fract() as f64;
+        let comet_x = bar_x + (fill_w - comet_w).max(0.0) * comet_phase;
+        self.d.rounded(cx, rect(comet_x, bar_y, comet_w, 6.0), 3.0, white);
+
+        let stages = ["1 Plan", "2 Code", "3 Lint", "4 Install", "5 UX 95+"];
+        let s_gap = 4.0;
+        let sw = (bar_w - s_gap * 4.0) / 5.0;
+        let sy = y + 78.0;
+        for (i, slbl) in stages.iter().enumerate() {
+            let sr = rect(bar_x + (i as f64) * (sw + s_gap), sy, sw, 22.0);
+            if i < badge.stage_idx {
+                self.d.rounded(cx, sr, 11.0, alpha(emerald, 0.25));
+                let done_s = format!("\u{2713} {}", &slbl[2..]);
+                self.d.label_elided(cx, sr, true, 9.5, emerald, HAlign::Center, &done_s);
+            } else if i == badge.stage_idx {
+                self.d.rounded(cx, sr, 11.0, alpha(cyan, 0.28 + 0.16 * pulse));
+                self.d.label_elided(cx, sr, true, 9.5, white, HAlign::Center, slbl);
+            } else {
+                self.d.rounded(cx, sr, 11.0, alpha(white, 0.07));
+                self.d.label_elided(cx, sr, false, 9.5, alpha(white, 0.52), HAlign::Center, slbl);
+            }
+        }
+
+        // Row 4: Real Telemetry Box (Live tool pills + streaming snippet OR rotating interactive insights!)
+        let tel_r = rect(bar_x, y + 108.0, bar_w, 54.0);
+        self.draw_card_box(cx, tel_r, 14.0, alpha(rgb(0x06, 0x0B, 0x1A), 0.62), alpha(white, 0.14), false);
+
+        if !badge.recent_tools.is_empty() || badge.stream_snippet.is_some() {
+            // Show real completed/running tools on line 1 + streamed assistant sentence on line 2
+            let mut tx = tel_r.pos.x + 10.0;
+            for (tlbl, st) in badge.recent_tools.iter().take(2) {
+                let prefix = match st {
+                    1 => "\u{2713} ",
+                    2 => "\u{2717} ",
+                    _ => "\u{27f3} ",
+                };
+                let pill_txt = format!("{prefix}{tlbl}");
+                let pw = (self.d.measure(cx, true, 10.0, &pill_txt) + 14.0).min((bar_w - 26.0) * 0.5);
+                let pr = rect(tx, tel_r.pos.y + 7.0, pw, 18.0);
+                let (pbg, pfg) = match st {
+                    1 => (alpha(emerald, 0.22), emerald),
+                    2 => (alpha(rgb(0xEF, 0x44, 0x44), 0.25), rgb(0xFC, 0xA5, 0xA5)),
+                    _ => (alpha(cyan, 0.24), cyan),
+                };
+                self.d.rounded(cx, pr, 9.0, pbg);
+                self.d.label_elided(cx, pr, true, 9.5, pfg, HAlign::Center, &pill_txt);
+                tx += pw + 6.0;
+            }
+            if badge.recent_tools.is_empty() {
+                self.d.label(
+                    cx,
+                    rect(tel_r.pos.x + 10.0, tel_r.pos.y + 8.0, bar_w - 20.0, 16.0),
+                    true,
+                    10.0,
+                    cyan,
+                    HAlign::Left,
+                    "LIVE AI STREAM",
+                );
+            }
+            let line2 = badge
+                .stream_snippet
+                .clone()
+                .unwrap_or_else(|| format!("Applying changes to {} (v{})…", project.title, project.version));
+            self.d.label_elided(
+                cx,
+                rect(tel_r.pos.x + 10.0, tel_r.pos.y + 30.0, bar_w - 20.0, 17.0),
+                false,
+                11.0,
+                alpha(white, 0.88),
+                HAlign::Left,
+                &line2,
+            );
+            self.push_hit(tel_r, HitAction::OpenAssistant);
+        } else {
+            // Interesting rotating behind-the-scenes build insights while LLM reasons (tap to cycle!)
+            let auto_step = ((elapsed / 4.2) as usize) + self.build_tip_idx;
+            let insights = [
+                format!("Designing 4-page layout & offline JSON state for {}…", project.title),
+                "Checking GLES 3.2 algebraic shaders for silky 120Hz frame pacing…".to_string(),
+                "Validating sandboxed Splash syntax & zero-external-dep safety…".to_string(),
+                "Auditing contrast, typography hierarchy & >= 95/100 Apple HIG craft…".to_string(),
+                "Tip: Tap all 4 preview tabs or switch styles below while AI builds!".to_string(),
+            ];
+            let tip = &insights[auto_step % insights.len()];
+            // Animated 3 bouncing dots on top-left of telemetry box
+            for di in 0..3 {
+                let b = ((t * 5.0 - (di as f32) * 0.9).sin() * 0.5 + 0.5) as f64;
+                self.d.rounded(
+                    cx,
+                    rect(tel_r.pos.x + 12.0 + (di as f64) * 9.0, tel_r.pos.y + 12.0 - b * 4.0, 5.0, 5.0),
+                    2.5,
+                    if di == 1 { emerald } else { cyan },
+                );
+            }
+            self.d.label(
+                cx,
+                rect(tel_r.pos.x + 42.0, tel_r.pos.y + 7.0, bar_w - 134.0, 16.0),
+                true,
+                10.0,
+                amber,
+                HAlign::Left,
+                "LIVE BUILD INSIGHT",
+            );
+            self.d.label(
+                cx,
+                rect(tel_r.pos.x + bar_w - 86.0, tel_r.pos.y + 7.0, 76.0, 16.0),
+                true,
+                9.5,
+                alpha(white, 0.65),
+                HAlign::Right,
+                "Next tip \u{203a}",
+            );
+            self.d.label_elided(
+                cx,
+                rect(tel_r.pos.x + 12.0, tel_r.pos.y + 28.0, bar_w - 24.0, 18.0),
+                false,
+                11.0,
+                alpha(white, 0.90),
+                HAlign::Left,
+                tip,
+            );
+            self.push_hit(tel_r, HitAction::NextBuildTip);
+        }
+
+        // Row 5: Interactive "Play While AI Builds" Quick Bar
+        let act_y = y + 172.0;
+        let a_gap = 6.0;
+        let aw = (bar_w - a_gap * 3.0) / 4.0;
+        let actions: [(&str, HitAction); 4] = [
+            ("Style \u{21bb}", HitAction::CyclePreviewStyle),
+            ("\u{4e2d} / EN", HitAction::PolishChip("中文 / EN")),
+            ("</> Code", HitAction::ToggleCodeDrawer),
+            ("Full \u{2922}", HitAction::FullScreenPreview),
+        ];
+        for (i, (albl, act)) in actions.into_iter().enumerate() {
+            let ar = rect(bar_x + (i as f64) * (aw + a_gap), act_y, aw, 28.0);
+            self.draw_card_box(cx, ar, 14.0, alpha(white, 0.12), alpha(white, 0.22), false);
+            self.d.label_elided(cx, ar, true, 10.5, white, HAlign::Center, albl);
+            self.push_hit(ar, act);
+        }
+
+        y + card_h + 12.0
     }
 
     fn draw_ai_build_status_card(
@@ -5072,6 +5452,7 @@ impl StudioAppView {
                 self.reset_scroll();
                 self.invalidate_caches();
                 if started_ai {
+                    self.ai_build_started = Some(Instant::now());
                     self.ensure_motion_frame(cx);
                 }
                 self.show_toast(cx, toast_msg, false);
@@ -5242,6 +5623,7 @@ impl StudioAppView {
                         Ok(out) => {
                             self.show_toast(cx, out.summary, false);
                             if out.ai_dispatched {
+                                self.ai_build_started = Some(Instant::now());
                                 self.ensure_motion_frame(cx);
                             }
                         }
@@ -5276,6 +5658,14 @@ impl StudioAppView {
             }
             HitAction::OpenAiProviders => {
                 store::request_shell_action(ShellAction::OpenAiProviders);
+            }
+            HitAction::StopAiBuild => {
+                crate::system_chat::interrupt();
+                self.ai_build_started = None;
+                self.show_toast(cx, "AI build paused", false);
+            }
+            HitAction::NextBuildTip => {
+                self.build_tip_idx = self.build_tip_idx.wrapping_add(1);
             }
             HitAction::InstallToHome => {
                 let target_idx = match &self.screen {
@@ -5447,7 +5837,22 @@ impl Widget for StudioAppView {
         if chat_gen != self.last_chat_gen || bundle_gen != self.last_bundle_gen {
             self.last_chat_gen = chat_gen;
             self.last_bundle_gen = bundle_gen;
-            if let Some(p) = self.current_project_mut() {
+            let now_active = crate::system_chat::is_turn_active();
+            if now_active {
+                if self.ai_build_started.is_none() {
+                    self.ai_build_started = Some(Instant::now());
+                }
+                self.ensure_motion_frame(cx);
+            } else if self.ai_build_started.take().is_some() {
+                if let Some(p) = self.current_project_mut() {
+                    if let Some(synced_msg) = store::sync_project_from_agent(p) {
+                        self.invalidate_caches();
+                        self.show_toast(cx, format!("{synced_msg} \u{00b7} Tap Run App \u{25b6}"), false);
+                    } else {
+                        self.show_toast(cx, "AI finished \u{00b7} Tap AI Log or Run App \u{25b6}", false);
+                    }
+                }
+            } else if let Some(p) = self.current_project_mut() {
                 if let Some(synced_msg) = store::sync_project_from_agent(p) {
                     self.invalidate_caches();
                     self.show_toast(cx, format!("{synced_msg} \u{00b7} Tap Run App \u{25b6}"), false);
@@ -5507,6 +5912,7 @@ impl Widget for StudioAppView {
                     self.reset_scroll();
                     self.invalidate_caches();
                     if started_ai {
+                        self.ai_build_started = Some(Instant::now());
                         self.ensure_motion_frame(cx);
                     }
                     self.show_toast(cx, toast_msg, is_err);
@@ -5940,5 +6346,25 @@ mod tests {
         // Status sort: Published -> Ready -> Developing -> Idea
         WorkSort::Status.sort_indices(&projects, &mut idx);
         assert_eq!(idx, vec![3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn ai_forge_pipeline_stages_and_progress_are_monotonic_and_bounded() {
+        assert_eq!(stage_for_tool("read_file"), 0);
+        assert_eq!(stage_for_tool("write_file"), 1);
+        assert_eq!(stage_for_tool("studio_bundle_check"), 2);
+        assert_eq!(stage_for_tool("studio.bundle_check"), 2);
+        assert_eq!(stage_for_tool("studio_install"), 3);
+        assert_eq!(stage_for_tool("studio.install"), 3);
+        assert_eq!(stage_for_tool("studio_inspect"), 4);
+        assert_eq!(stage_for_tool("view_image"), 4);
+
+        let p0 = compute_build_progress(0, 0, 0.0);
+        let p0_later = compute_build_progress(0, 0, 12.0);
+        let p2 = compute_build_progress(2, 2, 12.0);
+        let p4 = compute_build_progress(4, 5, 60.0);
+        assert!(p0 >= 0.10 && p0 < p0_later);
+        assert!(p0_later < p2 && p2 < p4);
+        assert!(p4 <= 0.97);
     }
 }
