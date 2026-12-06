@@ -4,7 +4,8 @@
 
 use super::templates::{
     find_style_variant, find_template, generate_listing, generate_manifest,
-    generate_splash_source_with_variant, slugify_app_id, IconKind, StylePreset, TEMPLATES,
+    generate_splash_source_localized, localized_template_title, slugify_app_id, IconKind,
+    StylePreset, TEMPLATES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -63,6 +64,29 @@ impl StudioProject {
             self.stage.badge()
         }
     }
+
+    pub fn is_chinese(&self) -> bool {
+        matches!(self.locale.as_str(), "zh" | "bilingual")
+    }
+
+    pub fn is_bilingual(&self) -> bool {
+        self.locale == "bilingual"
+    }
+
+    pub fn locale_badge(&self) -> &'static str {
+        match self.locale.as_str() {
+            "bilingual" => "\u{4e2d}/EN",
+            "zh" => "\u{4e2d}\u{6587}",
+            _ => "EN",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RefinementOutcome {
+    pub instant_changes: Vec<String>,
+    pub ai_dispatched: bool,
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +129,10 @@ pub struct StudioProject {
     pub share_path: Option<String>,
     #[serde(default)]
     pub submission_path: Option<String>,
+    #[serde(default)]
+    pub locale: String,
+    #[serde(default)]
+    pub recent_changes: Vec<String>,
 }
 
 /// Shell-side actions requested by the Studio UI (drained on the UI thread in `lib.rs`).
@@ -281,6 +309,8 @@ pub fn load_all_projects_at(root: &Path) -> Vec<StudioProject> {
                 last_status: "Installed on Home".to_string(),
                 share_path: None,
                 submission_path: None,
+                locale: infer_locale_from_text(&bundle.name).unwrap_or("en").to_string(),
+                recent_changes: Vec::new(),
             };
             // Mirror its source into a project directory so the creator can inspect/publish/refine it.
             let src = project_src_dir(root, &id);
@@ -556,10 +586,25 @@ pub fn build_from_template_custom(
         None => format!("Created from {} template", tpl.name),
     };
 
+    let inferred_locale = trimmed_prompt
+        .and_then(infer_locale_from_text)
+        .unwrap_or("en");
+    let mut initial_changes = Vec::new();
+    let final_title = if inferred_locale != "en" && title == tpl.name {
+        localized_template_title(Some(tpl.id), &title, inferred_locale)
+    } else {
+        title
+    };
+    if inferred_locale == "bilingual" {
+        initial_changes.push("Chinese + English (中/EN) UI enabled".to_string());
+    } else if inferred_locale == "zh" {
+        initial_changes.push("Chinese (中文) UI enabled".to_string());
+    }
+
     StudioProject {
         id,
         app_id,
-        title,
+        title: final_title,
         subtitle,
         idea,
         category: tpl.store_category.to_string(),
@@ -577,6 +622,8 @@ pub fn build_from_template_custom(
         last_status,
         share_path: None,
         submission_path: None,
+        locale: inferred_locale.to_string(),
+        recent_changes: initial_changes,
     }
 }
 
@@ -631,6 +678,7 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
     let id = format!("idea-{}-{}", app_id.trim_start_matches("dev.studio."), ts % 100_000);
     let icon = infer_icon_from_idea(&idea_text);
     let category = infer_category_from_idea(&idea_text);
+    let locale = infer_locale_from_text(&idea_text).unwrap_or("en").to_string();
     let subtitle = format!("{} · Built in Studio", style.title());
     StudioProject {
         id,
@@ -653,6 +701,8 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
         last_status: "Ready to build".to_string(),
         share_path: None,
         submission_path: None,
+        locale,
+        recent_changes: Vec::new(),
     }
 }
 
@@ -691,11 +741,12 @@ pub fn write_project_files_at(root: &Path, project: &StudioProject) -> Result<()
         serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let splash = generate_splash_source_with_variant(
+    let splash = generate_splash_source_localized(
         &project.title,
         project.template_id.as_deref(),
         project.style,
         project.style_variant.as_deref(),
+        if project.locale.is_empty() { "en" } else { &project.locale },
     );
     std::fs::write(src.join("main.splash"), splash).map_err(|e| e.to_string())?;
     let listing = generate_listing(
@@ -978,37 +1029,324 @@ pub fn prepare_apphub_submission_at(
     Ok(submission_path)
 }
 
-/// Dispatch an AI build or voice refinement turn for a Studio project through
-/// the system agent with full project context & >=95/100 UX rubric.
-pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) -> Result<(), String> {
+/// Detect explicit language/locale intent from English or Chinese requests.
+pub fn infer_locale_from_text(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if lower.contains("english only")
+        || lower.contains("switch to english")
+        || text.contains("改成英文")
+        || text.contains("纯英文")
+    {
+        return Some("en");
+    }
+    if lower.contains("bilingual")
+        || lower.contains("add chinese")
+        || lower.contains("with chinese")
+        || lower.contains("support chinese")
+        || text.contains("双语")
+        || text.contains("中英")
+        || text.contains("加中文")
+        || text.contains("加上中文")
+        || text.contains("添加中文")
+        || text.contains("支持中文")
+    {
+        return Some("bilingual");
+    }
+    if lower.contains("chinese")
+        || lower.contains("mandarin")
+        || text.contains("中文")
+        || text.contains("汉语")
+        || text.contains("简体")
+        || text.contains("繁体")
+    {
+        return Some("zh");
+    }
+    // If the user spoke a CJK prompt (like "东京美食攻略" / "记账本"), default to Chinese UI.
+    if text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)) {
+        return Some("zh");
+    }
+    None
+}
+
+fn is_default_template_title(project: &StudioProject) -> bool {
+    let Some(tid) = project.template_id.as_deref() else {
+        return false;
+    };
+    let en = find_template(tid).map(|t| t.name).unwrap_or("");
+    let zh = localized_template_title(Some(tid), en, "zh");
+    let bi = localized_template_title(Some(tid), en, "bilingual");
+    project.title == en || project.title == zh || project.title == bi
+}
+
+/// Apply deterministic, immediate visual/locale/style updates right inside Studio so
+/// requests like `"add Chinese"`, `"中文 / EN"`, `"Dark mode"`, or `"More colorful"`
+/// visibly update BOTH the live Studio preview and `src/main.splash` immediately.
+pub fn apply_instant_refinement(project: &mut StudioProject, instruction: &str) -> Vec<String> {
+    let trimmed = instruction.trim();
+    let lower = trimmed.to_lowercase();
+    let mut changes = Vec::new();
+
+    // Explicit 1-tap toggle chip ("中文 / EN") cycles EN -> Bilingual -> Chinese -> EN.
+    if trimmed == "中文 / EN" || lower == "toggle_locale" {
+        let next = match project.locale.as_str() {
+            "bilingual" => "zh",
+            "zh" => "en",
+            _ => "bilingual",
+        };
+        project.locale = next.to_string();
+        if is_default_template_title(project) {
+            project.title = localized_template_title(
+                project.template_id.as_deref(),
+                &project.title,
+                next,
+            );
+        }
+        let msg = match next {
+            "bilingual" => "Added Chinese + English (中/EN) UI & main.splash".to_string(),
+            "zh" => "Switched UI & main.splash to Chinese (中文)".to_string(),
+            _ => "Switched UI & main.splash to English (EN)".to_string(),
+        };
+        changes.push(msg);
+    } else if let Some(loc) = infer_locale_from_text(trimmed) {
+        if project.locale != loc {
+            project.locale = loc.to_string();
+            if is_default_template_title(project) {
+                project.title = localized_template_title(
+                    project.template_id.as_deref(),
+                    &project.title,
+                    loc,
+                );
+            }
+            let msg = match loc {
+                "bilingual" => "Added Chinese + English (中/EN) UI & main.splash".to_string(),
+                "zh" => "Switched UI & main.splash to Chinese (中文)".to_string(),
+                _ => "Switched UI & main.splash to English (EN)".to_string(),
+            };
+            changes.push(msg);
+        }
+    }
+
+    if lower.contains("dark mode") || lower.contains("dark theme") || trimmed.contains("深色") || trimmed.contains("暗黑") {
+        project.style = StylePreset::TactileDark;
+        changes.push("Applied Dark Mode palette".to_string());
+    } else if lower.contains("more colorful") || lower.contains("colorful") || lower.contains("vivid") || trimmed.contains("彩色") {
+        project.style = StylePreset::SunsetTide;
+        changes.push("Applied Vivid Sunset palette".to_string());
+    } else if lower.contains("wave motion") || lower.contains("liquid") || trimmed.contains("波浪") {
+        project.style = StylePreset::LiquidOrb;
+        changes.push("Enabled Liquid Glass wave motion".to_string());
+    }
+
+    for ch in changes.iter().rev() {
+        project.recent_changes.insert(0, ch.clone());
+    }
+    project.recent_changes.truncate(5);
+    changes
+}
+
+/// Relative folder inside the System Agent's conversation workspace where Studio stages
+/// this project's live `manifest.json` + `main.splash` so `studio.bundle_check` / `studio.install` work.
+pub fn agent_bundle_rel_path(project: &StudioProject) -> String {
+    format!("studio_projects/{}", project.id)
+}
+
+/// Copy `manifest.json`, `main.splash`, and `listing.json` into the System Agent's workspace
+/// so the agent can edit the real files and pass `bundle_path` to `studio.bundle_check` / `studio.install`.
+pub fn stage_project_for_agent(project: &StudioProject) -> Option<String> {
+    let ws = crate::system_chat::workspace::current()?;
+    let rel = agent_bundle_rel_path(project);
+    let dst = ws.join(&rel);
+    let src = project_src_dir(&projects_root(), &project.id);
+    if std::fs::create_dir_all(&dst).is_err() {
+        return None;
+    }
+    for name in ["manifest.json", "main.splash", "listing.json"] {
+        let from = src.join(name);
+        if from.is_file() {
+            let _ = std::fs::copy(&from, dst.join(name));
+        }
+    }
+    Some(rel)
+}
+
+/// Pull any updated `main.splash` produced by the System Agent (either installed via `studio.install`
+/// or edited in `<workspace>/studio_projects/<id>/main.splash`) back into the Studio project.
+pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
+    let root = projects_root();
+    let src_dir = project_src_dir(&root, &project.id);
+    let current_src = std::fs::read_to_string(src_dir.join("main.splash")).unwrap_or_default();
+
+    // 1. Prefer an installed developer bundle matching this project's `app_id`.
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    {
+        if let Some(bundle) = crate::host_tools::studio_bundles::installed_apps()
+            .into_iter()
+            .find(|b| b.id == project.app_id)
+        {
+            if !bundle.source.trim().is_empty() && bundle.source != current_src {
+                let _ = std::fs::create_dir_all(&src_dir);
+                if std::fs::write(src_dir.join("main.splash"), &bundle.source).is_ok() {
+                    project.installed = true;
+                    project.version = project.version.saturating_add(1);
+                    project.updated_at = now_secs();
+                    project.last_status = "AI installed updated app \u{2713}".to_string();
+                    project
+                        .recent_changes
+                        .insert(0, "Synced AI-built bundle from installed app".to_string());
+                    project.recent_changes.truncate(5);
+                    let _ = save_project_at(&root, project);
+                    return Some(project.last_status.clone());
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: check the staged folder inside the System Agent's workspace.
+    if let Some(ws) = crate::system_chat::workspace::current() {
+        let agent_splash = ws.join(agent_bundle_rel_path(project)).join("main.splash");
+        if let Ok(updated) = std::fs::read_to_string(&agent_splash) {
+            if !updated.trim().is_empty() && updated != current_src {
+                let _ = std::fs::create_dir_all(&src_dir);
+                if std::fs::write(src_dir.join("main.splash"), &updated).is_ok() {
+                    project.version = project.version.saturating_add(1);
+                    project.updated_at = now_secs();
+                    project.last_status = "AI updated main.splash \u{2713}".to_string();
+                    project
+                        .recent_changes
+                        .insert(0, "Synced AI edits to main.splash".to_string());
+                    project.recent_changes.truncate(5);
+                    let _ = save_project_at(&root, project);
+                    return Some(project.last_status.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn can_dispatch_to_system_agent() -> Result<(), String> {
+    let snap = crate::system_chat::snapshot();
+    match snap.phase() {
+        crate::system_chat::model::Phase::NoProvider => {
+            return Err("No AI provider configured — open AI Providers to enable full AI codegen.".to_string());
+        }
+        crate::system_chat::model::Phase::NoKernel(why) => {
+            return Err(format!("AI kernel unavailable ({why})."));
+        }
+        _ => {}
+    }
+    #[cfg(kernel)]
+    if !crate::system_chat::provider_configured(crate::ai_host::kernel::profile().as_deref()) {
+        return Err("No AI provider configured — open AI Providers to enable full AI codegen.".to_string());
+    }
+    if crate::system_chat::is_turn_active() {
+        return Err("Assistant is already building — tap AI Log to view progress.".to_string());
+    }
+    Ok(())
+}
+
+/// Apply instant Studio updates (such as Chinese/Bilingual UI & Splash regeneration),
+/// stage the real template bundle in the System Agent's workspace, and dispatch a full
+/// AI build/refinement turn when an AI provider is configured.
+pub fn dispatch_ai_refinement(
+    project: &mut StudioProject,
+    instruction: &str,
+) -> Result<RefinementOutcome, String> {
     flush_pending_writes();
     let trimmed = instruction.trim();
     if trimmed.is_empty() {
         return Err("Speak or type a refinement instruction first.".to_string());
     }
-    if crate::system_chat::is_turn_active() {
-        return Err("Assistant is already building — tap View to check progress.".to_string());
-    }
-    let _ = save_snapshot_at(&projects_root(), project);
+
+    let root = projects_root();
+    let _ = save_snapshot_at(&root, project);
+
+    // 1. Apply any deterministic instant refinements right away (e.g. Chinese/Bilingual, Dark mode).
+    let instant_changes = apply_instant_refinement(project, trimmed);
+    let instant_only_toggle = trimmed == "中文 / EN";
     project.version = project.version.saturating_add(1);
     project.stage = ProjectStage::Develop;
     project.updated_at = now_secs();
-    project.last_status = format!("Refining v{}: {}", project.version, trimmed);
-    let _ = save_project(project);
 
-    let note = format!(
-        "[Voice refinement for open Studio app \"{}\" ({})] \
-         The user is building this app inside OctoSense Studio (style: {}, {}). \
-         Apply the requested design or feature changes, keep native Makepad GPU shaders and \
-         Apple HIG craft, inspect via studio_inspect + view_image and verify >= 95/100 UX with zero layout findings, \
-         then install and open the updated app.",
-        project.title,
-        project.app_id,
-        project.style.title(),
-        project.style.prompt_hint(),
-    );
-    crate::system_chat::send_with_note(trimmed, &note);
-    Ok(())
+    if !instant_changes.is_empty() {
+        // Rewrite `main.splash`, `manifest.json`, and `project.json` immediately on disk.
+        let _ = write_project_files_at(&root, project);
+    }
+
+    // 2. Stage the project bundle inside the System Agent's workspace so `studio.bundle_check` /
+    //    `studio.install` can read and modify the exact template files.
+    let staged_rel = stage_project_for_agent(project);
+
+    // 3. Dispatch to the System Agent for deeper customization unless this was a pure local toggle.
+    let mut ai_dispatched = false;
+    let mut ai_skip_reason: Option<String> = None;
+    if !instant_only_toggle {
+        match can_dispatch_to_system_agent() {
+            Ok(()) => {
+                let bundle_hint = match &staged_rel {
+                    Some(rel) => format!(
+                        "The starter bundle is ALREADY staged in your workspace at `{rel}` \
+                         (containing `manifest.json` and `main.splash`). Read `{rel}/main.splash` first, \
+                         edit `{rel}/main.splash` and `{rel}/manifest.json` (keep id `{}`), \
+                         validate with `studio.bundle_check` (bundle_path: \"{rel}\"), \
+                         install with `studio.install` (bundle_path: \"{rel}\"), and inspect via `studio.open` + `studio.inspect`.",
+                        project.app_id
+                    ),
+                    None => format!(
+                        "Create folder `studio_projects/{}` with `manifest.json` (id `{}`) and `main.splash`, \
+                         validate with `studio.bundle_check`, install with `studio.install`, and verify via `studio.open` + `studio.inspect`.",
+                        project.id, project.app_id
+                    ),
+                };
+                let locale_hint = if project.is_bilingual() {
+                    "Language: Bilingual Chinese + English (中文/EN) with an in-app toggle."
+                } else if project.is_chinese() {
+                    "Language: Simplified Chinese (简体中文) for all visible labels, tabs, and sample data."
+                } else {
+                    "Language: English."
+                };
+                let note = format!(
+                    "[OctoSense Studio build request for \"{}\" ({})] \
+                     Template: {:?}, Style: {} ({}). {} {} \
+                     Keep valid Splash syntax (read app-studio SKILL.md + reference.md if unsure) and verify >= 95/100 UX.",
+                    project.title,
+                    project.app_id,
+                    project.template_id.as_deref().unwrap_or("custom"),
+                    project.style.title(),
+                    project.style.prompt_hint(),
+                    locale_hint,
+                    bundle_hint,
+                );
+                crate::system_chat::send_with_note(trimmed, &note);
+                ai_dispatched = true;
+            }
+            Err(reason) => {
+                ai_skip_reason = Some(reason);
+            }
+        }
+    }
+
+    let summary = if !instant_changes.is_empty() && ai_dispatched {
+        format!("{} · AI also refining in background", instant_changes[0])
+    } else if !instant_changes.is_empty() {
+        instant_changes[0].clone()
+    } else if ai_dispatched {
+        format!("AI building v{}: {}", project.version, trimmed)
+    } else {
+        // Nothing changed locally AND AI couldn't start — tell the user clearly!
+        let err = ai_skip_reason.unwrap_or_else(|| "Could not start AI build.".to_string());
+        project.last_status = err.clone();
+        let _ = save_project_at(&root, project);
+        return Err(err);
+    };
+
+    project.last_status = summary.clone();
+    let _ = save_project_at(&root, project);
+    Ok(RefinementOutcome {
+        instant_changes,
+        ai_dispatched,
+        summary,
+    })
 }
 
 fn infer_title_from_idea(idea: &str) -> String {
@@ -1225,6 +1563,47 @@ mod tests {
         delete_project_at(&tmp, &proj_zh.id).unwrap();
         assert!(!project_dir(&tmp, &proj_zh.id).exists());
         assert!(project_dir(&tmp, &proj_en.id).is_dir());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pocket_ledger_add_chinese_updates_locale_and_passes_splash_lint() {
+        let tmp = std::env::temp_dir().join(format!("octo-studio-zh-ledger-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut proj = create_from_template_at(&tmp, "pocket_ledger").unwrap();
+        assert!(!proj.is_chinese());
+        let changes = apply_instant_refinement(&mut proj, "please add chinese to pocket ledger");
+        assert!(!changes.is_empty(), "expected instant Chinese refinement");
+        assert!(proj.is_chinese());
+        assert!(proj.is_bilingual());
+        assert!(proj.title.contains("口袋账本"));
+
+        write_project_files_at(&tmp, &proj).unwrap();
+        let src = std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("main.splash")).unwrap();
+        assert!(src.contains("中 / EN"), "generated Pocket Ledger splash must include live 中/EN toggle");
+        assert!(src.contains("本月累计支出"), "generated Pocket Ledger splash must include Chinese UI");
+
+        let report = run_preflight_at(&tmp, &proj);
+        assert!(
+            report.all_passed,
+            "Chinese Pocket Ledger failed preflight/Splash lint: {:?}",
+            report.checks
+        );
+
+        // Verify every builtin template also passes offline preflight & Splash lint in Chinese mode
+        for tpl in TEMPLATES {
+            let mut p = create_from_template_at(&tmp, tpl.id).unwrap();
+            let _ = apply_instant_refinement(&mut p, "add chinese");
+            write_project_files_at(&tmp, &p).unwrap();
+            let rep = run_preflight_at(&tmp, &p);
+            assert!(
+                rep.all_passed,
+                "localized template {} failed preflight: {:?}",
+                tpl.id, rep.checks
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

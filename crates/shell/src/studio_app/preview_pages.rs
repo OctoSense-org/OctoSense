@@ -124,6 +124,22 @@ impl PreviewTheme {
 }
 
 pub(super) fn preview_tabs_for(archetype: &str) -> [&'static str; 4] {
+    preview_tabs_for_locale(archetype, false)
+}
+
+pub(super) fn preview_tabs_for_locale(archetype: &str, zh: bool) -> [&'static str; 4] {
+    if zh {
+        return match archetype {
+            "wanderatlas" => ["行程", "日程", "打包", "钱包"],
+            "skypulse" => ["实时", "七日", "空气", "城市"],
+            "parislumiere" => ["探索", "漫步", "法语", "收藏"],
+            "pulsewire" => ["快讯", "早报", "赛道", "收藏"],
+            "habit_grid" => ["热力图", "习惯", "连续", "日记"],
+            "pocket_ledger" => ["总览", "流水", "预算", "洞察"],
+            "focus_timer" => ["计时", "任务", "统计", "白噪音"],
+            _ => ["今日", "呼吸", "习惯", "洞察"],
+        };
+    }
     match archetype {
         "wanderatlas" => ["Trip", "Itinerary", "Packing", "Wallet"],
         "skypulse" => ["Now", "7-Day", "Air & UV", "Cities"],
@@ -196,8 +212,9 @@ impl StudioAppView {
         archetype: &str,
         th: &PreviewTheme,
         compact: bool,
+        zh: bool,
     ) {
-        let tabs = preview_tabs_for(archetype);
+        let tabs = preview_tabs_for_locale(archetype, zh);
         let fill = th.card_fill();
         let rad = if compact {
             th.radius.min(14.0)
@@ -322,7 +339,7 @@ impl StudioAppView {
             th.canvas,
         );
         let bar_r = rect(left, tab_bar_y, content_w, tab_bar_h);
-        self.draw_app_tab_bar(cx, bar_r, archetype, &th, false);
+        self.draw_app_tab_bar(cx, bar_r, archetype, &th, false, project.is_chinese());
     }
 
     /// Interactive Multi-Page Template Showcase (opened when browsing a template from Home):
@@ -367,6 +384,8 @@ impl StudioAppView {
             last_status: String::new(),
             share_path: None,
             submission_path: None,
+            locale: "en".to_string(),
+            recent_changes: Vec::new(),
         };
 
         self.d.solid(cx, screen, th.canvas);
@@ -440,7 +459,7 @@ impl StudioAppView {
         );
         self.draw_template_creation_bar(cx, left, cta_bar_y, content_w, cta_bar_h, &th, t);
         let bar_r = rect(left, tab_bar_y, content_w, tab_bar_h);
-        self.draw_app_tab_bar(cx, bar_r, archetype, &th, false);
+        self.draw_app_tab_bar(cx, bar_r, archetype, &th, false, false);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -751,7 +770,7 @@ impl StudioAppView {
         );
         // Bottom interactive 4-tab bar pinned at the foot of the embedded preview frame
         let bar_r = rect(px, py + body_h - tab_h, pw, tab_h);
-        self.draw_app_tab_bar(cx, bar_r, archetype, &th, true);
+        self.draw_app_tab_bar(cx, bar_r, archetype, &th, true, project.is_chinese());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -768,9 +787,10 @@ impl StudioAppView {
         t: f32,
         fullscreen: bool,
     ) -> f64 {
+        let zh = project.is_chinese();
         // If user drilled into a detail page, render that detail page cleanly with `< Back`.
         if let Some(detail_idx) = self.preview_detail {
-            return self.draw_preview_detail_page(cx, archetype, th, detail_idx, px, py, pw, fullscreen);
+            return self.draw_preview_detail_page(cx, archetype, th, detail_idx, px, py, pw, fullscreen, zh);
         }
 
         let tab = self.preview_tab.min(3);
@@ -854,7 +874,7 @@ impl StudioAppView {
             }
             // In Full-Screen mode, extend Tab 0 below the fold with rich interactive cards so
             // scrolling feels like a complete, authentic mobile app!
-            return self.draw_tab0_fullscreen_extension(cx, archetype, th, px, base_end + 10.0, pw);
+            return self.draw_tab0_fullscreen_extension(cx, archetype, th, px, base_end + 10.0, pw, zh);
         }
 
         // Tabs 1..=3: Genuine multi-page app screens with rich fake data & drill-down links!
@@ -864,7 +884,7 @@ impl StudioAppView {
             "parislumiere" => self.draw_parislumiere_page(cx, th, tab, px, py, pw, fullscreen),
             "pulsewire" => self.draw_pulsewire_page(cx, th, tab, px, py, pw, fullscreen),
             "habit_grid" => self.draw_habit_page(cx, th, tab, px, py, pw, fullscreen),
-            "pocket_ledger" => self.draw_ledger_page(cx, th, tab, px, py, pw, fullscreen),
+            "pocket_ledger" => self.draw_ledger_page(cx, th, tab, px, py, pw, fullscreen, zh),
             "focus_timer" => self.draw_focus_page(cx, th, tab, px, py, pw, fullscreen),
             _ => self.draw_auraflow_page(cx, th, tab, px, py, pw, fullscreen),
         }
@@ -873,6 +893,7 @@ impl StudioAppView {
     // ------------------------------------------------------------------
     // Full-Screen Below-the-Fold Extensions for Tab 0 (Real-App Depth)
     // ------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn draw_tab0_fullscreen_extension(
         &mut self,
         cx: &mut Cx2d,
@@ -881,6 +902,7 @@ impl StudioAppView {
         px: f64,
         mut py: f64,
         pw: f64,
+        zh: bool,
     ) -> f64 {
         let (sec_title, cards): (&str, [(&str, &str, &str, usize); 3]) = match archetype {
             "wanderatlas" => (
@@ -923,14 +945,27 @@ impl StudioAppView {
                     ("WEEKLY SUMMARY", "26 / 28 Check-Ins Complete", "Zero missed workouts this week", 2),
                 ],
             ),
-            "pocket_ledger" => (
-                "RECENT TRANSACTIONS",
-                [
-                    ("GROCERIES", "Whole Foods Market  \u{00b7}  -$68.40", "Today 12:14  \u{00b7}  Apple Pay  \u{00b7}  Under budget", 0),
-                    ("DINING", "Marufuku Ramen  \u{00b7}  -$29.00", "Yesterday 19:40  \u{00b7}  Card *4092", 1),
-                    ("TRANSIT", "Caltrain Clipper Pass  \u{00b7}  -$11.25", "Yesterday 08:22  \u{00b7}  Auto-reload", 2),
-                ],
-            ),
+            "pocket_ledger" => {
+                if zh {
+                    (
+                        "最近消费记录",
+                        [
+                            ("生鲜买菜", "全食生鲜超市  \u{00b7}  -\u{00a5}68.40", "今天 12:14  \u{00b7}  手机支付  \u{00b7}  预算内", 0),
+                            ("餐饮美食", "一兰豚骨拉面  \u{00b7}  -\u{00a5}29.00", "昨天 19:40  \u{00b7}  尾号 *4092", 1),
+                            ("交通出行", "地铁公交卡充值  \u{00b7}  -\u{00a5}11.25", "昨天 08:22  \u{00b7}  自动续充", 2),
+                        ],
+                    )
+                } else {
+                    (
+                        "RECENT TRANSACTIONS",
+                        [
+                            ("GROCERIES", "Whole Foods Market  \u{00b7}  -$68.40", "Today 12:14  \u{00b7}  Apple Pay  \u{00b7}  Under budget", 0),
+                            ("DINING", "Marufuku Ramen  \u{00b7}  -$29.00", "Yesterday 19:40  \u{00b7}  Card *4092", 1),
+                            ("TRANSIT", "Caltrain Clipper Pass  \u{00b7}  -$11.25", "Yesterday 08:22  \u{00b7}  Auto-reload", 2),
+                        ],
+                    )
+                }
+            }
             "focus_timer" => (
                 "TODAY'S DEEP-WORK QUEUE",
                 [
@@ -1769,6 +1804,7 @@ impl StudioAppView {
         py + 12.0
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_ledger_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1778,17 +1814,29 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
         match tab {
             1 => {
-                let txns = [
-                    ("Whole Foods Market", "Groceries  \u{00b7}  Today 12:14", "-$68.40"),
-                    ("Blue Bottle Coffee", "Dining  \u{00b7}  Today 08:42", "-$6.50"),
-                    ("Marufuku Ramen", "Dining  \u{00b7}  Yesterday", "-$29.00"),
-                    ("Caltrain Clipper", "Transit  \u{00b7}  Yesterday", "-$11.25"),
-                    ("Cloud Storage Pro", "Tech  \u{00b7}  Dec 3", "-$12.00"),
-                    ("Equinox Membership", "Health  \u{00b7}  Dec 1", "-$145.00"),
-                ];
+                let txns = if zh {
+                    [
+                        ("全食生鲜超市", "生鲜买菜  \u{00b7}  今天 12:14", "-\u{00a5}68.40"),
+                        ("蓝瓶精品咖啡", "餐饮咖啡  \u{00b7}  今天 08:42", "-\u{00a5}6.50"),
+                        ("一兰豚骨拉面", "餐饮美食  \u{00b7}  昨天", "-\u{00a5}29.00"),
+                        ("地铁公交卡充值", "交通出行  \u{00b7}  昨天", "-\u{00a5}11.25"),
+                        ("云存储 Pro 会员", "数码订阅  \u{00b7}  12月3日", "-\u{00a5}12.00"),
+                        ("健身房月卡", "健康运动  \u{00b7}  12月1日", "-\u{00a5}145.00"),
+                    ]
+                } else {
+                    [
+                        ("Whole Foods Market", "Groceries  \u{00b7}  Today 12:14", "-$68.40"),
+                        ("Blue Bottle Coffee", "Dining  \u{00b7}  Today 08:42", "-$6.50"),
+                        ("Marufuku Ramen", "Dining  \u{00b7}  Yesterday", "-$29.00"),
+                        ("Caltrain Clipper", "Transit  \u{00b7}  Yesterday", "-$11.25"),
+                        ("Cloud Storage Pro", "Tech  \u{00b7}  Dec 3", "-$12.00"),
+                        ("Equinox Membership", "Health  \u{00b7}  Dec 1", "-$145.00"),
+                    ]
+                };
                 let limit = if fullscreen { 6 } else { 4 };
                 for (i, (merchant, meta, amt)) in txns.iter().take(limit).enumerate() {
                     let h = 50.0;
@@ -1804,12 +1852,21 @@ impl StudioAppView {
                 }
             }
             2 => {
-                let cats = [
-                    ("Groceries", "$284 / $450", 0.63),
-                    ("Dining & Coffee", "$168 / $320", 0.52),
-                    ("Transit & Fuel", "$76 / $180", 0.42),
-                    ("Tech & Cloud", "$112 / $200", 0.56),
-                ];
+                let cats = if zh {
+                    [
+                        ("生鲜买菜", "\u{00a5}284 / \u{00a5}450", 0.63),
+                        ("餐饮与咖啡", "\u{00a5}168 / \u{00a5}320", 0.52),
+                        ("交通出行", "\u{00a5}76 / \u{00a5}180", 0.42),
+                        ("数码与云服务", "\u{00a5}112 / \u{00a5}200", 0.56),
+                    ]
+                } else {
+                    [
+                        ("Groceries", "$284 / $450", 0.63),
+                        ("Dining & Coffee", "$168 / $320", 0.52),
+                        ("Transit & Fuel", "$76 / $180", 0.42),
+                        ("Tech & Cloud", "$112 / $200", 0.56),
+                    ]
+                };
                 let limit = if fullscreen { 4 } else { 3 };
                 for (name, val, frac) in cats.iter().take(limit) {
                     let h = 58.0;
@@ -1827,12 +1884,40 @@ impl StudioAppView {
             _ => {
                 let cr = rect(px, py, pw, 94.0);
                 self.draw_themed_card(cx, cr, th, true);
-                self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 14.0), true, 10.0, th.accent_a, HAlign::Left, "MONTHLY SAVINGS RATE");
-                self.d.label(cx, rect(px + 12.0, py + 30.0, pw - 24.0, 30.0), true, 26.0, th.ink, HAlign::Left, "34.2%  (+$1,160)");
-                self.d.label(cx, rect(px + 12.0, py + 66.0, pw - 24.0, 16.0), false, 10.5, th.muted, HAlign::Left, "Projected $13,920 annual net savings");
+                self.d.label(
+                    cx,
+                    rect(px + 12.0, py + 10.0, pw - 24.0, 14.0),
+                    true,
+                    10.0,
+                    th.accent_a,
+                    HAlign::Left,
+                    if zh { "本月储蓄率" } else { "MONTHLY SAVINGS RATE" },
+                );
+                self.d.label(
+                    cx,
+                    rect(px + 12.0, py + 30.0, pw - 24.0, 30.0),
+                    true,
+                    26.0,
+                    th.ink,
+                    HAlign::Left,
+                    if zh { "34.2%  (+\u{00a5}1,160)" } else { "34.2%  (+$1,160)" },
+                );
+                self.d.label(
+                    cx,
+                    rect(px + 12.0, py + 66.0, pw - 24.0, 16.0),
+                    false,
+                    10.5,
+                    th.muted,
+                    HAlign::Left,
+                    if zh { "预计全年净储蓄 \u{00a5}13,920" } else { "Projected $13,920 annual net savings" },
+                );
                 py += 104.0;
 
-                let bills = [("Fiber Internet  \u{00b7}  Dec 10", "$65.00"), ("iCloud + GitHub  \u{00b7}  Dec 14", "$14.99")];
+                let bills = if zh {
+                    [("光纤宽带  \u{00b7}  12月10日", "\u{00a5}65.00"), ("云盘与 GitHub  \u{00b7}  12月14日", "\u{00a5}14.99")]
+                } else {
+                    [("Fiber Internet  \u{00b7}  Dec 10", "$65.00"), ("iCloud + GitHub  \u{00b7}  Dec 14", "$14.99")]
+                };
                 for (b, v) in bills {
                     let br = rect(px, py, pw, 44.0);
                     self.draw_themed_card(cx, br, th, false);
@@ -1940,10 +2025,18 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
-        // Detail page back bar (`< Back`)
+        // Detail page back bar (`< Back` / `< 返回`)
         let back_r = rect(px, py, 86.0, 28.0);
-        self.draw_themed_pill(cx, back_r, th, false, "\u{2039} Back", 11.5);
+        self.draw_themed_pill(
+            cx,
+            back_r,
+            th,
+            false,
+            if zh { "\u{2039} 返回" } else { "\u{2039} Back" },
+            11.5,
+        );
         self.push_hit(back_r, HitAction::ClosePreviewDetail);
         let bit = (detail_idx.min(7) + 24) as u32;
         let saved = self.is_checked(bit);
@@ -1953,7 +2046,13 @@ impl StudioAppView {
             save_r,
             th,
             saved,
-            if saved { "\u{2605} Saved" } else { "\u{2606} Save" },
+            if zh {
+                if saved { "\u{2605} 已收藏" } else { "\u{2606} 收藏" }
+            } else if saved {
+                "\u{2605} Saved"
+            } else {
+                "\u{2606} Save"
+            },
             11.0,
         );
         self.push_hit(save_r, HitAction::TogglePreviewCheck(bit));
@@ -2066,6 +2165,26 @@ impl StudioAppView {
                     "Top Community Takeaway: On-device voice-to-app generation now responds faster than cloud roundtrips.",
                 ),
             },
+            "pocket_ledger" if zh => (
+                "账单消费详情  \u{00b7}  本地加密",
+                "全食生鲜超市  \u{00b7}  -\u{00a5}68.40",
+                "生鲜买菜  \u{00b7}  今天 12:14  \u{00b7}  手机支付",
+                "预算状态：进度正常",
+                "本月生鲜已用 63%",
+                "所有记账记录均保存在设备本地沙盒，无网络依赖，支持一键中英文切换。",
+                "本月餐饮与生鲜支出较上月下降 12%，预计本月底可结余 \u{00a5}1,160。",
+                "点击顶部返回键可回到多页账本，或在底部切换总览/流水/预算/洞察。",
+            ),
+            _ if zh => (
+                "项目详情与记录",
+                "本地实时同步  \u{00b7}  中文界面",
+                "已开启中文 / 双语界面  \u{00b7}  100% 本地离线运行",
+                "状态：正常运行",
+                "语言：中文 / 双语",
+                "所有应用数据均保存在本地沙盒中，零延迟响应，并已同步写入 src/main.splash。",
+                "点击顶部“运行 App”可直接安装并启动真实编译后的 Splash 应用。",
+                "点击左上角返回可回到多页预览，或继续用语音添加更多功能。",
+            ),
             _ => (
                 "ITEM DETAIL & HISTORY",
                 "Daily Activity & Insights",

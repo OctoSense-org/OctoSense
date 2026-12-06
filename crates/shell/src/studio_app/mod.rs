@@ -631,6 +631,7 @@ enum HitAction {
     RefineCancelVoice,
     ToggleCodeDrawer,
     OpenAssistant,
+    OpenAiProviders,
     InstallToHome,
     ShareQrPack,
     PublishToAppHub,
@@ -738,6 +739,22 @@ pub struct StudioAppView {
     cached_preflight: Option<(String, u32, Option<String>, PreflightReport)>,
     #[rust]
     cached_code_lines: Option<(String, u32, Option<String>, Vec<String>)>,
+    #[rust]
+    last_chat_gen: u64,
+    #[rust]
+    last_bundle_gen: u64,
+    #[rust]
+    cached_agent_status: (u64, AgentBuildBadge),
+}
+
+#[derive(Clone, Debug, Default)]
+struct AgentBuildBadge {
+    running_step: Option<String>,
+    needs_approval: bool,
+    has_question: bool,
+    no_provider: bool,
+    error_notice: Option<String>,
+    last_reply: Option<String>,
 }
 
 impl Default for Screen {
@@ -2301,20 +2318,29 @@ impl StudioAppView {
         );
         self.draw_card_box(cx, prev_r, 26.0, frame_bg, frame_border, false);
 
-        // Top-left 4-Page indicator + Top-right Full Screen ⤢ CTA inside preview frame
-        let pg_r = rect(prev_r.pos.x + 14.0, prev_r.pos.y + 10.0, 128.0, 26.0);
-        let tabs = preview_pages::preview_tabs_for(archetype);
+        // Top-left 4-Page + Locale indicator + Top-right Full Screen ⤢ CTA inside preview frame
+        let pg_r = rect(prev_r.pos.x + 14.0, prev_r.pos.y + 10.0, 148.0, 26.0);
+        let tabs = preview_pages::preview_tabs_for_locale(archetype, project.is_chinese());
         let pg_lbl = if self.preview_detail.is_some() {
-            "Detail View  \u{00b7}  4 Pages".to_string()
+            if project.is_chinese() {
+                format!("详情页 \u{00b7} {}", project.locale_badge())
+            } else {
+                "Detail View  \u{00b7}  4 Pages".to_string()
+            }
         } else {
-            format!("{}  \u{00b7}  Page {}/4", tabs[self.preview_tab.min(3)], self.preview_tab.min(3) + 1)
+            format!(
+                "{} \u{00b7} {}/4 \u{00b7} {}",
+                tabs[self.preview_tab.min(3)],
+                self.preview_tab.min(3) + 1,
+                project.locale_badge()
+            )
         };
         self.d.label_elided(
             cx,
             pg_r,
             true,
             10.5,
-            if frame_is_dark { alpha(white, 0.72) } else { muted },
+            if frame_is_dark { alpha(white, 0.78) } else { muted },
             HAlign::Left,
             &pg_lbl,
         );
@@ -2356,19 +2382,39 @@ impl StudioAppView {
             t,
         );
 
-        y += prev_h + 14.0;
+        y += prev_h + 12.0;
 
-        // One-Tap Polish Chips
-        let chips = ["More colorful", "Add wave motion", "Bigger text", "Dark mode"];
+        // Live AI Build Status & Run-Real-App Card (shows exact progress, errors, approvals, and applied changes!)
+        y = self.draw_ai_build_status_card(cx, project, x, y, w);
+
+        // One-Tap Polish & Language Chips (`中文 / EN` first for instant bilingual toggle!)
+        let chips = ["中文 / EN", "More colorful", "Dark mode", "Wave motion"];
         let mut cx_chip = x;
         for &chip in &chips {
             let cw = self.d.measure(cx, true, 11.5, chip) + 20.0;
-            if cx_chip + cw > x + w {
-                break;
+            if cx_chip + cw > x + w + 1.0 && cx_chip > x {
+                cx_chip = x;
+                y += 36.0;
             }
             let cr = rect(cx_chip, y, cw, 30.0);
-            self.draw_card_box(cx, cr, 15.0, white, border, false);
-            self.d.label(cx, cr, true, 11.5, ink, HAlign::Center, chip);
+            let is_lang_active = chip == "中文 / EN" && project.is_chinese();
+            self.draw_card_box(
+                cx,
+                cr,
+                15.0,
+                if is_lang_active { rgb(0xE0, 0xF2, 0xFE) } else { white },
+                if is_lang_active { rgb(0x02, 0x84, 0xC7) } else { border },
+                is_lang_active,
+            );
+            self.d.label(
+                cx,
+                cr,
+                true,
+                11.5,
+                if is_lang_active { rgb(0x03, 0x69, 0xA1) } else { ink },
+                HAlign::Center,
+                chip,
+            );
             self.push_hit(cr, HitAction::PolishChip(chip));
             cx_chip += cw + 6.0;
         }
@@ -2397,6 +2443,170 @@ impl StudioAppView {
             y += code_h + 12.0;
         }
         y + 12.0
+    }
+
+    fn agent_build_badge(&mut self) -> AgentBuildBadge {
+        let gen = crate::system_chat::generation();
+        if self.cached_agent_status.0 == gen && gen != 0 {
+            return self.cached_agent_status.1.clone();
+        }
+        let snap = crate::system_chat::snapshot();
+        let running_step = crate::system_chat::active_turn_activity();
+        let mut badge = AgentBuildBadge {
+            running_step,
+            needs_approval: false,
+            has_question: snap.open_question().is_some(),
+            no_provider: matches!(
+                snap.phase(),
+                crate::system_chat::model::Phase::NoProvider
+                    | crate::system_chat::model::Phase::NoKernel(_)
+            ),
+            error_notice: None,
+            last_reply: None,
+        };
+        #[cfg(kernel)]
+        if !crate::system_chat::provider_configured(crate::ai_host::kernel::profile().as_deref()) {
+            badge.no_provider = true;
+        }
+        for item in snap.items.iter().rev() {
+            match item {
+                crate::system_chat::model::Item::Approval {
+                    state: crate::system_chat::model::ApprovalState::Waiting,
+                    ..
+                } => {
+                    badge.needs_approval = true;
+                }
+                crate::system_chat::model::Item::Notice(msg) if badge.error_notice.is_none() => {
+                    let s = msg.trim();
+                    if !s.is_empty() {
+                        badge.error_notice = Some(s.chars().take(80).collect());
+                    }
+                }
+                crate::system_chat::model::Item::Message {
+                    role: crate::system_chat::model::Role::Assistant,
+                    text,
+                    ..
+                } if badge.last_reply.is_none() => {
+                    let first_line = text
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("");
+                    if !first_line.is_empty() {
+                        badge.last_reply = Some(first_line.chars().take(88).collect());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.cached_agent_status = (gen, badge.clone());
+        badge
+    }
+
+    fn draw_ai_build_status_card(
+        &mut self,
+        cx: &mut Cx2d,
+        project: &StudioProject,
+        x: f64,
+        y: f64,
+        w: f64,
+    ) -> f64 {
+        let card_h = 84.0;
+        if !self.rect_visible(y, card_h) {
+            return y + card_h + 10.0;
+        }
+        let ink = rgb(0x0F, 0x17, 0x2A);
+        let muted = rgb(0x64, 0x74, 0x8B);
+        let white = rgb(0xFF, 0xFF, 0xFF);
+        let badge = self.agent_build_badge();
+
+        let (bg, bd, tag_bg, tag_fg, tag_txt, headline, subline) = if badge.needs_approval || badge.has_question {
+            (
+                rgb(0xFF, 0xFB, 0xEB),
+                rgb(0xF5, 0x9E, 0x0B),
+                rgb(0xFE, 0xF3, 0xC7),
+                rgb(0xB4, 0x53, 0x09),
+                "Action Needed",
+                "AI is waiting for your approval / reply".to_string(),
+                "Tap AI Log on the right to approve or answer so building continues.".to_string(),
+            )
+        } else if let Some(step) = &badge.running_step {
+            (
+                rgb(0xEF, 0xF6, 0xFF),
+                rgb(0x38, 0xBD, 0xF8),
+                rgb(0xDB, 0xEA, 0xFE),
+                rgb(0x1D, 0x4E, 0xD8),
+                "AI Building",
+                format!("AI: {step}"),
+                format!("v{} \u{00b7} {} \u{00b7} Tap AI Log to watch live progress", project.version, project.last_status),
+            )
+        } else if badge.no_provider {
+            (
+                rgb(0xFF, 0xFB, 0xEB),
+                rgb(0xFD, 0xE6, 0x8A),
+                rgb(0xFE, 0xF3, 0xC7),
+                rgb(0xB4, 0x53, 0x09),
+                "Local Ready",
+                format!("v{} \u{00b7} {}", project.version, project.last_status),
+                "Local edits & 中文/EN work now \u{00b7} Tap AI Setup for full AI codegen".to_string(),
+            )
+        } else {
+            let sub = project
+                .recent_changes
+                .first()
+                .cloned()
+                .or(badge.last_reply)
+                .or(badge.error_notice)
+                .unwrap_or_else(|| "Tap Run App to launch the compiled Splash app, or speak to refine.".to_string());
+            (
+                white,
+                rgb(0xCB, 0xD5, 0xE1),
+                rgb(0xDC, 0xFC, 0xE7),
+                rgb(0x15, 0x80, 0x3D),
+                "Ready \u{2713}",
+                format!("v{} \u{00b7} {}", project.version, project.last_status),
+                sub,
+            )
+        };
+
+        let cr = rect(x, y, w, card_h);
+        self.draw_card_box(cx, cr, 18.0, bg, bd, false);
+
+        // Top row: status badge + locale pill on left; Run App + AI Log/Setup buttons on right
+        let tw = (self.d.measure(cx, true, 10.0, tag_txt) + 16.0).clamp(62.0, 104.0);
+        let tr = rect(x + 12.0, y + 10.0, tw, 22.0);
+        self.d.rounded(cx, tr, 11.0, tag_bg);
+        self.d.label(cx, tr, true, 10.0, tag_fg, HAlign::Center, tag_txt);
+
+        let loc_lbl = project.locale_badge();
+        let lw = (self.d.measure(cx, true, 10.0, loc_lbl) + 14.0).max(38.0);
+        let lr = rect(tr.pos.x + tw + 6.0, y + 10.0, lw, 22.0);
+        self.d.rounded(cx, lr, 11.0, rgb(0xE0, 0xF2, 0xFE));
+        self.d.label(cx, lr, true, 10.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, loc_lbl);
+        self.push_hit(lr, HitAction::PolishChip("中文 / EN"));
+
+        // Right-aligned action pills: `AI Log` / `AI Setup` + `Run App ▶`
+        let run_w = 88.0;
+        let run_r = rect(x + w - run_w - 10.0, y + 8.0, run_w, 26.0);
+        self.draw_grad_pill(cx, run_r, 13.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
+        self.d.label(cx, run_r, true, 10.5, white, HAlign::Center, "Run App \u{25b6}");
+        self.push_hit(run_r, HitAction::InstallToHome);
+
+        let log_w = 68.0;
+        let log_r = rect(run_r.pos.x - log_w - 6.0, y + 8.0, log_w, 26.0);
+        self.draw_card_box(cx, log_r, 13.0, rgb(0xF1, 0xF5, 0xF9), rgb(0xCB, 0xD5, 0xE1), false);
+        if badge.no_provider {
+            self.d.label(cx, log_r, true, 10.5, rgb(0xB4, 0x53, 0x09), HAlign::Center, "AI Setup");
+            self.push_hit(log_r, HitAction::OpenAiProviders);
+        } else {
+            self.d.label(cx, log_r, true, 10.5, rgb(0x1E, 0x29, 0x3B), HAlign::Center, "AI Log");
+            self.push_hit(log_r, HitAction::OpenAssistant);
+        }
+
+        self.d.label_elided(cx, rect(x + 12.0, y + 38.0, w - 24.0, 18.0), true, 12.5, ink, HAlign::Left, &headline);
+        self.d.label_elided(cx, rect(x + 12.0, y + 58.0, w - 24.0, 16.0), false, 11.0, muted, HAlign::Left, &subline);
+
+        y + card_h + 10.0
     }
 
     fn preview_archetype(&self, project: &StudioProject) -> &'static str {
@@ -4013,12 +4223,18 @@ impl StudioAppView {
         let slate_dim = rgb(0x94, 0xA3, 0xB8);
         let card_dark = rgb(0x11, 0x18, 0x27);
         let bd_dark = rgb(0x1F, 0x29, 0x37);
+        let zh = project.is_chinese();
+        let cur = if zh { "\u{00a5}" } else { "$" };
         let extra = self.preview_step * 18;
         let spent = 640 + extra;
         let rem = 1800u32.saturating_sub(spent);
 
-        self.d.label_elided(cx, rect(px, py, pw - 96.0, 26.0), true, 20.0, white, HAlign::Left, &project.title);
-        let rem_txt = format!("${rem} left");
+        self.d.label_elided(cx, rect(px, py, pw - 96.0, 26.0), true, 19.0, white, HAlign::Left, &project.title);
+        let rem_txt = if zh {
+            format!("余 {cur}{rem}")
+        } else {
+            format!("{cur}{rem} left")
+        };
         self.d.rounded(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), 11.0, rgb(0x06, 0x4E, 0x3B));
         self.d.label(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), true, 10.5, rgb(0x6E, 0xE7, 0xB7), HAlign::Center, &rem_txt);
         py += 34.0;
@@ -4033,22 +4249,50 @@ impl StudioAppView {
         self.aurora.time = t;
         self.aurora.mode = 6.0;
         self.aurora.draw_abs(cx, hero_r);
-        self.d.label(cx, rect(px + 14.0, py + 12.0, pw - 28.0, 14.0), true, 10.0, slate_dim, HAlign::Left, "MONTHLY SPEND");
-        let sp_txt = format!("${spent}");
+        self.d.label(
+            cx,
+            rect(px + 14.0, py + 12.0, pw - 28.0, 14.0),
+            true,
+            10.0,
+            slate_dim,
+            HAlign::Left,
+            if zh { "本月累计支出" } else { "MONTHLY SPEND" },
+        );
+        let sp_txt = format!("{cur}{spent}");
         self.d.label(cx, rect(px + 14.0, py + 28.0, pw - 28.0, 38.0), true, 32.0, white, HAlign::Left, &sp_txt);
-        self.d.label(cx, rect(px + 14.0, py + 94.0, pw - 28.0, 16.0), false, 11.0, rgb(0xA7, 0xF3, 0xD0), HAlign::Left, "Of $1,800 budget \u{00b7} On track");
+        self.d.label(
+            cx,
+            rect(px + 14.0, py + 94.0, pw - 28.0, 16.0),
+            false,
+            11.0,
+            rgb(0xA7, 0xF3, 0xD0),
+            HAlign::Left,
+            if zh {
+                "月度预算 \u{00a5}1,800 \u{00b7} 进度良好"
+            } else {
+                "Of $1,800 budget \u{00b7} On track"
+            },
+        );
         self.push_hit(hero_r, HitAction::TogglePreviewFocus);
         py += 136.0;
 
         // Category Spending Bars Card
         let cat_r = rect(px, py, pw, 128.0);
         self.draw_card_box(cx, cat_r, 16.0, card_dark, bd_dark, false);
-        self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 14.0), true, 10.0, slate_dim, HAlign::Left, "SPENDING BY CATEGORY");
+        self.d.label(
+            cx,
+            rect(px + 12.0, py + 10.0, pw - 24.0, 14.0),
+            true,
+            10.0,
+            slate_dim,
+            HAlign::Left,
+            if zh { "分类支出统计" } else { "SPENDING BY CATEGORY" },
+        );
         let cats = [
-            ("Dining", format!("${}", 260 + extra), ((260 + extra) as f64 / 650.0).min(1.0), rgb(0x38, 0xBD, 0xF8)),
-            ("Transit", "$142".to_string(), 0.34, rgb(0x34, 0xD3, 0x99)),
-            ("Travel", "$180".to_string(), 0.45, rgb(0xFB, 0xBF, 0x24)),
-            ("Gear", "$58".to_string(), 0.18, rgb(0xA7, 0x8B, 0xFA)),
+            (if zh { "餐饮" } else { "Dining" }, format!("{cur}{}", 260 + extra), ((260 + extra) as f64 / 650.0).min(1.0), rgb(0x38, 0xBD, 0xF8)),
+            (if zh { "交通" } else { "Transit" }, format!("{cur}142"), 0.34, rgb(0x34, 0xD3, 0x99)),
+            (if zh { "旅行" } else { "Travel" }, format!("{cur}180"), 0.45, rgb(0xFB, 0xBF, 0x24)),
+            (if zh { "数码" } else { "Gear" }, format!("{cur}58"), 0.18, rgb(0xA7, 0x8B, 0xFA)),
         ];
         for (i, (cname, amt, frac, col)) in cats.iter().enumerate() {
             let ry = py + 30.0 + (i as f64) * 23.0;
@@ -4063,11 +4307,19 @@ impl StudioAppView {
 
         // 3 Tactile Dark Quick-Log Expense Chips
         let qw = (pw - 16.0) / 3.0;
-        let qchips = [
-            ("+$6", "Coffee", rgb(0x38, 0xBD, 0xF8)),
-            ("+$18", "Lunch", rgb(0x34, 0xD3, 0x99)),
-            ("+$42", "Transit", rgb(0xFB, 0xBF, 0x24)),
-        ];
+        let qchips = if zh {
+            [
+                ("+\u{00a5}6", "咖啡", rgb(0x38, 0xBD, 0xF8)),
+                ("+\u{00a5}18", "午餐", rgb(0x34, 0xD3, 0x99)),
+                ("+\u{00a5}42", "交通", rgb(0xFB, 0xBF, 0x24)),
+            ]
+        } else {
+            [
+                ("+$6", "Coffee", rgb(0x38, 0xBD, 0xF8)),
+                ("+$18", "Lunch", rgb(0x34, 0xD3, 0x99)),
+                ("+$42", "Transit", rgb(0xFB, 0xBF, 0x24)),
+            ]
+        };
         for (i, (v, lbl, col)) in qchips.iter().enumerate() {
             let qr = rect(px + (i as f64) * (qw + 8.0), py, qw, 56.0);
             self.draw_card_box(cx, qr, 14.0, rgb(0x1E, 0x29, 0x3B), rgb(0x33, 0x41, 0x55), false);
@@ -4791,6 +5043,7 @@ impl StudioAppView {
                 cx.hide_text_ime();
                 let draft = self.idea_draft.trim().to_string();
                 let style = self.idea_style;
+                let mut toast_msg = "Building app with live GPU shader preview".to_string();
                 let mut started_ai = false;
                 if let Some(p) = self.current_project_mut() {
                     if !draft.is_empty() {
@@ -4799,14 +5052,20 @@ impl StudioAppView {
                     p.style = style;
                     p.stage = ProjectStage::Develop;
                     store::write_project_files_async(p.clone());
-                    if crate::ai_host::can_transcribe() && !p.idea.is_empty() {
+                    if !p.idea.is_empty() {
                         let prompt = format!(
                             "Build this OctoSense app: {} (style: {})",
                             p.idea,
                             p.style.title()
                         );
-                        if store::dispatch_ai_refinement(p, &prompt).is_ok() {
-                            started_ai = true;
+                        match store::dispatch_ai_refinement(p, &prompt) {
+                            Ok(outcome) => {
+                                started_ai = outcome.ai_dispatched;
+                                toast_msg = outcome.summary;
+                            }
+                            Err(err) => {
+                                toast_msg = err;
+                            }
                         }
                     }
                 }
@@ -4815,7 +5074,7 @@ impl StudioAppView {
                 if started_ai {
                     self.ensure_motion_frame(cx);
                 }
-                self.show_toast(cx, "Building app with live GPU shader preview", false);
+                self.show_toast(cx, toast_msg, false);
             }
             HitAction::RollbackVersion => {
                 let res = self.current_project_mut().map(store::rollback_snapshot);
@@ -4968,13 +5227,23 @@ impl StudioAppView {
                 }
             }
             HitAction::PolishChip(chip) => {
-                let focus = if self.preview_focus_orb { "Hero Orb" } else { "Quick Actions" };
-                let instruction = format!("Refine {focus}: make it {chip}");
-                if let Some(p) = self.current_project_mut() {
-                    match store::dispatch_ai_refinement(p, &instruction) {
-                        Ok(()) => {
-                            self.show_toast(cx, format!("Refining: {chip}"), false);
-                            self.ensure_motion_frame(cx);
+                let instruction = if chip == "中文 / EN" {
+                    "中文 / EN".to_string()
+                } else {
+                    let focus = if self.preview_focus_orb { "Hero Orb" } else { "Quick Actions" };
+                    format!("Refine {focus}: make it {chip}")
+                };
+                let outcome = self
+                    .current_project_mut()
+                    .map(|p| store::dispatch_ai_refinement(p, &instruction));
+                self.invalidate_caches();
+                if let Some(res) = outcome {
+                    match res {
+                        Ok(out) => {
+                            self.show_toast(cx, out.summary, false);
+                            if out.ai_dispatched {
+                                self.ensure_motion_frame(cx);
+                            }
                         }
                         Err(e) => self.show_toast(cx, e, true),
                     }
@@ -5004,6 +5273,9 @@ impl StudioAppView {
             }
             HitAction::OpenAssistant => {
                 store::request_shell_action(ShellAction::OpenAssistant);
+            }
+            HitAction::OpenAiProviders => {
+                store::request_shell_action(ShellAction::OpenAiProviders);
             }
             HitAction::InstallToHome => {
                 let target_idx = match &self.screen {
@@ -5166,6 +5438,24 @@ impl Widget for StudioAppView {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, _scope: &mut Scope) {
         self.ensure_init(cx);
 
+        // Auto-sync when the System Agent finishes a turn or installs an updated Splash bundle.
+        let chat_gen = crate::system_chat::generation();
+        #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+        let bundle_gen = crate::host_tools::studio_bundles::generation();
+        #[cfg(not(all(unix, any(feature = "app-hub", native_mobile))))]
+        let bundle_gen = 0u64;
+        if chat_gen != self.last_chat_gen || bundle_gen != self.last_bundle_gen {
+            self.last_chat_gen = chat_gen;
+            self.last_bundle_gen = bundle_gen;
+            if let Some(p) = self.current_project_mut() {
+                if let Some(synced_msg) = store::sync_project_from_agent(p) {
+                    self.invalidate_caches();
+                    self.show_toast(cx, format!("{synced_msg} \u{00b7} Tap Run App \u{25b6}"), false);
+                }
+            }
+            cx.redraw_area(self.area);
+        }
+
         // Consume any voice transcript delivered by `voice_input` for Studio.
         if let Some((target, text)) = voice_input::take_studio_transcript() {
             match target {
@@ -5175,6 +5465,7 @@ impl Widget for StudioAppView {
                         p.idea = text.clone();
                         p.title = store::extract_title_from_template_prompt(&text, &p.title);
                         p.updated_at = store::now_secs();
+                        let _ = store::apply_instant_refinement(p, &text);
                         store::write_project_files_async(p.clone());
                     }
                     self.invalidate_caches();
@@ -5194,16 +5485,22 @@ impl Widget for StudioAppView {
                     let title = proj.title.clone();
                     self.idea_draft = proj.idea.clone();
                     self.idea_style = proj.style;
-                    let mut started_ai = false;
-                    if crate::ai_host::can_transcribe() {
-                        let prompt = format!(
-                            "Build a new app \"{}\" from the {} template based on user request: {}",
-                            proj.title, template_id, text
-                        );
-                        if store::dispatch_ai_refinement(&mut proj, &prompt).is_ok() {
-                            started_ai = true;
-                        }
-                    }
+                    let prompt = format!(
+                        "Build a new app \"{}\" from the {} template based on user request: {}",
+                        proj.title, template_id, text
+                    );
+                    let (toast_msg, is_err, started_ai) = match store::dispatch_ai_refinement(&mut proj, &prompt) {
+                        Ok(out) => (
+                            format!("Created \"{title}\" \u{00b7} {}", out.summary),
+                            false,
+                            out.ai_dispatched,
+                        ),
+                        Err(err) => (
+                            format!("Created \"{title}\" in My Work \u{00b7} {err}"),
+                            false,
+                            false,
+                        ),
+                    };
                     self.projects.insert(0, proj);
                     self.screen = Screen::Workspace { project_id: id };
                     self.preview_detail = None;
@@ -5212,19 +5509,23 @@ impl Widget for StudioAppView {
                     if started_ai {
                         self.ensure_motion_frame(cx);
                     }
-                    self.show_toast(
-                        cx,
-                        format!("Created \"{title}\" \u{00b7} Added to My Work"),
-                        false,
-                    );
+                    self.show_toast(cx, toast_msg, is_err);
                     cx.redraw_area(self.area);
                 }
                 VoiceTarget::StudioProjectRefine { project_id, .. } => {
-                    if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
-                        match store::dispatch_ai_refinement(p, &text) {
-                            Ok(()) => {
-                                self.show_toast(cx, format!("Refining: \"{text}\""), false);
-                                self.ensure_motion_frame(cx);
+                    let res = self
+                        .projects
+                        .iter_mut()
+                        .find(|p| p.id == project_id)
+                        .map(|p| store::dispatch_ai_refinement(p, &text));
+                    self.invalidate_caches();
+                    if let Some(res) = res {
+                        match res {
+                            Ok(out) => {
+                                self.show_toast(cx, out.summary, false);
+                                if out.ai_dispatched {
+                                    self.ensure_motion_frame(cx);
+                                }
                             }
                             Err(e) => self.show_toast(cx, e, true),
                         }

@@ -594,13 +594,59 @@ pub fn find_style_variant(template_id: &str, variant_id: Option<&str>) -> Option
     list.first()
 }
 
+pub fn localized_template_title(template_id: Option<&str>, fallback: &str, locale: &str) -> String {
+    let zh = match template_id {
+        Some("pocket_ledger") => "口袋账本",
+        Some("wanderatlas") => "漫游图集",
+        Some("auraflow") | Some("hydrate_orb") => "灵息健康",
+        Some("skypulse") => "晴空脉动",
+        Some("parislumiere") => "光影巴黎",
+        Some("pulsewire") => "极客脉搏",
+        Some("habit_grid") => "习惯方格",
+        Some("focus_timer") | Some("focus_pulse") => "专注工坊",
+        _ => return fallback.to_string(),
+    };
+    let en = template_id
+        .and_then(find_template)
+        .map(|t| t.name)
+        .unwrap_or(fallback);
+    match locale {
+        "zh" => zh.to_string(),
+        "bilingual" => format!("{zh} \u{00b7} {en}"),
+        _ => en.to_string(),
+    }
+}
+
 pub fn generate_splash_source_with_variant(
     title: &str,
     template_id: Option<&str>,
     style: StylePreset,
     variant_id: Option<&str>,
 ) -> String {
-    let base = generate_splash_source(title, template_id, style);
+    generate_splash_source_localized(title, template_id, style, variant_id, "en")
+}
+
+pub fn generate_splash_source_localized(
+    title: &str,
+    template_id: Option<&str>,
+    style: StylePreset,
+    variant_id: Option<&str>,
+    locale: &str,
+) -> String {
+    let safe_title = title.replace('"', "'");
+    let is_zh = matches!(locale, "zh" | "bilingual");
+    let base = if is_zh && matches!(template_id, Some("pocket_ledger")) {
+        generate_pocket_ledger_splash_zh(&safe_title, locale == "bilingual")
+    } else if is_zh && template_id.is_none() && style == StylePreset::TactileDark {
+        generate_pocket_ledger_splash_zh(&safe_title, locale == "bilingual")
+    } else {
+        let raw = generate_splash_source(title, template_id, style);
+        if is_zh {
+            localize_splash_strings(&raw, &safe_title, locale == "bilingual")
+        } else {
+            raw
+        }
+    };
     let Some(tid) = template_id else {
         return base;
     };
@@ -609,8 +655,8 @@ pub fn generate_splash_source_with_variant(
     };
     let hex = |c: (u8, u8, u8)| format!("#x{:02x}{:02x}{:02x}", c.0, c.1, c.2);
     let mut out = format!(
-        "// UX Style Variant: {} ({} - Judge {}/100)\n",
-        v.title, v.id, v.judge_score
+        "// UX Style Variant: {} ({} - Judge {}/100) [locale: {}]\n",
+        v.title, v.id, v.judge_score, locale
     );
     // Retheme top-level palette constants when defined in flagship bundles so fullscreen install matches the selected style.
     for line in base.lines() {
@@ -633,6 +679,50 @@ pub fn generate_splash_source_with_variant(
             out.push_str(line);
             out.push('\n');
         }
+    }
+    out
+}
+
+fn localize_splash_strings(src: &str, safe_title: &str, bilingual: bool) -> String {
+    let mut out = format!(
+        "// Locale: {} ({})\n{}",
+        if bilingual { "zh-en bilingual" } else { "zh-CN" },
+        safe_title,
+        src
+    );
+    let pairs: &[(&str, &str)] = &[
+        ("\"Overview\"", "\"总览\""),
+        ("\"Activity\"", "\"流水\""),
+        ("\"Budgets\"", "\"预算\""),
+        ("\"Heatmap\"", "\"热力图\""),
+        ("\"Habits\"", "\"习惯\""),
+        ("\"Streaks\"", "\"连续\""),
+        ("\"Chrono\"", "\"计时\""),
+        ("\"Tasks\"", "\"任务\""),
+        ("\"Stats\"", "\"统计\""),
+        ("\"Today\"", "\"今日\""),
+        ("\"Breathe\"", "\"呼吸\""),
+        ("\"Rituals\"", "\"习惯\""),
+        ("\"Itinerary\"", "\"行程\""),
+        ("\"Packing\"", "\"打包\""),
+        ("\"Wallet\"", "\"钱包\""),
+        ("\"Forecast\"", "\"预报\""),
+        ("\"Cities\"", "\"城市\""),
+        ("\"Walks\"", "\"漫步\""),
+        ("\"Phrases\"", "\"法语\""),
+        ("\"Saved\"", "\"收藏\""),
+        ("\"Briefing\"", "\"早报\""),
+        ("\"Topics\"", "\"赛道\""),
+        ("\"RECENT ACTIVITY\"", "\"最近账单\""),
+        ("\"QUICK LOG\"", "\"快速记账\""),
+        ("\"MONTHLY SPEND\"", "\"本月支出\""),
+        ("\"DAILY RITUALS\"", "\"每日习惯\""),
+        ("\"DEEP WORK QUEUE\"", "\"今日专注任务\""),
+        ("\"START FOCUS\"", "\"开始专注\""),
+        ("\"TODAY'S HYDRATION\"", "\"今日饮水\""),
+    ];
+    for (en, zh) in pairs {
+        out = out.replace(en, zh);
     }
     out
 }
@@ -1159,6 +1249,175 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.c
                         Label{{padding: 0 text: "$" + b.used + " / $" + b.cap draw_text.color: #x34d399 draw_text.text_style: theme.font_bold{{font_size: 13}}}}
                     }}
                     Label{{padding: 0 text: "$" + (b.cap - b.used) + " left this month" draw_text.color: #x94a3b8 draw_text.text_style.font_size: 11.5}}
+                }}
+            }}
+        }}
+    }}}}
+}}
+"#
+    )
+}
+
+fn generate_pocket_ledger_splash_zh(safe_title: &str, bilingual: bool) -> String {
+    let default_lang = if bilingual { "zh" } else { "zh" };
+    let mode_comment = if bilingual {
+        "Bilingual Chinese/English"
+    } else {
+        "Chinese (简体中文)"
+    };
+    format!(
+        r#"// {safe_title} — Multi-Page {mode_comment} Obsidian Dark FinTech Spending Ledger
+let active_tab = "overview"
+let lang = "{default_lang}"
+let budget = 1800
+let spent = 640
+let entries = [
+    {{label_zh: "全食生鲜超市", label_en: "Whole Foods Market", cat_zh: "生鲜买菜", cat_en: "Groceries", date_zh: "今天 12:14", date_en: "Today 12:14", amount: 68}},
+    {{label_zh: "蓝瓶精品咖啡", label_en: "Blue Bottle Coffee", cat_zh: "餐饮咖啡", cat_en: "Dining", date_zh: "今天 08:42", date_en: "Today 08:42", amount: 6}},
+    {{label_zh: "一兰豚骨拉面", label_en: "Marufuku Ramen", cat_zh: "餐饮美食", cat_en: "Dining", date_zh: "昨天", date_en: "Yesterday", amount: 29}},
+    {{label_zh: "地铁公交卡充值", label_en: "Caltrain Clipper", cat_zh: "交通出行", cat_en: "Transit", date_zh: "昨天", date_en: "Yesterday", amount: 34}},
+    {{label_zh: "云存储 Pro 会员", label_en: "Cloud Storage Pro", cat_zh: "数码订阅", cat_en: "Tech", date_zh: "12月3日", date_en: "Dec 3", amount: 12}}
+]
+let budgets = [
+    {{name_zh: "生鲜买菜", name_en: "Groceries", used: 284, cap: 450}},
+    {{name_zh: "餐饮与咖啡", name_en: "Dining & Coffee", used: 168, cap: 320}},
+    {{name_zh: "交通出行", name_en: "Transit & Fuel", used: 76, cap: 180}},
+    {{name_zh: "数码与云服务", name_en: "Tech & Cloud", used: 112, cap: 200}}
+]
+
+fn load() {{
+    if fs.exists("ledger.json") {{
+        let raw = fs.read("ledger.json").parse_json()
+        if raw != nil {{
+            if raw.spent != nil {{ spent = raw.spent }}
+            if raw.lang != nil {{ lang = raw.lang }}
+            if raw.entries != nil {{ entries = raw.entries }}
+        }}
+    }}
+    render_all()
+}}
+
+fn save() {{
+    fs.write("ledger.json", ({{spent: spent, lang: lang, entries: entries}}).to_json())
+}}
+
+fn set_tab(t) {{ active_tab = t render_all() }}
+
+fn toggle_lang() {{
+    lang = if lang == "zh" {{ "en" }} else {{ "zh" }}
+    save()
+    render_all()
+}}
+
+fn add_expense(lzh, len, czh, cen, amt) {{
+    spent = spent + amt
+    let next = [{{label_zh: lzh, label_en: len, cat_zh: czh, cat_en: cen, date_zh: "刚刚", date_en: "Just now", amount: amt}}]
+    for e in entries {{ next.push(e) }}
+    entries = next
+    save()
+    render_all()
+}}
+
+fn render_all() {{
+    ui.body.render()
+}}
+
+start_timeout(0.05, || load())
+
+SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.color: #x0b1120
+    body := ScrollYView{{width: Fill height: Fill flow: Down spacing: 14 on_render: || {{
+        let zh = lang == "zh"
+        let cur = if zh {{ "¥" }} else {{ "$" }}
+        let rem = max(0, budget - spent)
+        View{{width: Fill height: Fit flow: Right spacing: 8 align: Align{{y: 0.5}}
+            Label{{width: Fill padding: 0 text: "{safe_title}" draw_text.color: #xf8fafc draw_text.text_style: theme.font_bold{{font_size: 22}}}}
+            ButtonFlat{{width: Fit height: 28 padding: Inset{{left: 10 right: 10}} text: if zh {{ "中 / EN" }} else {{ "EN / 中" }} on_click: || toggle_lang()
+                draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 14.0 border_size: 1.0 border_color: #x38bdf8}}
+                draw_text +: {{color: #x38bdf8 text_style: theme.font_bold{{font_size: 11.5}}}}
+            }}
+            RoundedView{{width: Fit height: 28 padding: Inset{{left: 10 right: 10}} align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: #x064e3b border_radius: 14.0}}
+                Label{{padding: 0 text: if zh {{ "余 " + cur + rem }} else {{ cur + rem + " left" }} draw_text.color: #x6ee7b7 draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+            }}
+        }}
+
+        View{{width: Fill height: Fit flow: Right spacing: 8
+            for tab in [
+                {{id: "overview", lbl: if zh {{ "总览" }} else {{ "Overview" }}}},
+                {{id: "activity", lbl: if zh {{ "流水" }} else {{ "Activity" }}}},
+                {{id: "budgets", lbl: if zh {{ "预算" }} else {{ "Budgets" }}}}
+            ] {{
+                let tid = tab.id
+                let on = active_tab == tid
+                ButtonFlat{{width: Fill height: 34 text: tab.lbl on_click: || set_tab(tid)
+                    draw_bg +: {{color: if on {{ #x10b981 }} else {{ #x111827 }} border_radius: 10.0 border_size: 1.0 border_color: if on {{ #x10b981 }} else {{ #x1f2937 }}}}
+                    draw_text +: {{color: if on {{ #x042f2e }} else {{ #xe2e8f0 }} text_style: theme.font_bold{{font_size: 12.5}}}}
+                }}
+            }}
+        }}
+
+        if active_tab == "overview" {{
+            RoundedView{{width: Fill height: 174 padding: 18 flow: Down spacing: 8 show_bg: true
+                draw_bg +: {{
+                    pixel: fn() {{
+                        let p = self.pos * self.rect_size
+                        let sdf = Sdf2d.viewport(p)
+                        sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 18.0)
+                        let bg = mix(vec4(0.06, 0.11, 0.18, 1.0), vec4(0.05, 0.22, 0.24, 1.0), self.pos.x * 0.7 + self.pos.y * 0.3)
+                        let curve = self.rect_size.y * (0.76 - self.pos.x * 0.22 + sin(self.pos.x * 7.5) * 0.06)
+                        var col = bg
+                        if p.y > curve {{
+                            col = mix(col, vec4(0.06, 0.73, 0.51, 1.0), 0.20)
+                        }}
+                        let line_d = p.y - curve
+                        col = col + vec4(0.20, 0.90, 0.70, 1.0) * (0.85 / (1.0 + line_d * line_d * 0.52))
+                        sdf.fill(vec4(col.rgb, 1.0))
+                        return sdf.result
+                    }}
+                }}
+                Label{{padding: 0 text: if zh {{ "本月累计支出" }} else {{ "MONTHLY SPEND" }} draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+                Label{{padding: 0 text: cur + spent draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 36}}}}
+                Label{{padding: 0 text: if zh {{ "剩余 " + cur + rem + " · 月度预算 " + cur + budget }} else {{ cur + rem + " remaining of " + cur + budget + " budget" }} draw_text.color: #xa7f3d0 draw_text.text_style.font_size: 13}}
+            }}
+
+            Label{{padding: 0 text: if zh {{ "快捷记一笔" }} else {{ "QUICK LOG" }} draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+            View{{width: Fill height: Fit flow: Right spacing: 8
+                ButtonFlat{{width: Fill height: 42 text: if zh {{ "+¥6 咖啡" }} else {{ "+$6 Coffee" }} on_click: || add_expense("精品咖啡", "Coffee", "餐饮", "Dining", 6)
+                    draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
+                    draw_text +: {{color: #x38bdf8 text_style: theme.font_bold{{font_size: 12.5}}}}
+                }}
+                ButtonFlat{{width: Fill height: 42 text: if zh {{ "+¥18 午餐" }} else {{ "+$18 Lunch" }} on_click: || add_expense("工作午餐", "Lunch", "餐饮", "Dining", 18)
+                    draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
+                    draw_text +: {{color: #x34d399 text_style: theme.font_bold{{font_size: 12.5}}}}
+                }}
+                ButtonFlat{{width: Fill height: 42 text: if zh {{ "+¥42 交通" }} else {{ "+$42 Transit" }} on_click: || add_expense("打车与地铁", "Transit", "交通", "Travel", 42)
+                    draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
+                    draw_text +: {{color: #xfbbf24 text_style: theme.font_bold{{font_size: 12.5}}}}
+                }}
+            }}
+        }}
+
+        if active_tab == "overview" || active_tab == "activity" {{
+            Label{{padding: 0 text: if zh {{ "最近消费记录" }} else {{ "RECENT ACTIVITY" }} draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+            for e in entries {{
+                RoundedView{{width: Fill height: Fit padding: 13 flow: Right align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: #x111827 border_radius: 12.0 border_size: 1.0 border_color: #x1f2937}}
+                    View{{width: Fill height: Fit flow: Down spacing: 2
+                        Label{{padding: 0 text: if zh {{ e.label_zh }} else {{ e.label_en }} draw_text.color: #xf8fafc draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        Label{{padding: 0 text: if zh {{ e.cat_zh + " · " + e.date_zh }} else {{ e.cat_en + " · " + e.date_en }} draw_text.color: #x64748b draw_text.text_style.font_size: 11.5}}
+                    }}
+                    Label{{padding: 0 text: "-" + cur + e.amount draw_text.color: #xf87171 draw_text.text_style: theme.font_bold{{font_size: 14.5}}}}
+                }}
+            }}
+        }}
+
+        if active_tab == "budgets" {{
+            Label{{padding: 0 text: if zh {{ "分类预算上限 · 储蓄率 34.2%" }} else {{ "CATEGORY CAPS & SAVINGS (34.2%)" }} draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+            for b in budgets {{
+                RoundedView{{width: Fill height: Fit padding: 14 flow: Down spacing: 6 show_bg: true draw_bg +: {{color: #x111827 border_radius: 12.0 border_size: 1.0 border_color: #x1f2937}}
+                    View{{width: Fill height: Fit flow: Right
+                        Label{{width: Fill padding: 0 text: if zh {{ b.name_zh }} else {{ b.name_en }} draw_text.color: #xf8fafc draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        Label{{padding: 0 text: cur + b.used + " / " + cur + b.cap draw_text.color: #x34d399 draw_text.text_style: theme.font_bold{{font_size: 13}}}}
+                    }}
+                    Label{{padding: 0 text: if zh {{ "本月还剩 " + cur + (b.cap - b.used) }} else {{ cur + (b.cap - b.used) + " left this month" }} draw_text.color: #x94a3b8 draw_text.text_style.font_size: 11.5}}
                 }}
             }}
         }}
