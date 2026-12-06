@@ -154,7 +154,7 @@ pub(super) fn preview_tabs_for_locale(archetype: &str, zh: bool) -> [&'static st
 
 impl StudioAppView {
     #[inline]
-    fn is_checked(&self, bit: u32) -> bool {
+    pub(super) fn is_checked(&self, bit: u32) -> bool {
         (self.preview_checked & (1u32 << (bit & 31))) != 0
     }
 
@@ -287,6 +287,15 @@ impl StudioAppView {
         // Full edge-to-edge themed app canvas
         self.d.solid(cx, screen, th.canvas);
 
+        // Smooth 260ms accent rim bloom on Style / Locale switch (zero hard-snap!)
+        if let Some((fc, since)) = self.style_flash {
+            let boost = (1.0 - (since.elapsed().as_secs_f32() / 0.26)).clamp(0.0, 1.0);
+            if boost > 0.01 {
+                self.d.solid(cx, screen, alpha(fc, 0.08 * boost));
+                self.d.solid(cx, rect(screen.pos.x, screen.pos.y, screen.size.x, 3.0), alpha(fc, 0.85 * boost));
+            }
+        }
+
         let pad = 16.0;
         let content_w = (screen.size.x - pad * 2.0).min(560.0).max(280.0);
         let left = screen.pos.x + (screen.size.x - content_w) * 0.5;
@@ -325,7 +334,18 @@ impl StudioAppView {
             rect(screen.pos.x, screen.pos.y, screen.size.x, body_top - screen.pos.y - 2.0),
             th.canvas,
         );
-        self.draw_fullscreen_return_bar(cx, left, top_bar_y, content_w, top_bar_h, archetype, active_variant, &th);
+        self.draw_fullscreen_return_bar(
+            cx,
+            project,
+            left,
+            top_bar_y,
+            content_w,
+            top_bar_h,
+            archetype,
+            active_variant,
+            &th,
+            t,
+        );
 
         // Opaque bottom backdrop + Native 4-Tab App Navigation Bar
         self.d.solid(
@@ -344,7 +364,7 @@ impl StudioAppView {
 
     /// Interactive Multi-Page Template Showcase (opened when browsing a template from Home):
     /// lets the user explore all 4 pages, drill into details, flip all 5 artistic UX styles,
-    /// speak a custom app request ("用这个模版做一个xxx app"), or tap `Make App with Template`
+    /// toggle Chinese/English live, speak or type a custom app request, or tap `Make App with Template`
     /// without cluttering `My Work` until they choose to create it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_template_preview_screen(
@@ -361,12 +381,18 @@ impl StudioAppView {
         let archetype = tpl.id;
         let active_variant = templates::find_style_variant(archetype, style_variant);
         let th = PreviewTheme::for_archetype(archetype, active_variant);
+        let zh = matches!(self.template_preview_locale.as_str(), "zh" | "bilingual");
+        let title = if zh {
+            templates::localized_template_title(Some(tpl.id), tpl.name, &self.template_preview_locale)
+        } else {
+            tpl.name.to_string()
+        };
 
         // Lightweight ephemeral preview descriptor (zero disk I/O while browsing).
         let preview_proj = StudioProject {
             id: format!("preview-{archetype}"),
             app_id: format!("dev.studio.{}", archetype.replace('_', "-")),
-            title: tpl.name.to_string(),
+            title,
             subtitle: tpl.subtitle.to_string(),
             idea: tpl.starter_idea.to_string(),
             category: tpl.store_category.to_string(),
@@ -384,11 +410,20 @@ impl StudioAppView {
             last_status: String::new(),
             share_path: None,
             submission_path: None,
-            locale: "en".to_string(),
+            locale: self.template_preview_locale.clone(),
             recent_changes: Vec::new(),
         };
 
         self.d.solid(cx, screen, th.canvas);
+
+        // Smooth 260ms accent rim bloom on Style / Locale switch in TemplatePreview!
+        if let Some((fc, since)) = self.style_flash {
+            let boost = (1.0 - (since.elapsed().as_secs_f32() / 0.26)).clamp(0.0, 1.0);
+            if boost > 0.01 {
+                self.d.solid(cx, screen, alpha(fc, 0.08 * boost));
+                self.d.solid(cx, rect(screen.pos.x, screen.pos.y, screen.size.x, 3.0), alpha(fc, 0.85 * boost));
+            }
+        }
 
         let pad = 16.0;
         let content_w = (screen.size.x - pad * 2.0).min(560.0).max(280.0);
@@ -396,10 +431,11 @@ impl StudioAppView {
 
         let top_bar_h = 40.0;
         let top_bar_y = screen.pos.y + safe_top;
-        let tab_bar_h = 50.0;
-        let tab_bar_y = screen.pos.y + screen.size.y - safe_bottom - tab_bar_h;
-        let cta_bar_h = 52.0;
-        let cta_bar_y = tab_bar_y - cta_bar_h - 8.0;
+        // Studio creation chrome sits at the VERY bottom (below the app's own 4-tab bar!)
+        let cta_bar_h = 68.0;
+        let cta_bar_y = screen.pos.y + screen.size.y - safe_bottom - cta_bar_h;
+        let tab_bar_h = 48.0;
+        let tab_bar_y = cta_bar_y - tab_bar_h - 10.0;
 
         let body_top = top_bar_y + top_bar_h + 10.0;
         let vis_scroll = self.visual_scroll();
@@ -419,11 +455,11 @@ impl StudioAppView {
         );
 
         let content_h = (end_y - start_y).max(0.0);
-        let visible_h = (cta_bar_y - 12.0 - body_top).max(1.0);
+        let visible_h = (tab_bar_y - 12.0 - body_top).max(1.0);
         self.max_scroll = (content_h - visible_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
 
-        // Opaque top bar: `< Templates` + live 5-style switcher
+        // Opaque top bar: `< Templates` + live 5-style switcher + `中/EN` toggle
         self.d.solid(
             cx,
             rect(screen.pos.x, screen.pos.y, screen.size.x, body_top - screen.pos.y - 2.0),
@@ -439,27 +475,40 @@ impl StudioAppView {
             archetype,
             active_variant,
             &th,
+            zh,
         );
 
-        // Opaque bottom dock: Creation Bar (`Speak to Make` + `Make App with Template`) + 4-Tab Bar
+        // App's own 4-Tab Navigation Bar sits cleanly ABOVE Studio's docked Creation Chrome
         self.d.solid(
             cx,
             rect(
                 screen.pos.x,
-                cta_bar_y - 10.0,
+                tab_bar_y - 8.0,
                 screen.size.x,
-                screen.pos.y + screen.size.y - (cta_bar_y - 10.0),
+                cta_bar_y - (tab_bar_y - 8.0),
             ),
             th.canvas,
         );
+        let bar_r = rect(left, tab_bar_y, content_w, tab_bar_h);
+        self.draw_app_tab_bar(cx, bar_r, archetype, &th, false, zh);
+
+        // Distinct Studio Creation Dock pinned at the bottom edge (clearly separate from app tabs!)
         self.d.solid(
             cx,
-            rect(screen.pos.x, cta_bar_y - 10.0, screen.size.x, 1.0),
-            th.border,
+            rect(
+                screen.pos.x,
+                cta_bar_y - 4.0,
+                screen.size.x,
+                screen.pos.y + screen.size.y - (cta_bar_y - 4.0),
+            ),
+            rgb(0x0B, 0x11, 0x20),
+        );
+        self.d.solid(
+            cx,
+            rect(screen.pos.x, cta_bar_y - 4.0, screen.size.x, 1.0),
+            alpha(rgb(0x38, 0xBD, 0xF8), 0.35),
         );
         self.draw_template_creation_bar(cx, left, cta_bar_y, content_w, cta_bar_h, &th, t);
-        let bar_r = rect(left, tab_bar_y, content_w, tab_bar_h);
-        self.draw_app_tab_bar(cx, bar_r, archetype, &th, false, false);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -474,6 +523,7 @@ impl StudioAppView {
         archetype: &str,
         variant: Option<&templates::StyleVariant>,
         th: &PreviewTheme,
+        zh: bool,
     ) {
         let pill_bg = if th.is_dark {
             alpha(rgb(0xFF, 0xFF, 0xFF), 0.14)
@@ -482,50 +532,72 @@ impl StudioAppView {
         };
 
         // Left: `< Templates`
-        let back_w = 112.0;
+        let back_w = 104.0;
         let back_r = rect(x, y + 4.0, back_w, h - 8.0);
         self.draw_card_box(cx, back_r, 16.0, pill_bg, th.border, false);
         self.d.label(
             cx,
             back_r,
             true,
-            12.5,
+            12.0,
             th.ink,
             HAlign::Center,
             "\u{2039} Templates",
         );
         self.push_hit(back_r, HitAction::ExitFullScreenToTemplates);
 
-        // Right: Live 5-style switcher pill (or template badge for utility templates)
-        let right_x = back_r.pos.x + back_w + 8.0;
-        let right_w = (x + w - right_x).max(80.0);
-        let right_r = rect(right_x, y + 4.0, right_w, h - 8.0);
+        // Far right: live `中/EN` toggle pill right on Template Preview!
+        let loc_w = 56.0;
+        let loc_r = rect(x + w - loc_w, y + 4.0, loc_w, h - 8.0);
+        self.draw_card_box(
+            cx,
+            loc_r,
+            16.0,
+            if zh { th.accent_a } else { th.card_fill() },
+            if zh { th.accent_a } else { th.border },
+            zh,
+        );
+        self.d.label(
+            cx,
+            loc_r,
+            true,
+            10.5,
+            if zh { th.on_accent() } else { th.ink },
+            HAlign::Center,
+            if zh { "\u{4e2d}/EN" } else { "EN/\u{4e2d}" },
+        );
+        self.push_hit(loc_r, HitAction::ToggleTemplateLocale);
+
+        // Center: Live 5-style switcher pill (now works on ALL 8 templates!)
+        let mid_x = back_r.pos.x + back_w + 6.0;
+        let mid_w = (loc_r.pos.x - mid_x - 6.0).max(76.0);
+        let mid_r = rect(mid_x, y + 4.0, mid_w, h - 8.0);
         let variants = templates::styles_for_template(archetype);
         if let Some(v) = variant {
             if !variants.is_empty() {
                 let idx = variants.iter().position(|it| it.id == v.id).unwrap_or(0) + 1;
-                let lbl = format!("Style: {}  {idx}/{} \u{21bb}", v.short_label, variants.len());
-                self.draw_card_box(cx, right_r, 16.0, th.card_fill(), th.border, false);
+                let lbl = format!("{} {idx}/{} \u{21bb}", v.short_label, variants.len());
+                self.draw_card_box(cx, mid_r, 16.0, th.card_fill(), th.border, false);
                 self.d.label_elided(
                     cx,
-                    rect(right_r.pos.x + 10.0, right_r.pos.y, right_w - 20.0, right_r.size.y),
+                    rect(mid_r.pos.x + 8.0, mid_r.pos.y, mid_w - 16.0, mid_r.size.y),
                     true,
-                    11.5,
+                    11.0,
                     th.ink,
                     HAlign::Center,
                     &lbl,
                 );
-                self.push_hit(right_r, HitAction::CyclePreviewStyle);
+                self.push_hit(mid_r, HitAction::CyclePreviewStyle);
                 return;
             }
         }
-        let lbl = format!("{tpl_name} \u{00b7} 4-Page Template");
-        self.draw_card_box(cx, right_r, 16.0, th.card_fill(), th.border, false);
+        let lbl = format!("{tpl_name} \u{00b7} 4 Pages");
+        self.draw_card_box(cx, mid_r, 16.0, th.card_fill(), th.border, false);
         self.d.label_elided(
             cx,
-            rect(right_r.pos.x + 10.0, right_r.pos.y, right_w - 20.0, right_r.size.y),
+            rect(mid_r.pos.x + 8.0, mid_r.pos.y, mid_w - 16.0, mid_r.size.y),
             true,
-            11.5,
+            11.0,
             th.muted,
             HAlign::Center,
             &lbl,
@@ -540,13 +612,65 @@ impl StudioAppView {
         y: f64,
         w: f64,
         h: f64,
-        th: &PreviewTheme,
+        _th: &PreviewTheme,
         t: f32,
     ) {
         let white = rgb(0xFF, 0xFF, 0xFF);
-        let gap = 8.0;
-        let voice_w = ((w - gap) * 0.43).clamp(124.0, 192.0);
-        let make_w = (w - gap - voice_w).max(120.0);
+        let cyan = rgb(0x38, 0xBD, 0xF8);
+
+        // Subtle eyebrow clarifying this is a live template preview (not yet added to My Work)
+        self.d.label(
+            cx,
+            rect(x, y + 2.0, w, 14.0),
+            true,
+            9.5,
+            alpha(white, 0.62),
+            HAlign::Center,
+            "TEMPLATE PREVIEW  \u{00b7}  SPEAK, TYPE, OR TAP TO CREATE IN MY WORK",
+        );
+
+        let row_y = y + 19.0;
+        let row_h = (h - 22.0).max(40.0);
+
+        // Inline Text Composer Mode (`⌨ Type` active!)
+        if self.input_focus == InputFocus::TemplatePrompt {
+            let send_w = 78.0;
+            let cancel_w = 34.0;
+            let input_w = (w - send_w - cancel_w - 12.0).max(110.0);
+            let ir = rect(x, row_y, input_w, row_h);
+            self.draw_card_box(cx, ir, 16.0, rgb(0x16, 0x20, 0x35), cyan, true);
+            let display = if self.template_prompt_draft.is_empty() {
+                "Type e.g. Tokyo food / \u{4e2d}\u{6587}\u{8bb0}\u{8d26}\u{2026}|".to_string()
+            } else {
+                format!("{}|", self.template_prompt_draft)
+            };
+            self.d.label_elided(
+                cx,
+                rect(ir.pos.x + 12.0, ir.pos.y, (ir.size.x - 24.0).max(40.0), ir.size.y),
+                false,
+                12.0,
+                if self.template_prompt_draft.is_empty() { alpha(white, 0.55) } else { white },
+                HAlign::Left,
+                &display,
+            );
+            self.push_hit(ir, HitAction::FocusTemplatePrompt);
+
+            let sr = rect(ir.pos.x + input_w + 6.0, row_y, send_w, row_h);
+            self.draw_grad_pill(cx, sr, 16.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+            self.d.label(cx, sr, true, 12.0, white, HAlign::Center, "Create");
+            self.push_hit(sr, HitAction::SubmitTemplatePrompt);
+
+            let cr = rect(sr.pos.x + send_w + 6.0, row_y, cancel_w, row_h);
+            self.d.rounded(cx, cr, 16.0, alpha(white, 0.14));
+            self.d.label(cx, cr, true, 14.0, white, HAlign::Center, "\u{00d7}");
+            self.push_hit(cr, HitAction::CancelTextInput);
+            return;
+        }
+
+        let gap = 7.0;
+        let type_w = 44.0;
+        let voice_w = ((w - type_w - gap * 2.0) * 0.40).clamp(102.0, 148.0);
+        let make_w = (w - type_w - voice_w - gap * 2.0).max(118.0);
 
         let snap = voice_input::snapshot();
         let recording = matches!(
@@ -565,11 +689,10 @@ impl StudioAppView {
             }
         );
 
-        let vr = rect(x, y + 3.0, voice_w, h - 6.0);
+        let vr = rect(x, row_y, voice_w, row_h);
         if recording {
-            // Live floating prompt hint right above the creation bar so users know they can speak freely
             let hint_r = rect(x, y - 34.0, w, 26.0);
-            self.d.rounded(cx, hint_r, 13.0, alpha(rgb(0x0F, 0x17, 0x2A), 0.92));
+            self.d.rounded(cx, hint_r, 13.0, alpha(rgb(0x0F, 0x17, 0x2A), 0.94));
             self.d.label_elided(
                 cx,
                 rect(hint_r.pos.x + 12.0, hint_r.pos.y, (hint_r.size.x - 24.0).max(80.0), 26.0),
@@ -580,16 +703,15 @@ impl StudioAppView {
                 "Listening \u{00b7} Say \"Make a Tokyo food app\" / \u{201c}\u{7528}\u{8fd9}\u{4e2a}\u{6a21}\u{7248}\u{505a}\u{4e00}\u{4e2a}xxx app\u{201d}",
             );
 
-            // Live coral-red recording pill with animated waveform + cancel X on right
-            self.d.rounded(cx, vr, 18.0, rgb(0xEF, 0x44, 0x44));
+            self.d.rounded(cx, vr, 16.0, rgb(0xEF, 0x44, 0x44));
             let level = match &snap {
                 VoiceSnapshot::Recording { level, .. } => (*level).max(0.25),
                 _ => 0.4,
             };
             let weights = [0.45f32, 0.9, 1.0, 0.65];
             for (i, ws) in weights.iter().enumerate() {
-                let bh = (7.0 + level * *ws * 16.0) as f64;
-                let bx = vr.pos.x + 12.0 + (i as f64) * 5.0;
+                let bh = (7.0 + level * *ws * 15.0) as f64;
+                let bx = vr.pos.x + 10.0 + (i as f64) * 5.0;
                 self.d.rounded(
                     cx,
                     rect(bx, vr.pos.y + (vr.size.y - bh) * 0.5, 3.0, bh),
@@ -597,60 +719,61 @@ impl StudioAppView {
                     white,
                 );
             }
-            let stop_w = (vr.size.x - 32.0).max(60.0);
+            let stop_w = (vr.size.x - 28.0).max(56.0);
             self.d.label_elided(
                 cx,
-                rect(vr.pos.x + 34.0, vr.pos.y, stop_w - 34.0, vr.size.y),
+                rect(vr.pos.x + 32.0, vr.pos.y, stop_w - 32.0, vr.size.y),
                 true,
-                11.5,
+                11.0,
                 white,
                 HAlign::Left,
-                "Tap Done",
+                "Done",
             );
             self.push_hit(rect(vr.pos.x, vr.pos.y, stop_w, vr.size.y), HitAction::TemplateStopVoice);
 
-            let cancel_r = rect(vr.pos.x + vr.size.x - 30.0, vr.pos.y, 30.0, vr.size.y);
-            self.d.label(cx, cancel_r, true, 13.0, alpha(white, 0.9), HAlign::Center, "\u{00d7}");
+            let cancel_r = rect(vr.pos.x + vr.size.x - 28.0, vr.pos.y, 28.0, vr.size.y);
+            self.d.label(cx, cancel_r, true, 13.5, alpha(white, 0.92), HAlign::Center, "\u{00d7}");
             self.push_hit(cancel_r, HitAction::TemplateCancelVoice);
         } else if busy {
-            self.d.rounded(cx, vr, 18.0, rgb(0x4F, 0x46, 0xE5));
-            self.d.label(cx, vr, true, 12.0, white, HAlign::Center, "Creating\u{2026}");
+            self.d.rounded(cx, vr, 16.0, rgb(0x4F, 0x46, 0xE5));
+            self.d.label(cx, vr, true, 11.5, white, HAlign::Center, "Creating\u{2026}");
             self.push_hit(vr, HitAction::TemplateCancelVoice);
         } else {
-            let v_bg = if th.is_dark {
-                rgb(0x1E, 0x29, 0x3B)
-            } else {
-                rgb(0x0F, 0x17, 0x2A)
-            };
-            self.draw_card_box(cx, vr, 18.0, v_bg, alpha(rgb(0x38, 0xBD, 0xF8), 0.5), false);
+            self.draw_card_box(cx, vr, 16.0, rgb(0x16, 0x20, 0x35), alpha(cyan, 0.55), false);
             self.draw_icon_glyph(
                 cx,
-                rect(vr.pos.x + 9.0, vr.pos.y + (vr.size.y - 22.0) * 0.5, 22.0, 22.0),
+                rect(vr.pos.x + 8.0, vr.pos.y + (vr.size.y - 20.0) * 0.5, 20.0, 20.0),
                 6.0,
-                rgb(0x38, 0xBD, 0xF8),
+                cyan,
                 rgb(0x81, 0x8C, 0xF8),
                 t,
             );
             self.d.label_elided(
                 cx,
-                rect(vr.pos.x + 33.0, vr.pos.y, (vr.size.x - 41.0).max(40.0), vr.size.y),
+                rect(vr.pos.x + 30.0, vr.pos.y, (vr.size.x - 36.0).max(38.0), vr.size.y),
                 true,
                 11.5,
                 white,
                 HAlign::Left,
-                "Voice Make",
+                "Voice",
             );
             self.push_hit(vr, HitAction::TemplateSpeak);
         }
 
+        // Middle compact `⌨` Type button so quiet-room users can type directly on any template!
+        let tr = rect(x + voice_w + gap, row_y, type_w, row_h);
+        self.draw_card_box(cx, tr, 16.0, rgb(0x16, 0x20, 0x35), alpha(white, 0.22), false);
+        self.d.label(cx, tr, true, 13.0, white, HAlign::Center, "Aa");
+        self.push_hit(tr, HitAction::FocusTemplatePrompt);
+
         // Right: Primary electric gradient CTA — `Make App with Template`
-        let mr = rect(x + voice_w + gap, y + 3.0, make_w, h - 6.0);
-        self.draw_grad_pill(cx, mr, 18.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+        let mr = rect(tr.pos.x + type_w + gap, row_y, make_w, row_h);
+        self.draw_grad_pill(cx, mr, 16.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
         self.d.label_elided(
             cx,
-            rect(mr.pos.x + 10.0, mr.pos.y, (mr.size.x - 20.0).max(60.0), mr.size.y),
+            rect(mr.pos.x + 8.0, mr.pos.y, (mr.size.x - 16.0).max(60.0), mr.size.y),
             true,
-            12.5,
+            12.0,
             white,
             HAlign::Center,
             "Make App with Template",
@@ -658,9 +781,11 @@ impl StudioAppView {
         self.push_hit(mr, HitAction::MakeAppFromTemplate);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_fullscreen_return_bar(
         &mut self,
         cx: &mut Cx2d,
+        project: &StudioProject,
         x: f64,
         y: f64,
         w: f64,
@@ -668,6 +793,7 @@ impl StudioAppView {
         archetype: &str,
         variant: Option<&templates::StyleVariant>,
         th: &PreviewTheme,
+        t: f32,
     ) {
         let pill_bg = if th.is_dark {
             alpha(rgb(0xFF, 0xFF, 0xFF), 0.14)
@@ -676,51 +802,66 @@ impl StudioAppView {
         };
         let pill_fg = th.ink;
 
-        // Left: `< Templates` — 1-tap return directly to Studio Template Browsing!
-        let back_w = 112.0;
+        // Left: contextual `< My Work` / `< Templates` / `< Studio`
+        let back_lbl = if self.opened_from_my_work {
+            "\u{2039} My Work"
+        } else if project.template_id.is_some() {
+            "\u{2039} Templates"
+        } else {
+            "\u{2039} Studio"
+        };
+        let back_w = 102.0;
         let back_r = rect(x, y + 4.0, back_w, h - 8.0);
         self.draw_card_box(cx, back_r, 16.0, pill_bg, th.border, false);
-        self.d.label(
-            cx,
-            back_r,
-            true,
-            12.5,
-            pill_fg,
-            HAlign::Center,
-            "\u{2039} Templates",
-        );
+        self.d.label(cx, back_r, true, 12.0, pill_fg, HAlign::Center, back_lbl);
         self.push_hit(back_r, HitAction::ExitFullScreenToTemplates);
 
-        // Right: `Edit` — return to Step 2 workspace editor
-        let edit_w = 68.0;
+        // Far right: `Edit` + compact green `Run ▶`
+        let edit_w = 54.0;
         let edit_r = rect(x + w - edit_w, y + 4.0, edit_w, h - 8.0);
         self.draw_card_box(cx, edit_r, 16.0, th.accent_a, th.accent_a, false);
-        self.d.label(
-            cx,
-            edit_r,
-            true,
-            12.0,
-            th.on_accent(),
-            HAlign::Center,
-            "Edit",
-        );
+        self.d.label(cx, edit_r, true, 11.5, th.on_accent(), HAlign::Center, "Edit");
         self.push_hit(edit_r, HitAction::ExitFullScreenToEditor);
 
-        // Center: Live pulsing AI Building badge while AI runs in background, else active UX Style switcher!
+        let run_w = 58.0;
+        let run_r = rect(edit_r.pos.x - run_w - 5.0, y + 4.0, run_w, h - 8.0);
+        self.draw_grad_pill(cx, run_r, 16.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
+        self.d.label(cx, run_r, true, 11.0, rgb(0xFF, 0xFF, 0xFF), HAlign::Center, "Run \u{25b6}");
+        self.push_hit(run_r, HitAction::InstallToHome);
+
+        // Center: Live animated pulsing AI Building pill while AI builds this project, else UX Style switcher!
         let variants = templates::styles_for_template(archetype);
-        let mid_x = back_r.pos.x + back_w + 8.0;
-        let mid_w = (edit_r.pos.x - mid_x - 8.0).max(60.0);
+        let mid_x = back_r.pos.x + back_w + 6.0;
+        let mid_w = (run_r.pos.x - mid_x - 6.0).max(56.0);
         let mid_r = rect(mid_x, y + 4.0, mid_w, h - 8.0);
-        if crate::system_chat::is_turn_active() {
+        if self.is_project_building(&project.id) {
             let secs = self
                 .ai_build_started
                 .map(|s| s.elapsed().as_secs())
                 .unwrap_or(0);
-            let lbl = format!("\u{27f3} AI Building {secs}s");
             self.draw_grad_pill(cx, mid_r, 16.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x63, 0x66, 0xF1));
+            // Smooth ping-pong shimmer highlight + live animated dot wave inside the pill
+            let ping = (0.5 - 0.5 * (t * 2.4).cos()) as f64;
+            let glow_w = (mid_w * 0.34).clamp(18.0, 42.0);
+            self.d.rounded(
+                cx,
+                rect(mid_r.pos.x + (mid_w - glow_w) * ping, mid_r.pos.y, glow_w, mid_r.size.y),
+                16.0,
+                alpha(rgb(0xFF, 0xFF, 0xFF), 0.18),
+            );
+            for di in 0..3 {
+                let b = ((t * 5.0 - (di as f32) * 0.9).sin() * 0.5 + 0.5) as f64;
+                self.d.rounded(
+                    cx,
+                    rect(mid_r.pos.x + 10.0 + (di as f64) * 6.0, mid_r.pos.y + 14.0 - b * 4.0, 4.0, 4.0),
+                    2.0,
+                    rgb(0xFF, 0xFF, 0xFF),
+                );
+            }
+            let lbl = format!("AI {secs}s");
             self.d.label_elided(
                 cx,
-                rect(mid_r.pos.x + 8.0, mid_r.pos.y, mid_w - 16.0, mid_r.size.y),
+                rect(mid_r.pos.x + 28.0, mid_r.pos.y, (mid_w - 34.0).max(24.0), mid_r.size.y),
                 true,
                 11.0,
                 rgb(0xFF, 0xFF, 0xFF),
@@ -734,13 +875,13 @@ impl StudioAppView {
         if let Some(v) = variant {
             if !variants.is_empty() {
                 let idx = variants.iter().position(|it| it.id == v.id).unwrap_or(0) + 1;
-                let lbl = format!("{}  {idx}/{} \u{21bb}", v.short_label, variants.len());
+                let lbl = format!("{} {idx}/{} \u{21bb}", v.short_label, variants.len());
                 self.draw_card_box(cx, mid_r, 16.0, th.card_fill(), th.border, false);
                 self.d.label_elided(
                     cx,
-                    rect(mid_r.pos.x + 8.0, mid_r.pos.y, mid_w - 16.0, mid_r.size.y),
+                    rect(mid_r.pos.x + 6.0, mid_r.pos.y, (mid_w - 12.0).max(24.0), mid_r.size.y),
                     true,
-                    11.5,
+                    11.0,
                     th.ink,
                     HAlign::Center,
                     &lbl,
@@ -753,10 +894,10 @@ impl StudioAppView {
             cx,
             mid_r,
             true,
-            12.5,
+            11.5,
             th.muted,
             HAlign::Center,
-            "Live Preview",
+            "Preview",
         );
     }
 
@@ -808,6 +949,8 @@ impl StudioAppView {
         fullscreen: bool,
     ) -> f64 {
         let zh = project.is_chinese();
+        // Smooth 180ms ease-out horizontal slide on tab switch / detail drill-down (0 when idle or reduce_motion!)
+        let px = px + self.page_slide_dx();
         // If user drilled into a detail page, render that detail page cleanly with `< Back`.
         if let Some(detail_idx) = self.preview_detail {
             return self.draw_preview_detail_page(cx, archetype, th, detail_idx, px, py, pw, fullscreen, zh);
@@ -865,15 +1008,38 @@ impl StudioAppView {
                     py + 374.0
                 }
                 "habit_grid" => {
-                    self.draw_preview_habit_grid(cx, project, px, py, pw);
+                    self.draw_preview_habit_grid(
+                        cx,
+                        project,
+                        active_variant.unwrap_or(&templates::HABIT_STYLES[0]),
+                        px,
+                        py,
+                        pw,
+                    );
                     py + 370.0
                 }
                 "pocket_ledger" => {
-                    self.draw_preview_pocket_ledger(cx, project, px, py, pw, t);
+                    self.draw_preview_pocket_ledger(
+                        cx,
+                        project,
+                        active_variant.unwrap_or(&templates::LEDGER_STYLES[0]),
+                        px,
+                        py,
+                        pw,
+                        t,
+                    );
                     py + 370.0
                 }
                 "focus_timer" => {
-                    self.draw_preview_focus_timer(cx, project, px, py, pw);
+                    self.draw_preview_focus_timer(
+                        cx,
+                        project,
+                        active_variant.unwrap_or(&templates::FOCUS_STYLES[0]),
+                        px,
+                        py,
+                        pw,
+                        t,
+                    );
                     py + 370.0
                 }
                 _ => {
@@ -899,14 +1065,14 @@ impl StudioAppView {
 
         // Tabs 1..=3: Genuine multi-page app screens with rich fake data & drill-down links!
         match archetype {
-            "wanderatlas" => self.draw_wanderatlas_page(cx, th, tab, px, py, pw, fullscreen),
-            "skypulse" => self.draw_skypulse_page(cx, th, tab, px, py, pw, fullscreen),
-            "parislumiere" => self.draw_parislumiere_page(cx, th, tab, px, py, pw, fullscreen),
-            "pulsewire" => self.draw_pulsewire_page(cx, th, tab, px, py, pw, fullscreen),
-            "habit_grid" => self.draw_habit_page(cx, th, tab, px, py, pw, fullscreen),
+            "wanderatlas" => self.draw_wanderatlas_page(cx, th, tab, px, py, pw, fullscreen, zh),
+            "skypulse" => self.draw_skypulse_page(cx, th, tab, px, py, pw, fullscreen, zh),
+            "parislumiere" => self.draw_parislumiere_page(cx, th, tab, px, py, pw, fullscreen, zh),
+            "pulsewire" => self.draw_pulsewire_page(cx, th, tab, px, py, pw, fullscreen, zh),
+            "habit_grid" => self.draw_habit_page(cx, th, tab, px, py, pw, fullscreen, zh),
             "pocket_ledger" => self.draw_ledger_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            "focus_timer" => self.draw_focus_page(cx, th, tab, px, py, pw, fullscreen),
-            _ => self.draw_auraflow_page(cx, th, tab, px, py, pw, fullscreen),
+            "focus_timer" => self.draw_focus_page(cx, th, tab, px, py, pw, fullscreen, zh),
+            _ => self.draw_auraflow_page(cx, th, tab, px, py, pw, fullscreen, t, zh),
         }
     }
 
@@ -925,46 +1091,101 @@ impl StudioAppView {
         zh: bool,
     ) -> f64 {
         let (sec_title, cards): (&str, [(&str, &str, &str, usize); 3]) = match archetype {
-            "wanderatlas" => (
-                "UPCOMING RESERVATIONS & PASSES",
-                [
-                    ("BOARDING PASS", "ANA NH007  \u{00b7}  SFO \u{2192} KIX", "Seat 14A  \u{00b7}  Gate G9  \u{00b7}  On Time", 0),
-                    ("RYOKAN CHECK-IN", "Hoshinoya Kyoto Riverside", "Conf #KY-8842  \u{00b7}  15:00 Boat Transfer", 1),
-                    ("DINING", "Pontocho Kappo Kaiseki", "19:30  \u{00b7}  Counter for 2  \u{00b7}  Confirmed", 2),
-                ],
-            ),
-            "skypulse" => (
-                "ATMOSPHERIC DETAILS & ALERTS",
-                [
-                    ("AIR QUALITY", "AQI 24  \u{00b7}  Clean Coastal Breeze", "PM2.5 5.8 \u{00b5}g/m\u{00b3}  \u{00b7}  Visibility 16 km", 0),
-                    ("SOLAR & GOLDEN HOUR", "Sunrise 07:08  \u{00b7}  Sunset 16:52", "Golden Hour 16:14  \u{00b7}  UV Peak 13:30", 1),
-                    ("MARINE SWELL", "NW 1.8m @ 13s  \u{00b7}  Water 14\u{00b0}C", "High Tide 11:42  \u{00b7}  Low Tide 18:19", 2),
-                ],
-            ),
-            "parislumiere" => (
-                "EDITOR'S PICKS NEARBY",
-                [
-                    ("BOULANGERIE", "Du Pain et des Id\u{00e9}es", "34 Rue Yves Toudic  \u{00b7}  Pistachio Escargot", 0),
-                    ("MUSEUM", "Mus\u{00e9}e Rodin Sculpture Garden", "M13 Varenne  \u{00b7}  Open until 18:30", 1),
-                    ("BOOKSHOP", "Shakespeare & Company", "37 Rue de la B\u{00fb}cherie  \u{00b7}  Left Bank", 2),
-                ],
-            ),
-            "pulsewire" => (
-                "DEEP-DIVE BRIEFINGS (TAP TO READ)",
-                [
-                    ("AI SYSTEMS", "Speculative Decoding on Mobile NPUs", "4.2x latency reduction with draft heads  \u{00b7}  4m read", 0),
-                    ("RUST COMPILER", "Zero-Copy Wasm Component ABI 1.0", "38% faster incremental links  \u{00b7}  5m read", 1),
-                    ("SILICON", "Inside Shared Tile-Memory GPUs", "Why bandwidth beats raw FLOPS on phones  \u{00b7}  6m read", 2),
-                ],
-            ),
-            "habit_grid" => (
-                "WEEKLY MOMENTUM & MILESTONES",
-                [
-                    ("STREAK RECORD", "14-Day Perfect Morning Chain", "92% monthly consistency  \u{00b7}  Top 5% personal best", 0),
-                    ("NEXT RITUAL", "Evening Reflection & Reading", "Scheduled 21:15  \u{00b7}  15 min quiet block", 1),
-                    ("WEEKLY SUMMARY", "26 / 28 Check-Ins Complete", "Zero missed workouts this week", 2),
-                ],
-            ),
+            "wanderatlas" => if zh {
+                (
+                    "预订行程与电子票据",
+                    [
+                        ("登机牌", "ANA NH007  \u{00b7}  旧金山 \u{2192} 关西", "14A 靠窗  \u{00b7}  G9 登机口  \u{00b7}  准点", 0),
+                        ("温泉旅馆", "虹夕诺雅 京都岚山", "确认号 #KY-8842  \u{00b7}  15:00 渡船接驳", 1),
+                        ("晚餐预约", "先斗町割烹怀石", "19:30  \u{00b7}  吧台2位  \u{00b7}  已确认", 2),
+                    ],
+                )
+            } else {
+                (
+                    "UPCOMING RESERVATIONS & PASSES",
+                    [
+                        ("BOARDING PASS", "ANA NH007  \u{00b7}  SFO \u{2192} KIX", "Seat 14A  \u{00b7}  Gate G9  \u{00b7}  On Time", 0),
+                        ("RYOKAN CHECK-IN", "Hoshinoya Kyoto Riverside", "Conf #KY-8842  \u{00b7}  15:00 Boat Transfer", 1),
+                        ("DINING", "Pontocho Kappo Kaiseki", "19:30  \u{00b7}  Counter for 2  \u{00b7}  Confirmed", 2),
+                    ],
+                )
+            },
+            "skypulse" => if zh {
+                (
+                    "气象详情与出行提醒",
+                    [
+                        ("空气质量", "AQI 24  \u{00b7}  空气清新优良", "PM2.5 5.8 \u{00b5}g/m\u{00b3}  \u{00b7}  能见度 16 公里", 0),
+                        ("日出日落", "日出 07:08  \u{00b7}  日落 16:52", "黄金拍摄时刻 16:14  \u{00b7}  紫外线峰值 13:30", 1),
+                        ("海风潮汐", "西北浪 1.8米  \u{00b7}  水温 14\u{00b0}C", "高潮 11:42  \u{00b7}  低潮 18:19", 2),
+                    ],
+                )
+            } else {
+                (
+                    "ATMOSPHERIC DETAILS & ALERTS",
+                    [
+                        ("AIR QUALITY", "AQI 24  \u{00b7}  Clean Coastal Breeze", "PM2.5 5.8 \u{00b5}g/m\u{00b3}  \u{00b7}  Visibility 16 km", 0),
+                        ("SOLAR & GOLDEN HOUR", "Sunrise 07:08  \u{00b7}  Sunset 16:52", "Golden Hour 16:14  \u{00b7}  UV Peak 13:30", 1),
+                        ("MARINE SWELL", "NW 1.8m @ 13s  \u{00b7}  Water 14\u{00b0}C", "High Tide 11:42  \u{00b7}  Low Tide 18:19", 2),
+                    ],
+                )
+            },
+            "parislumiere" => if zh {
+                (
+                    "编辑精选 · 附近好去处",
+                    [
+                        ("法式烘焙", "Du Pain et des Id\u{00e9}es", "圣马丁运河旁  \u{00b7}  招牌开心果蜗牛卷", 0),
+                        ("雕塑花园", "罗丹美术馆花园", "M13 Varenne  \u{00b7}  开放至 18:30", 1),
+                        ("左岸书店", "莎士比亚书店", "塞纳河左岸  \u{00b7}  百年独立书店", 2),
+                    ],
+                )
+            } else {
+                (
+                    "EDITOR'S PICKS NEARBY",
+                    [
+                        ("BOULANGERIE", "Du Pain et des Id\u{00e9}es", "34 Rue Yves Toudic  \u{00b7}  Pistachio Escargot", 0),
+                        ("MUSEUM", "Mus\u{00e9}e Rodin Sculpture Garden", "M13 Varenne  \u{00b7}  Open until 18:30", 1),
+                        ("BOOKSHOP", "Shakespeare & Company", "37 Rue de la B\u{00fb}cherie  \u{00b7}  Left Bank", 2),
+                    ],
+                )
+            },
+            "pulsewire" => if zh {
+                (
+                    "深度科技早报（点击阅读）",
+                    [
+                        ("端侧 AI", "手机 NPU 投机解码提速 4.2 倍", "离线推理延迟大幅降低  \u{00b7}  4分钟阅读", 0),
+                        ("系统编程", "Rust Wasm 组件零拷贝接口", "增量链接提速 38%  \u{00b7}  5分钟阅读", 1),
+                        ("芯片架构", "移动 GPU 片上缓存如何省电 40%", "带宽优势解析  \u{00b7}  6分钟阅读", 2),
+                    ],
+                )
+            } else {
+                (
+                    "DEEP-DIVE BRIEFINGS (TAP TO READ)",
+                    [
+                        ("AI SYSTEMS", "Speculative Decoding on Mobile NPUs", "4.2x latency reduction with draft heads  \u{00b7}  4m read", 0),
+                        ("RUST COMPILER", "Zero-Copy Wasm Component ABI 1.0", "38% faster incremental links  \u{00b7}  5m read", 1),
+                        ("SILICON", "Inside Shared Tile-Memory GPUs", "Why bandwidth beats raw FLOPS on phones  \u{00b7}  6m read", 2),
+                    ],
+                )
+            },
+            "habit_grid" => if zh {
+                (
+                    "本周打卡趋势与里程碑",
+                    [
+                        ("连胜纪录", "14 天连续早起打卡", "月度完成率 92%  \u{00b7}  刷新个人最佳", 0),
+                        ("下一项习惯", "晚间静心阅读 20 页", "预计 21:15  \u{00b7}  15 分钟无干扰时段", 1),
+                        ("本周总结", "已完成 26 / 28 次打卡", "本周运动零缺席", 2),
+                    ],
+                )
+            } else {
+                (
+                    "WEEKLY MOMENTUM & MILESTONES",
+                    [
+                        ("STREAK RECORD", "14-Day Perfect Morning Chain", "92% monthly consistency  \u{00b7}  Top 5% personal best", 0),
+                        ("NEXT RITUAL", "Evening Reflection & Reading", "Scheduled 21:15  \u{00b7}  15 min quiet block", 1),
+                        ("WEEKLY SUMMARY", "26 / 28 Check-Ins Complete", "Zero missed workouts this week", 2),
+                    ],
+                )
+            },
             "pocket_ledger" => {
                 if zh {
                     (
@@ -986,22 +1207,44 @@ impl StudioAppView {
                     )
                 }
             }
-            "focus_timer" => (
-                "TODAY'S DEEP-WORK QUEUE",
-                [
-                    ("IN PROGRESS", "Ship Multi-Page App Templates", "2 of 3 blocks complete  \u{00b7}  50m logged", 0),
-                    ("UP NEXT", "Profile 120Hz GPU Frame Pacing", "Estimated 25m  \u{00b7}  High priority", 1),
-                    ("COMPLETED", "Audit 25 Artistic UX Styles", "Done 10:45  \u{00b7}  Avg score 96.0/100", 2),
-                ],
-            ),
-            _ => (
-                "RECOVERY & EVENING FLOW",
-                [
-                    ("READINESS 92/100", "HRV 68 ms  \u{00b7}  Resting HR 54 bpm", "Sleep 7h 48m  \u{00b7}  Optimal recovery window", 0),
-                    ("GUIDED SESSION", "4-7-8 Evening Nervous System Reset", "5 min  \u{00b7}  Tap to open Breath Studio", 1),
-                    ("JOURNAL NOTE", "Dec 5  \u{00b7}  Calm focus after morning walk", "Mood: Energized  \u{00b7}  Caffeine cutoff 14:00", 2),
-                ],
-            ),
+            "focus_timer" => if zh {
+                (
+                    "今日深度专注清单",
+                    [
+                        ("进行中", "打磨多页应用交互体验", "已完成 2/3 轮  \u{00b7}  累计 50 分钟", 0),
+                        ("下一项", "优化 120Hz 顺滑帧率", "预计 25 分钟  \u{00b7}  高优先级", 1),
+                        ("已完成", "完成 40 套风格视觉评审", "10:45 完成  \u{00b7}  均分 96.0/100", 2),
+                    ],
+                )
+            } else {
+                (
+                    "TODAY'S DEEP-WORK QUEUE",
+                    [
+                        ("IN PROGRESS", "Ship Multi-Page App Templates", "2 of 3 blocks complete  \u{00b7}  50m logged", 0),
+                        ("UP NEXT", "Profile 120Hz GPU Frame Pacing", "Estimated 25m  \u{00b7}  High priority", 1),
+                        ("COMPLETED", "Audit 40 Artistic UX Styles", "Done 10:45  \u{00b7}  Avg score 96.0/100", 2),
+                    ],
+                )
+            },
+            _ => if zh {
+                (
+                    "身心恢复与晚间节律",
+                    [
+                        ("状态评分 92/100", "HRV 68 ms  \u{00b7}  静息心率 54 bpm", "睡眠 7小时48分  \u{00b7}  恢复极佳", 0),
+                        ("呼吸练习", "4-7-8 睡前神经放松引导", "5 分钟  \u{00b7}  点击进入呼吸练习", 1),
+                        ("每日随笔", "12月5日  \u{00b7}  晨间散步后思路清晰", "心情：充沛  \u{00b7}  14:00 后无咖啡因", 2),
+                    ],
+                )
+            } else {
+                (
+                    "RECOVERY & EVENING FLOW",
+                    [
+                        ("READINESS 92/100", "HRV 68 ms  \u{00b7}  Resting HR 54 bpm", "Sleep 7h 48m  \u{00b7}  Optimal recovery window", 0),
+                        ("GUIDED SESSION", "4-7-8 Evening Nervous System Reset", "5 min  \u{00b7}  Tap to open Breath Studio", 1),
+                        ("JOURNAL NOTE", "Dec 5  \u{00b7}  Calm focus after morning walk", "Mood: Energized  \u{00b7}  Caffeine cutoff 14:00", 2),
+                    ],
+                )
+            },
         };
 
         if self.rect_visible(py, 22.0) {
@@ -1028,6 +1271,7 @@ impl StudioAppView {
     // ------------------------------------------------------------------
     // 1. WanderAtlas Multi-Page Views (Itinerary, Packing, Wallet & FX)
     // ------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn draw_wanderatlas_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1037,9 +1281,14 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
         let trip_idx = self.preview_filter % 3;
-        let trip_names = ["Kyoto 6d", "Amalfi 5d", "Iceland 7d"];
+        let trip_names = if zh {
+            ["京都 6日", "阿马尔菲 5日", "冰岛 7日"]
+        } else {
+            ["Kyoto 6d", "Amalfi 5d", "Iceland 7d"]
+        };
         let tw = (pw - 12.0) / 3.0;
         if self.rect_visible(py, 28.0) {
             for (i, tn) in trip_names.iter().enumerate() {
@@ -1054,31 +1303,55 @@ impl StudioAppView {
             1 => {
                 // Itinerary Page
                 if self.rect_visible(py, 22.0) {
-                    let hdr = match trip_idx {
-                        1 => "AMALFI COAST  \u{00b7}  DAY 1 ITINERARY",
-                        2 => "ICELAND SOUTH COAST  \u{00b7}  DAY 3",
-                        _ => "KYOTO HIGASHIYAMA  \u{00b7}  DAY 2",
+                    let hdr = match (zh, trip_idx) {
+                        (true, 1) => "阿马尔菲海岸  \u{00b7}  第 1 天行程",
+                        (true, 2) => "冰岛南部环线  \u{00b7}  第 3 天行程",
+                        (true, _) => "京都东山古道  \u{00b7}  第 2 天行程",
+                        (false, 1) => "AMALFI COAST  \u{00b7}  DAY 1 ITINERARY",
+                        (false, 2) => "ICELAND SOUTH COAST  \u{00b7}  DAY 3",
+                        (false, _) => "KYOTO HIGASHIYAMA  \u{00b7}  DAY 2",
                     };
                     self.d.label(cx, rect(px, py, pw, 18.0), true, 10.5, th.muted, HAlign::Left, hdr);
                 }
                 py += 22.0;
 
-                let stops: [(&str, &str, &str, &str); 5] = match trip_idx {
-                    1 => [
+                let stops: [(&str, &str, &str, &str); 5] = match (zh, trip_idx) {
+                    (true, 1) => [
+                        ("08:15", "众神之路悬崖徒步", "俯瞰阿马尔菲蔚蓝海岸线", "徒步"),
+                        ("12:30", "拉韦洛柠檬露台午餐", "现做意面配海景露台", "美食"),
+                        ("15:30", "辛布隆别墅花园", "无穷露台绝佳机位", "文化"),
+                        ("18:15", "波西塔诺日落渡船", "海上黄金时刻航线", "交通"),
+                        ("20:00", "海滨炭烤海鲜晚餐", "当地白葡萄酒配鲜鱼", "晚餐"),
+                    ],
+                    (true, 2) => [
+                        ("08:30", "斯科加瀑布上方步道", "穿越 20 座峡谷瀑布群", "自然"),
+                        ("11:45", "维克镇黑沙滩烘焙屋", "暖心羊肉汤与黑麦面包", "美食"),
+                        ("14:30", "杰古沙龙冰河湖", "近距离观赏蓝色漂浮冰山", "自然"),
+                        ("17:00", "钻石沙滩日落漫步", "黑沙滩上的晶莹碎冰", "漫步"),
+                        ("22:30", "极光观测高地", "KP-5 晴朗夜空极光预警", "夜景"),
+                    ],
+                    (true, _) => [
+                        ("07:30", "岚山竹林小径清晨", "避开人潮的北门晨光", "漫步"),
+                        ("10:30", "天龙寺曹源池庭园", "古刹枯山水与红叶回廊", "文化"),
+                        ("13:15", "锦市场地道美食巡礼", "宇治抹茶甜品与豆皮串", "美食"),
+                        ("16:45", "清水寺悬空舞台日落", "俯瞰京都古城晚霞", "古寺"),
+                        ("19:30", "先斗町割烹怀石料理", "吧台席位已确认预约", "晚餐"),
+                    ],
+                    (false, 1) => [
                         ("08:15", "Path of the Gods Ridge", "Bomerano \u{2192} Nocelle cliff trail", "Walk"),
                         ("12:30", "Ravello Lemon Terrace", "Fresh scialatielli & Amalfi view", "Food"),
                         ("15:30", "Villa Cimbrone Gardens", "Terrace of Infinity overlook", "Culture"),
                         ("18:15", "Positano Spiaggia Ferry", "Golden-hour coastal boat", "Transit"),
                         ("20:00", "Da Adolfo Waterfront", "Grilled catch & local white", "Dining"),
                     ],
-                    2 => [
+                    (false, 2) => [
                         ("08:30", "Skogafoss Upper Trail", "20 waterfall canyon overlook", "Nature"),
                         ("11:45", "Vik Black Sand Bakery", "Warm rye bread & lamb soup", "Food"),
                         ("14:30", "Jokulsarlon Lagoon", "Floating glacier icebergs", "Nature"),
                         ("17:00", "Diamond Beach Walk", "Ice shards on basalt shore", "Walk"),
                         ("22:30", "Aurora Lookout Ridge", "KP-5 clear northern sky", "Night"),
                     ],
-                    _ => [
+                    (false, _) => [
                         ("07:30", "Arashiyama Bamboo Grove", "North Gate sunrise entry", "Walk"),
                         ("10:30", "Tenryu-ji Zen Garden", "Sogenchi pond veranda", "Culture"),
                         ("13:15", "Nishiki Market Tasting", "Matcha sweets & yuba skewers", "Food"),
@@ -1115,23 +1388,40 @@ impl StudioAppView {
             }
             2 => {
                 // Packing List Page
-                let items = [
-                    ("Passport & JR Rail Pass", "Docs"),
-                    ("Type-A Universal Adapter", "Tech"),
-                    ("Packable Gore-Tex Shell", "Apparel"),
-                    ("Walking Sneakers (Broken-In)", "Apparel"),
-                    ("IC Suica Card & Yen Pouch", "Money"),
-                    ("Mirrorless Camera + 2 Batteries", "Tech"),
-                    ("Insulated 500ml Water Flask", "Gear"),
-                    ("Pocket Notebook & Fountain Pen", "Personal"),
-                ];
+                let items = if zh {
+                    [
+                        ("护照与 JR 铁路通票", "证件"),
+                        ("全球通用转换插头", "数码"),
+                        ("轻便防水冲锋衣", "衣物"),
+                        ("舒适耐走运动鞋", "衣物"),
+                        ("交通西瓜卡与日元零钱", "支付"),
+                        ("微单相机 + 两块备用电池", "摄影"),
+                        ("500ml 轻量化保温杯", "随身"),
+                        ("口袋手账与钢笔", "日常"),
+                    ]
+                } else {
+                    [
+                        ("Passport & JR Rail Pass", "Docs"),
+                        ("Type-A Universal Adapter", "Tech"),
+                        ("Packable Gore-Tex Shell", "Apparel"),
+                        ("Walking Sneakers (Broken-In)", "Apparel"),
+                        ("IC Suica Card & Yen Pouch", "Money"),
+                        ("Mirrorless Camera + 2 Batteries", "Tech"),
+                        ("Insulated 500ml Water Flask", "Gear"),
+                        ("Pocket Notebook & Fountain Pen", "Personal"),
+                    ]
+                };
                 let packed_n = (0..items.len()).filter(|i| self.is_checked((*i + 8) as u32)).count();
                 let pct = ((packed_n as f64 / items.len() as f64) * 100.0).round() as u32;
                 let hdr_h = 54.0;
                 if self.rect_visible(py, hdr_h) {
                     let hr = rect(px, py, pw, hdr_h);
                     self.draw_themed_card(cx, hr, th, false);
-                    let lbl = format!("PACKING READINESS  \u{00b7}  {packed_n}/{} ({pct}%)", items.len());
+                    let lbl = if zh {
+                        format!("行李打包进度  \u{00b7}  {packed_n}/{} ({pct}%)", items.len())
+                    } else {
+                        format!("PACKING READINESS  \u{00b7}  {packed_n}/{} ({pct}%)", items.len())
+                    };
                     self.d.label(cx, rect(px + 12.0, py + 8.0, pw - 24.0, 16.0), true, 10.5, th.accent_a, HAlign::Left, &lbl);
                     self.d.rounded(cx, rect(px + 12.0, py + 32.0, pw - 24.0, 10.0), 4.0, th.canvas);
                     let fill_w = ((pw - 24.0) * (packed_n as f64 / items.len() as f64)).max(12.0);
@@ -1168,7 +1458,7 @@ impl StudioAppView {
                 if self.rect_visible(py, 28.0) {
                     for (i, a) in amt_presets.iter().enumerate() {
                         let ar = rect(px + (i as f64) * (aw + 6.0), py, aw, 26.0);
-                        let s = format!("${a}");
+                        let s = if zh { format!("\u{00a5}{a}") } else { format!("${a}") };
                         self.draw_themed_pill(cx, ar, th, i == amt_idx, &s, 10.5);
                         self.push_hit(ar, HitAction::SetPreviewStep(i as u32));
                     }
@@ -1180,9 +1470,9 @@ impl StudioAppView {
                     let fxr = rect(px, py, pw, fx_h);
                     self.draw_themed_card(cx, fxr, th, true);
                     let (pair, conv, rate) = match trip_idx {
-                        1 => ("USD \u{2192} EUR", format!("\u{20ac}{:.2}", amt as f64 * 0.924), "1 USD = 0.924 EUR  \u{00b7}  ECB Offline"),
-                        2 => ("USD \u{2192} ISK", format!("kr {}", (amt as f64 * 136.8).round() as u32), "1 USD = 136.8 ISK  \u{00b7}  ECB Offline"),
-                        _ => ("USD \u{2192} JPY", format!("\u{00a5}{}", (amt as f64 * 149.8).round() as u32), "1 USD = 149.8 JPY  \u{00b7}  ECB Offline"),
+                        1 => ("USD \u{2192} EUR", format!("\u{20ac}{:.2}", amt as f64 * 0.924), if zh { "离线参考汇率  \u{00b7}  1 USD = 0.924 EUR" } else { "1 USD = 0.924 EUR  \u{00b7}  ECB Offline" }),
+                        2 => ("USD \u{2192} ISK", format!("kr {}", (amt as f64 * 136.8).round() as u32), if zh { "离线参考汇率  \u{00b7}  1 USD = 136.8 ISK" } else { "1 USD = 136.8 ISK  \u{00b7}  ECB Offline" }),
+                        _ => ("USD \u{2192} JPY", format!("\u{00a5}{}", (amt as f64 * 149.8).round() as u32), if zh { "离线参考汇率  \u{00b7}  1 USD = 149.8 JPY" } else { "1 USD = 149.8 JPY  \u{00b7}  ECB Offline" }),
                     };
                     self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 15.0), true, 10.0, th.accent_a, HAlign::Left, pair);
                     let eq = format!("${amt}  =  {conv}");
@@ -1192,16 +1482,33 @@ impl StudioAppView {
                 py += fx_h + 10.0;
 
                 if self.rect_visible(py, 20.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, "TRIP BUDGET LEDGER ($2,080 / $2,800)");
+                    self.d.label(
+                        cx,
+                        rect(px, py, pw, 16.0),
+                        true,
+                        10.0,
+                        th.muted,
+                        HAlign::Left,
+                        if zh { "旅行预算账本（已用 $2,080 / $2,800）" } else { "TRIP BUDGET LEDGER ($2,080 / $2,800)" },
+                    );
                 }
                 py += 20.0;
 
-                let expenses = [
-                    ("Flights (ANA Nonstop)", "$890", 0.43),
-                    ("Ryokan & Hotels (5 nights)", "$640", 0.31),
-                    ("JR Rail & Transit Pass", "$335", 0.16),
-                    ("Dining & Tea Houses", "$215", 0.10),
-                ];
+                let expenses = if zh {
+                    [
+                        ("往返直飞机票 (ANA)", "$890", 0.43),
+                        ("京都温泉旅馆 (5晚)", "$640", 0.31),
+                        ("JR 铁路与城际交通", "$335", 0.16),
+                        ("地道餐饮与茶屋", "$215", 0.10),
+                    ]
+                } else {
+                    [
+                        ("Flights (ANA Nonstop)", "$890", 0.43),
+                        ("Ryokan & Hotels (5 nights)", "$640", 0.31),
+                        ("JR Rail & Transit Pass", "$335", 0.16),
+                        ("Dining & Tea Houses", "$215", 0.10),
+                    ]
+                };
                 let limit = if fullscreen { 4 } else { 3 };
                 for (name, cost, frac) in expenses.iter().take(limit) {
                     let h = 48.0;
@@ -1223,6 +1530,7 @@ impl StudioAppView {
     // ------------------------------------------------------------------
     // 2. AuraFlow Multi-Page Views (Breathe, Rituals, Insights)
     // ------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn draw_auraflow_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1232,15 +1540,26 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        t: f32,
+        zh: bool,
     ) -> f64 {
         match tab {
             1 => {
-                // Guided Breathing Studio Page
-                let modes = [
-                    ("4-7-8 Calm", "Inhale 4s \u{00b7} Hold 7s \u{00b7} Exhale 8s", "Parasympathetic wind-down \u{00b7} 5 min"),
-                    ("Box Focus", "Inhale 4s \u{00b7} Hold 4s \u{00b7} Out 4s \u{00b7} Hold 4s", "Pre-work steady clarity \u{00b7} 4 min"),
-                    ("Sleep 4-8", "Inhale 4s \u{00b7} Soft Exhale 8s", "Lower heart rate before bed \u{00b7} 8 min"),
-                ];
+                // Keep breathing Zen rings alive smoothly while viewing Breathe tab!
+                self.ensure_motion_frame(cx.cx);
+                let modes = if zh {
+                    [
+                        ("4-7-8 舒缓", "吸气 4秒 \u{00b7} 屏息 7秒 \u{00b7} 呼气 8秒", "放松神经 \u{00b7} 5分钟"),
+                        ("箱式专注", "吸气 4秒 \u{00b7} 屏息 4秒 \u{00b7} 呼气 4秒", "工作前定神 \u{00b7} 4分钟"),
+                        ("睡前 4-8", "吸气 4秒 \u{00b7} 缓呼 8秒", "睡前降心率 \u{00b7} 8分钟"),
+                    ]
+                } else {
+                    [
+                        ("4-7-8 Calm", "Inhale 4s \u{00b7} Hold 7s \u{00b7} Exhale 8s", "Parasympathetic wind-down \u{00b7} 5 min"),
+                        ("Box Focus", "Inhale 4s \u{00b7} Hold 4s \u{00b7} Out 4s \u{00b7} Hold 4s", "Pre-work steady clarity \u{00b7} 4 min"),
+                        ("Sleep 4-8", "Inhale 4s \u{00b7} Soft Exhale 8s", "Lower heart rate before bed \u{00b7} 8 min"),
+                    ]
+                };
                 let sel = self.preview_filter % 3;
                 let mw = (pw - 12.0) / 3.0;
                 if self.rect_visible(py, 28.0) {
@@ -1256,10 +1575,14 @@ impl StudioAppView {
                 if self.rect_visible(py, pacer_h) {
                     let pr = rect(px, py, pw, pacer_h);
                     self.draw_themed_card(cx, pr, th, true);
-                    let active_phase = match self.preview_step % 3 {
-                        1 => ("HOLD", "7 seconds \u{00b7} Soft shoulders"),
-                        2 => ("EXHALE", "8 seconds \u{00b7} Slow release"),
-                        _ => ("INHALE", "4 seconds \u{00b7} Through nose"),
+                    let active_phase = match (sel, self.preview_step % 3) {
+                        (1, 1) => (if zh { "屏息" } else { "HOLD" }, if zh { "4秒 \u{00b7} 保持专注" } else { "4 seconds \u{00b7} Steady focus" }),
+                        (1, 2) => (if zh { "呼气" } else { "EXHALE" }, if zh { "4秒 \u{00b7} 匀速吐气" } else { "4 seconds \u{00b7} Even release" }),
+                        (2, 1) => (if zh { "轻停" } else { "PAUSE" }, if zh { "2秒 \u{00b7} 放松双肩" } else { "2 seconds \u{00b7} Relax jaw" }),
+                        (2, 2) => (if zh { "慢呼" } else { "SLOW EXHALE" }, if zh { "8秒 \u{00b7} 准备入眠" } else { "8 seconds \u{00b7} Drift to sleep" }),
+                        (_, 1) => (if zh { "屏息" } else { "HOLD" }, if zh { "7秒 \u{00b7} 放松双肩" } else { "7 seconds \u{00b7} Soft shoulders" }),
+                        (_, 2) => (if zh { "呼气" } else { "EXHALE" }, if zh { "8秒 \u{00b7} 缓慢吐气" } else { "8 seconds \u{00b7} Slow release" }),
+                        _ => (if zh { "吸气" } else { "INHALE" }, if zh { "4秒 \u{00b7} 用鼻深吸" } else { "4 seconds \u{00b7} Through nose" }),
                     };
                     self.draw_icon_glyph(
                         cx,
@@ -1267,28 +1590,36 @@ impl StudioAppView {
                         1.0,
                         th.accent_a,
                         th.accent_b,
-                        0.0,
+                        t,
                     );
                     self.d.label(cx, rect(px, py + 92.0, pw, 22.0), true, 16.0, th.ink, HAlign::Center, active_phase.0);
                     self.d.label(cx, rect(px, py + 114.0, pw, 16.0), false, 11.0, th.muted, HAlign::Center, active_phase.1);
                     if fullscreen {
                         let btn = rect(px + (pw - 140.0) * 0.5, py + 138.0, 140.0, 28.0);
-                        self.draw_themed_pill(cx, btn, th, true, "Next Phase \u{2192}", 11.0);
+                        self.draw_themed_pill(cx, btn, th, true, if zh { "下一节拍 \u{2192}" } else { "Next Phase \u{2192}" }, 11.0);
                     }
                     self.push_hit(pr, HitAction::AddPreviewWater(1));
                 }
                 py += pacer_h + 10.0;
 
                 if self.rect_visible(py, 18.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, "AMBIENT SOUNDSCAPES (TAP TO MIX)");
+                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, if zh { "白噪音环境音（点击混音）" } else { "AMBIENT SOUNDSCAPES (TAP TO MIX)" });
                 }
                 py += 20.0;
 
-                let sounds = [
-                    ("Kyoto Temple Rain", "Soft eaves & stone basin"),
-                    ("Cedar Forest Wind", "Binaural 432Hz drone"),
-                    ("Pacific Night Tide", "Slow 8-second wave swell"),
-                ];
+                let sounds = if zh {
+                    [
+                        ("京都古寺细雨", "屋檐滴水与石钵回响"),
+                        ("雪松林间微风", "432Hz 轻柔舒缓白噪"),
+                        ("太平洋夜潮声", "8秒缓慢海浪呼吸律动"),
+                    ]
+                } else {
+                    [
+                        ("Kyoto Temple Rain", "Soft eaves & stone basin"),
+                        ("Cedar Forest Wind", "Binaural 432Hz drone"),
+                        ("Pacific Night Tide", "Slow 8-second wave swell"),
+                    ]
+                };
                 let limit = if fullscreen { 3 } else { 2 };
                 for (i, (sn, desc)) in sounds.iter().take(limit).enumerate() {
                     let h = 48.0;
@@ -1300,7 +1631,7 @@ impl StudioAppView {
                         self.d.label_elided(cx, rect(px + 12.0, py + 7.0, pw - 74.0, 18.0), true, 12.5, th.ink, HAlign::Left, sn);
                         self.d.label_elided(cx, rect(px + 12.0, py + 26.0, pw - 74.0, 15.0), false, 10.0, th.muted, HAlign::Left, desc);
                         let pill = rect(px + pw - 58.0, py + 13.0, 46.0, 22.0);
-                        self.draw_themed_pill(cx, pill, th, on, if on { "ON" } else { "OFF" }, 9.5);
+                        self.draw_themed_pill(cx, pill, th, on, if on { if zh { "开启" } else { "ON" } } else if zh { "关闭" } else { "OFF" }, 9.5);
                         self.push_hit(sr, HitAction::TogglePreviewCheck(bit));
                     }
                     py += h + 8.0;
@@ -1308,13 +1639,23 @@ impl StudioAppView {
             }
             2 => {
                 // Daily Rituals & 7-Day Consistency Page
-                let rits = [
-                    ("07:15", "Morning Sunlight & Matcha", "14d streak"),
-                    ("12:30", "20m Mindful Outdoor Walk", "9d streak"),
-                    ("15:45", "Posture & Neck Mobility", "6d streak"),
-                    ("21:00", "Screen-Free Reading Hour", "11d streak"),
-                    ("21:45", "Magnesium & Herbal Tea", "8d streak"),
-                ];
+                let rits = if zh {
+                    [
+                        ("07:15", "晨间阳光与热抹茶", "连续 14 天"),
+                        ("12:30", "20 分钟户外正念散步", "连续 9 天"),
+                        ("15:45", "肩颈体态舒展放松", "连续 6 天"),
+                        ("21:00", "无屏幕静心阅读一小时", "连续 11 天"),
+                        ("21:45", "花草助眠茶与晚安记录", "连续 8 天"),
+                    ]
+                } else {
+                    [
+                        ("07:15", "Morning Sunlight & Matcha", "14d streak"),
+                        ("12:30", "20m Mindful Outdoor Walk", "9d streak"),
+                        ("15:45", "Posture & Neck Mobility", "6d streak"),
+                        ("21:00", "Screen-Free Reading Hour", "11d streak"),
+                        ("21:45", "Magnesium & Herbal Tea", "8d streak"),
+                    ]
+                };
                 let limit = if fullscreen { 5 } else { 4 };
                 for (i, (tm, name, st)) in rits.iter().take(limit).enumerate() {
                     let h = 50.0;
@@ -1340,7 +1681,7 @@ impl StudioAppView {
                 if self.rect_visible(py, ch_h) {
                     let cr = rect(px, py, pw, ch_h);
                     self.draw_themed_card(cx, cr, th, false);
-                    self.d.label(cx, rect(px + 12.0, py + 8.0, pw - 24.0, 14.0), true, 9.5, th.muted, HAlign::Left, "7-DAY RITUAL CONSISTENCY  \u{00b7}  91%");
+                    self.d.label(cx, rect(px + 12.0, py + 8.0, pw - 24.0, 14.0), true, 9.5, th.muted, HAlign::Left, if zh { "7日习惯完成率  \u{00b7}  91%" } else { "7-DAY RITUAL CONSISTENCY  \u{00b7}  91%" });
                     let days = [("M", 0.9), ("T", 1.0), ("W", 0.8), ("T", 1.0), ("F", 0.85), ("S", 0.95), ("S", 0.9)];
                     let bw = (pw - 24.0) / 7.0;
                     for (di, (dl, f)) in days.iter().enumerate() {
@@ -1358,28 +1699,36 @@ impl StudioAppView {
                 if self.rect_visible(py, 74.0) {
                     let c1 = rect(px, py, hw, 72.0);
                     self.draw_themed_card(cx, c1, th, false);
-                    self.d.label(cx, rect(px + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, "SLEEP QUALITY");
-                    self.d.label(cx, rect(px + 10.0, py + 24.0, hw - 20.0, 24.0), true, 20.0, th.ink, HAlign::Left, "7h 48m");
-                    self.d.label(cx, rect(px + 10.0, py + 50.0, hw - 20.0, 14.0), true, 10.0, th.accent_a, HAlign::Left, "91% Deep + REM");
+                    self.d.label(cx, rect(px + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, if zh { "睡眠质量" } else { "SLEEP QUALITY" });
+                    self.d.label(cx, rect(px + 10.0, py + 24.0, hw - 20.0, 24.0), true, 20.0, th.ink, HAlign::Left, if zh { "7小时48分" } else { "7h 48m" });
+                    self.d.label(cx, rect(px + 10.0, py + 50.0, hw - 20.0, 14.0), true, 10.0, th.accent_a, HAlign::Left, if zh { "91% 深睡+REM" } else { "91% Deep + REM" });
 
                     let c2 = rect(px + hw + 8.0, py, hw, 72.0);
                     self.draw_themed_card(cx, c2, th, false);
-                    self.d.label(cx, rect(c2.pos.x + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, "AVG HRV (7D)");
+                    self.d.label(cx, rect(c2.pos.x + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, if zh { "7日均值 HRV" } else { "AVG HRV (7D)" });
                     self.d.label(cx, rect(c2.pos.x + 10.0, py + 24.0, hw - 20.0, 24.0), true, 20.0, th.ink, HAlign::Left, "68 ms");
-                    self.d.label(cx, rect(c2.pos.x + 10.0, py + 50.0, hw - 20.0, 14.0), true, 10.0, th.accent_a, HAlign::Left, "+9 ms vs last wk");
+                    self.d.label(cx, rect(c2.pos.x + 10.0, py + 50.0, hw - 20.0, 14.0), true, 10.0, th.accent_a, HAlign::Left, if zh { "较上周 +9 ms" } else { "+9 ms vs last wk" });
                 }
                 py += 82.0;
 
                 if self.rect_visible(py, 18.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, "DAILY REFLECTION JOURNAL");
+                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, if zh { "每日身心随笔" } else { "DAILY REFLECTION JOURNAL" });
                 }
                 py += 20.0;
 
-                let entries = [
-                    ("Dec 5  \u{00b7}  Energized", "Morning sunlight walk cleared fog immediately. Hit 2.25L before 17:00."),
-                    ("Dec 4  \u{00b7}  Calm", "4-7-8 breathing before bed dropped resting HR to 53 bpm overnight."),
-                    ("Dec 3  \u{00b7}  Steady", "No caffeine after 14:00 made evening reading effortless."),
-                ];
+                let entries = if zh {
+                    [
+                        ("12月5日  \u{00b7}  精力充沛", "清晨阳光散步后头脑清醒，17点前完成 2.25L 饮水。"),
+                        ("12月4日  \u{00b7}  内心平静", "睡前 4-7-8 呼吸练习让夜间静息心率降至 53 bpm。"),
+                        ("12月3日  \u{00b7}  节奏平稳", "下午2点后停喝咖啡，晚间阅读非常轻松。"),
+                    ]
+                } else {
+                    [
+                        ("Dec 5  \u{00b7}  Energized", "Morning sunlight walk cleared fog immediately. Hit 2.25L before 17:00."),
+                        ("Dec 4  \u{00b7}  Calm", "4-7-8 breathing before bed dropped resting HR to 53 bpm overnight."),
+                        ("Dec 3  \u{00b7}  Steady", "No caffeine after 14:00 made evening reading effortless."),
+                    ]
+                };
                 let limit = if fullscreen { 3 } else { 2 };
                 for (i, (dt_s, body)) in entries.iter().take(limit).enumerate() {
                     let h = 68.0;
@@ -1388,7 +1737,7 @@ impl StudioAppView {
                         self.draw_themed_card(cx, jr, th, false);
                         self.d.label(cx, rect(px + 12.0, py + 8.0, pw - 24.0, 15.0), true, 10.5, th.accent_a, HAlign::Left, dt_s);
                         self.d.label_elided(cx, rect(px + 12.0, py + 26.0, pw - 24.0, 18.0), true, 12.0, th.ink, HAlign::Left, body);
-                        self.d.label(cx, rect(px + 12.0, py + 46.0, pw - 24.0, 14.0), false, 10.0, th.muted, HAlign::Left, "Tap to open full entry \u{203a}");
+                        self.d.label(cx, rect(px + 12.0, py + 46.0, pw - 24.0, 14.0), false, 10.0, th.muted, HAlign::Left, if zh { "点击阅读完整记录 \u{203a}" } else { "Tap to open full entry \u{203a}" });
                         self.push_hit(jr, HitAction::OpenPreviewDetail(i));
                     }
                     py += h + 8.0;
@@ -1401,6 +1750,7 @@ impl StudioAppView {
     // ------------------------------------------------------------------
     // 3. SkyPulse Multi-Page Views (7-Day, Air & UV, Cities)
     // ------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn draw_skypulse_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1410,24 +1760,37 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
         match tab {
             1 => {
                 // 7-Day Forecast Page
                 if self.rect_visible(py, 20.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.5, th.muted, HAlign::Left, "7-DAY EXTENDED FORECAST (TAP DAY FOR DETAIL)");
+                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.5, th.muted, HAlign::Left, if zh { "未来 7 日天气预报（点击查看详情）" } else { "7-DAY EXTENDED FORECAST (TAP DAY FOR DETAIL)" });
                 }
                 py += 22.0;
 
-                let days = [
-                    ("Today", "Bright & Breezy", "0%", "13\u{00b0}", "22\u{00b0}", 0.22, 0.80),
-                    ("Sun", "Sunny & Warm", "0%", "12\u{00b0}", "23\u{00b0}", 0.16, 0.88),
-                    ("Mon", "Partly Cloudy", "15%", "14\u{00b0}", "20\u{00b0}", 0.28, 0.68),
-                    ("Tue", "Coastal Showers", "65%", "11\u{00b0}", "17\u{00b0}", 0.12, 0.50),
-                    ("Wed", "Clearing Skies", "20%", "10\u{00b0}", "18\u{00b0}", 0.08, 0.56),
-                    ("Thu", "Crisp Sunshine", "5%", "13\u{00b0}", "21\u{00b0}", 0.22, 0.74),
-                    ("Fri", "Golden Afternoon", "0%", "14\u{00b0}", "23\u{00b0}", 0.28, 0.88),
-                ];
+                let days = if zh {
+                    [
+                        ("今天", "晴朗微风", "0%", "13\u{00b0}", "22\u{00b0}", 0.22, 0.80),
+                        ("周日", "阳光温暖", "0%", "12\u{00b0}", "23\u{00b0}", 0.16, 0.88),
+                        ("周一", "局部多云", "15%", "14\u{00b0}", "20\u{00b0}", 0.28, 0.68),
+                        ("周二", "沿海阵雨", "65%", "11\u{00b0}", "17\u{00b0}", 0.12, 0.50),
+                        ("周三", "雨过天晴", "20%", "10\u{00b0}", "18\u{00b0}", 0.08, 0.56),
+                        ("周四", "清爽晴空", "5%", "13\u{00b0}", "21\u{00b0}", 0.22, 0.74),
+                        ("周五", "午后暖阳", "0%", "14\u{00b0}", "23\u{00b0}", 0.28, 0.88),
+                    ]
+                } else {
+                    [
+                        ("Today", "Bright & Breezy", "0%", "13\u{00b0}", "22\u{00b0}", 0.22, 0.80),
+                        ("Sun", "Sunny & Warm", "0%", "12\u{00b0}", "23\u{00b0}", 0.16, 0.88),
+                        ("Mon", "Partly Cloudy", "15%", "14\u{00b0}", "20\u{00b0}", 0.28, 0.68),
+                        ("Tue", "Coastal Showers", "65%", "11\u{00b0}", "17\u{00b0}", 0.12, 0.50),
+                        ("Wed", "Clearing Skies", "20%", "10\u{00b0}", "18\u{00b0}", 0.08, 0.56),
+                        ("Thu", "Crisp Sunshine", "5%", "13\u{00b0}", "21\u{00b0}", 0.22, 0.74),
+                        ("Fri", "Golden Afternoon", "0%", "14\u{00b0}", "23\u{00b0}", 0.28, 0.88),
+                    ]
+                };
                 let limit = if fullscreen { 7 } else { 5 };
                 for (i, (day, cond, rain, lo, hi, s_f, w_f)) in days.iter().take(limit).enumerate() {
                     let h = 48.0;
@@ -1450,14 +1813,25 @@ impl StudioAppView {
             }
             2 => {
                 // Atmosphere & Air Quality Page
-                let metrics = [
-                    ("AIR QUALITY", "24 AQI", "Good  \u{00b7}  PM2.5 5.8 \u{00b5}g/m\u{00b3}"),
-                    ("UV INDEX", "6 High", "Peak 13:30  \u{00b7}  SPF 30+"),
-                    ("WIND & GUSTS", "14 kt WNW", "Gusts 21 kt  \u{00b7}  Bay breeze"),
-                    ("BAROMETER", "1018 hPa", "Steady \u{2191}  \u{00b7}  Clear ridge"),
-                    ("DEW POINT", "11\u{00b0}C", "58% RH  \u{00b7}  Crisp & dry"),
-                    ("SUN & MOON", "07:08 / 16:52", "Waxing Gibbous 78%"),
-                ];
+                let metrics = if zh {
+                    [
+                        ("空气质量", "24 优", "PM2.5 5.8 \u{00b5}g/m\u{00b3}  \u{00b7}  清新"),
+                        ("紫外线", "6 较强", "峰值 13:30  \u{00b7}  建议防晒"),
+                        ("风速阵风", "14节 西北风", "阵风 21 节  \u{00b7}  海湾微风"),
+                        ("气压", "1018 hPa", "平稳上升 \u{2191}  \u{00b7}  晴朗高压"),
+                        ("体感露点", "11\u{00b0}C", "湿度 58%  \u{00b7}  舒适干爽"),
+                        ("日出日落", "07:08 / 16:52", "盈凸月 78%"),
+                    ]
+                } else {
+                    [
+                        ("AIR QUALITY", "24 AQI", "Good  \u{00b7}  PM2.5 5.8 \u{00b5}g/m\u{00b3}"),
+                        ("UV INDEX", "6 High", "Peak 13:30  \u{00b7}  SPF 30+"),
+                        ("WIND & GUSTS", "14 kt WNW", "Gusts 21 kt  \u{00b7}  Bay breeze"),
+                        ("BAROMETER", "1018 hPa", "Steady \u{2191}  \u{00b7}  Clear ridge"),
+                        ("DEW POINT", "11\u{00b0}C", "58% RH  \u{00b7}  Crisp & dry"),
+                        ("SUN & MOON", "07:08 / 16:52", "Waxing Gibbous 78%"),
+                    ]
+                };
                 let hw = (pw - 8.0) * 0.5;
                 let mh = 76.0;
                 let limit = 6;
@@ -1472,6 +1846,7 @@ impl StudioAppView {
                         self.d.label(cx, rect(mx + 10.0, my + 8.0, hw - 20.0, 14.0), true, 9.0, th.accent_a, HAlign::Left, k);
                         self.d.label(cx, rect(mx + 10.0, my + 24.0, hw - 20.0, 24.0), true, 18.0, th.ink, HAlign::Left, val);
                         self.d.label_elided(cx, rect(mx + 10.0, my + 52.0, hw - 20.0, 14.0), false, 9.5, th.muted, HAlign::Left, sub);
+                        self.push_hit(mr, HitAction::OpenPreviewDetail(i));
                     }
                 }
                 py += ((limit.div_ceil(2)) as f64) * (mh + 8.0) + 6.0;
@@ -1479,19 +1854,38 @@ impl StudioAppView {
             _ => {
                 // World Cities Switcher Page
                 if self.rect_visible(py, 20.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, "SAVED STATIONS (TAP TO SWITCH ACTIVE CITY)");
+                    self.d.label(
+                        cx,
+                        rect(px, py, pw, 16.0),
+                        true,
+                        10.0,
+                        th.muted,
+                        HAlign::Left,
+                        if zh { "已收藏城市（点击切换）" } else { "SAVED STATIONS (TAP TO SWITCH ACTIVE CITY)" },
+                    );
                 }
                 py += 22.0;
 
-                let stations = [
-                    ("San Francisco", "California, US  \u{00b7}  Bright & Breezy", "19\u{00b0}", 0u32),
-                    ("Tokyo", "Kanto, JP  \u{00b7}  Crisp & Clear", "17\u{00b0}", 1),
-                    ("Paris", "\u{00ce}le-de-France, FR  \u{00b7}  Partly Sunlit", "15\u{00b0}", 2),
-                    ("Kyoto", "Kansai, JP  \u{00b7}  Autumn Breeze", "18\u{00b0}", 1),
-                    ("Zurich", "Switzerland  \u{00b7}  Alpine Mist", "9\u{00b0}", 2),
-                    ("Reykjavik", "Iceland  \u{00b7}  Passing Showers", "6\u{00b0}", 0),
-                ];
-                let active_c = (self.preview_step % 3) as usize;
+                let stations = if zh {
+                    [
+                        ("旧金山", "加州 · 晴朗微风", "19\u{00b0}", 0u32),
+                        ("东京", "关东 · 清爽晴空", "17\u{00b0}", 1),
+                        ("巴黎", "法兰西岛 · 多云转晴", "15\u{00b0}", 2),
+                        ("京都", "关西 · 秋风拂面", "18\u{00b0}", 3),
+                        ("苏黎世", "瑞士 · 阿尔卑斯薄雾", "9\u{00b0}", 4),
+                        ("雷克雅未克", "冰岛 · 零星阵雨", "6\u{00b0}", 5),
+                    ]
+                } else {
+                    [
+                        ("San Francisco", "California, US  \u{00b7}  Bright & Breezy", "19\u{00b0}", 0u32),
+                        ("Tokyo", "Kanto, JP  \u{00b7}  Crisp & Clear", "17\u{00b0}", 1),
+                        ("Paris", "\u{00ce}le-de-France, FR  \u{00b7}  Partly Sunlit", "15\u{00b0}", 2),
+                        ("Kyoto", "Kansai, JP  \u{00b7}  Autumn Breeze", "18\u{00b0}", 3),
+                        ("Zurich", "Switzerland  \u{00b7}  Alpine Mist", "9\u{00b0}", 4),
+                        ("Reykjavik", "Iceland  \u{00b7}  Passing Showers", "6\u{00b0}", 5),
+                    ]
+                };
+                let active_c = (self.preview_step % 6) as usize;
                 let limit = if fullscreen { 6 } else { 4 };
                 for (i, (cname, reg, deg, step_val)) in stations.iter().take(limit).enumerate() {
                     let h = 56.0;
@@ -1514,6 +1908,7 @@ impl StudioAppView {
     // ------------------------------------------------------------------
     // 4. Paris Lumiere Multi-Page Views (Walks, Phrases, Saved & Metro)
     // ------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn draw_parislumiere_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1523,21 +1918,37 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
         match tab {
             1 => {
                 // Curated Seine Left Bank Walk Page
-                let stops = [
-                    ("01", "Pont Neuf", "Paris's oldest stone bridge  \u{00b7}  0.0 km"),
-                    ("02", "Quai de Conti Bouquinistes", "Green riverside book stalls  \u{00b7}  0.6 km"),
-                    ("03", "Rue de Seine Galleries", "Art prints & photography  \u{00b7}  1.2 km"),
-                    ("04", "Caf\u{00e9} de Flore Terrace", "Morning espresso stop  \u{00b7}  1.8 km"),
-                    ("05", "Jardin du Luxembourg", "Medici Fountain & green chairs  \u{00b7}  2.5 km"),
-                    ("06", "Od\u{00e9}on Bookshops & Wine", "Evening aperitif finish  \u{00b7}  3.2 km"),
-                ];
+                let stops = if zh {
+                    [
+                        ("01", "新桥 Pont Neuf", "巴黎最古老石桥  \u{00b7}  0.0 公里"),
+                        ("02", "塞纳河畔旧书摊", "绿色铁箱画册与古书  \u{00b7}  0.6 公里"),
+                        ("03", "塞纳街艺术画廊", "独立版画与胶片摄影  \u{00b7}  1.2 公里"),
+                        ("04", "花神咖啡馆露台", "左岸经典晨间浓缩  \u{00b7}  1.8 公里"),
+                        ("05", "卢森堡公园喷泉", "美第奇喷泉与绿椅  \u{00b7}  2.5 公里"),
+                        ("06", "奥德翁书店与酒馆", "傍晚开胃小酌终点  \u{00b7}  3.2 公里"),
+                    ]
+                } else {
+                    [
+                        ("01", "Pont Neuf", "Paris's oldest stone bridge  \u{00b7}  0.0 km"),
+                        ("02", "Quai de Conti Bouquinistes", "Green riverside book stalls  \u{00b7}  0.6 km"),
+                        ("03", "Rue de Seine Galleries", "Art prints & photography  \u{00b7}  1.2 km"),
+                        ("04", "Caf\u{00e9} de Flore Terrace", "Morning espresso stop  \u{00b7}  1.8 km"),
+                        ("05", "Jardin du Luxembourg", "Medici Fountain & green chairs  \u{00b7}  2.5 km"),
+                        ("06", "Od\u{00e9}on Bookshops & Wine", "Evening aperitif finish  \u{00b7}  3.2 km"),
+                    ]
+                };
                 let done_n = (0..stops.len()).filter(|i| self.is_checked((*i + 4) as u32)).count();
                 if self.rect_visible(py, 22.0) {
-                    let hdr = format!("LEFT BANK LITERARY WALK  \u{00b7}  {done_n}/{} STOPS", stops.len());
+                    let hdr = if zh {
+                        format!("左岸文艺漫步路线  \u{00b7}  已打卡 {done_n}/{} 站", stops.len())
+                    } else {
+                        format!("LEFT BANK LITERARY WALK  \u{00b7}  {done_n}/{} STOPS", stops.len())
+                    };
                     self.d.label(cx, rect(px, py, pw, 18.0), true, 10.0, th.accent_a, HAlign::Left, &hdr);
                 }
                 py += 22.0;
@@ -1564,22 +1975,50 @@ impl StudioAppView {
             }
             2 => {
                 // Pocket French Phrasebook Page
-                let phrases = [
-                    ("CAF\u{00c9}", "Un caf\u{00e9} cr\u{00e8}me, s'il vous pla\u{00ee}t.", "One coffee with steamed milk  \u{00b7}  uhn kah-fay krem"),
-                    ("DINING", "L'addition, s'il vous pla\u{00ee}t.", "The check, please  \u{00b7}  lah-dee-syohn"),
-                    ("BAKERY", "Un croissant au beurre.", "One butter croissant  \u{00b7}  uhn krwah-sahn"),
-                    ("M\u{00c9}TRO", "O\u{00f9} est la station la plus proche ?", "Where is the nearest Metro?  \u{00b7}  oo eh lah stah-syohn"),
-                    ("POLITE", "C'\u{00e9}tait d\u{00e9}licieux, merci beaucoup.", "That was delicious, thank you  \u{00b7}  say-tay day-lee-syuh"),
-                ];
+                let phrases = if zh {
+                    [
+                        ("咖啡馆", "Un caf\u{00e9} cr\u{00e8}me, s'il vous pla\u{00ee}t.", "请来一杯奶泡咖啡  \u{00b7}  uhn kah-fay krem"),
+                        ("餐厅", "L'addition, s'il vous pla\u{00ee}t.", "请结账  \u{00b7}  lah-dee-syohn"),
+                        ("烘焙坊", "Un croissant au beurre.", "来一个黄油可颂  \u{00b7}  uhn krwah-sahn"),
+                        ("地铁", "O\u{00f9} est la station la plus proche ?", "最近的地铁站在哪里？  \u{00b7}  oo eh lah stah-syohn"),
+                        ("礼貌", "C'\u{00e9}tait d\u{00e9}licieux, merci beaucoup.", "非常美味，多谢款待  \u{00b7}  say-tay day-lee-syuh"),
+                    ]
+                } else {
+                    [
+                        ("CAF\u{00c9}", "Un caf\u{00e9} cr\u{00e8}me, s'il vous pla\u{00ee}t.", "One coffee with steamed milk  \u{00b7}  uhn kah-fay krem"),
+                        ("DINING", "L'addition, s'il vous pla\u{00ee}t.", "The check, please  \u{00b7}  lah-dee-syohn"),
+                        ("BAKERY", "Un croissant au beurre.", "One butter croissant  \u{00b7}  uhn krwah-sahn"),
+                        ("M\u{00c9}TRO", "O\u{00f9} est la station la plus proche ?", "Where is the nearest Metro?  \u{00b7}  oo eh lah stah-syohn"),
+                        ("POLITE", "C'\u{00e9}tait d\u{00e9}licieux, merci beaucoup.", "That was delicious, thank you  \u{00b7}  say-tay day-lee-syuh"),
+                    ]
+                };
                 let limit = if fullscreen { 5 } else { 4 };
-                for (cat, fr, en) in phrases.iter().take(limit) {
+                for (i, (cat, fr, en)) in phrases.iter().take(limit).enumerate() {
                     let h = 64.0;
                     if self.rect_visible(py, h) {
+                        let bit = (i + 12) as u32;
+                        let practiced = self.is_checked(bit);
                         let pr = rect(px, py, pw, h);
-                        self.draw_themed_card(cx, pr, th, false);
-                        self.d.label(cx, rect(px + 12.0, py + 7.0, pw - 24.0, 13.0), true, 9.0, th.accent_a, HAlign::Left, cat);
+                        self.draw_themed_card(cx, pr, th, practiced);
+                        self.d.label(cx, rect(px + 12.0, py + 7.0, pw - 74.0, 13.0), true, 9.0, th.accent_a, HAlign::Left, cat);
+                        self.d.label(
+                            cx,
+                            rect(px + pw - 68.0, py + 7.0, 56.0, 13.0),
+                            true,
+                            9.0,
+                            if practiced { th.accent_a } else { th.muted },
+                            HAlign::Right,
+                            if practiced {
+                                if zh { "\u{2713} 已掌握" } else { "\u{2713} Saved" }
+                            } else if zh {
+                                "点击标记"
+                            } else {
+                                "Tap pin"
+                            },
+                        );
                         self.d.label_elided(cx, rect(px + 12.0, py + 22.0, pw - 24.0, 19.0), true, 13.5, th.ink, HAlign::Left, fr);
                         self.d.label_elided(cx, rect(px + 12.0, py + 43.0, pw - 24.0, 14.0), false, 10.0, th.muted, HAlign::Left, en);
+                        self.push_hit(pr, HitAction::TogglePreviewCheck(bit));
                     }
                     py += h + 7.0;
                 }
@@ -1587,15 +2026,23 @@ impl StudioAppView {
             _ => {
                 // Saved Favorites & Metro Lines Page
                 if self.rect_visible(py, 20.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, "SAVED PARIS FAVORITES");
+                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, if zh { "收藏的巴黎灵感地" } else { "SAVED PARIS FAVORITES" });
                 }
                 py += 20.0;
 
-                let favs = [
-                    ("Place des Vosges", "Le Marais  \u{00b7}  M1 Saint-Paul"),
-                    ("Caf\u{00e9} de Flore", "St-Germain  \u{00b7}  M4 Od\u{00e9}on"),
-                    ("Mus\u{00e9}e Rodin Garden", "7th Arr.  \u{00b7}  M13 Varenne"),
-                ];
+                let favs = if zh {
+                    [
+                        ("孚日广场 Place des Vosges", "玛黑区  \u{00b7}  地铁1号线 Saint-Paul"),
+                        ("花神咖啡馆 Caf\u{00e9} de Flore", "圣日耳曼  \u{00b7}  地铁4号线 Od\u{00e9}on"),
+                        ("罗丹美术馆雕塑花园", "巴黎七区  \u{00b7}  地铁13号线 Varenne"),
+                    ]
+                } else {
+                    [
+                        ("Place des Vosges", "Le Marais  \u{00b7}  M1 Saint-Paul"),
+                        ("Caf\u{00e9} de Flore", "St-Germain  \u{00b7}  M4 Od\u{00e9}on"),
+                        ("Mus\u{00e9}e Rodin Garden", "7th Arr.  \u{00b7}  M13 Varenne"),
+                    ]
+                };
                 for (i, (name, sub)) in favs.iter().enumerate() {
                     let h = 48.0;
                     if self.rect_visible(py, h) {
@@ -1611,7 +2058,7 @@ impl StudioAppView {
                 py += 6.0;
 
                 if self.rect_visible(py, 20.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, "ESSENTIAL M\u{00c9}TRO LINES");
+                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, if zh { "核心地铁换乘线路" } else { "ESSENTIAL M\u{00c9}TRO LINES" });
                 }
                 py += 20.0;
 
@@ -1641,6 +2088,7 @@ impl StudioAppView {
     // ------------------------------------------------------------------
     // 5. PulseWire Multi-Page Views (Briefing, Topics, Saved)
     // ------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn draw_pulsewire_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1650,6 +2098,7 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
         match tab {
             1 => {
@@ -1658,17 +2107,25 @@ impl StudioAppView {
                 if self.rect_visible(py, hdr_h) {
                     let hr = rect(px, py, pw, hdr_h);
                     self.draw_themed_card(cx, hr, th, true);
-                    self.d.label(cx, rect(px + 12.0, py + 9.0, pw - 24.0, 14.0), true, 9.5, th.accent_a, HAlign::Left, "EDITION #17  \u{00b7}  MORNING SYNTHESIS");
-                    self.d.label_elided(cx, rect(px + 12.0, py + 26.0, pw - 24.0, 20.0), true, 14.5, th.ink, HAlign::Left, "Three Shifts Moving Silicon & AI Today");
-                    self.d.label(cx, rect(px + 12.0, py + 47.0, pw - 24.0, 14.0), false, 10.0, th.muted, HAlign::Left, "3 min read  \u{00b7}  Synthesized from 142 top threads");
+                    self.d.label(cx, rect(px + 12.0, py + 9.0, pw - 24.0, 14.0), true, 9.5, th.accent_a, HAlign::Left, if zh { "第 17 期  \u{00b7}  今日科技晨报" } else { "EDITION #17  \u{00b7}  MORNING SYNTHESIS" });
+                    self.d.label_elided(cx, rect(px + 12.0, py + 26.0, pw - 24.0, 20.0), true, 14.5, th.ink, HAlign::Left, if zh { "今日芯片与端侧 AI 三大技术风向" } else { "Three Shifts Moving Silicon & AI Today" });
+                    self.d.label(cx, rect(px + 12.0, py + 47.0, pw - 24.0, 14.0), false, 10.0, th.muted, HAlign::Left, if zh { "3 分钟阅读  \u{00b7}  精选自 142 条热门技术讨论" } else { "3 min read  \u{00b7}  Synthesized from 142 top threads" });
                 }
                 py += hdr_h + 10.0;
 
-                let points = [
-                    ("01  EDGE AI", "4-Bit Reasoning Crosses 120 tok/s on Phone NPUs", "Speculative draft heads double throughput at < 4W."),
-                    ("02  RUST 1.97", "Parallel Wasm Component Linking Cuts CI 38%", "Zero-copy canonical ABI stabilizes across host runtimes."),
-                    ("03  MOBILE GPU", "Shared Tile Memory Beats Raw FLOPS", "Eliminating off-chip FBO traffic saves 40% frame energy."),
-                ];
+                let points = if zh {
+                    [
+                        ("01  端侧 AI", "4-Bit 推理模型在手机 NPU 突破 120 tok/s", "投机解码草稿头使功耗低于 4W 时吞吐翻倍。"),
+                        ("02  RUST 1.97", "并行 Wasm 组件链接提速 38%", "零拷贝组件接口在移动沙盒中全面稳定。"),
+                        ("03  移动 GPU", "片上 Tile 共享缓存优于单纯堆算力", "减少离片帧缓冲读写可省电 40%。"),
+                    ]
+                } else {
+                    [
+                        ("01  EDGE AI", "4-Bit Reasoning Crosses 120 tok/s on Phone NPUs", "Speculative draft heads double throughput at < 4W."),
+                        ("02  RUST 1.97", "Parallel Wasm Component Linking Cuts CI 38%", "Zero-copy canonical ABI stabilizes across host runtimes."),
+                        ("03  MOBILE GPU", "Shared Tile Memory Beats Raw FLOPS", "Eliminating off-chip FBO traffic saves 40% frame energy."),
+                    ]
+                };
                 let limit = if fullscreen { 3 } else { 2 };
                 for (i, (tag, head, sub)) in points.iter().take(limit).enumerate() {
                     let h = 76.0;
@@ -1686,13 +2143,23 @@ impl StudioAppView {
             }
             2 => {
                 // Vertical Topic Channels Page
-                let chans = [
-                    ("Edge AI & NPUs", "42 stories today", "\u{25b2} +94%", 1u32),
-                    ("Rust & Systems", "31 stories today", "\u{25b2} +72%", 2),
-                    ("Silicon & Mobile GPUs", "24 stories today", "\u{25b2} +68%", 3),
-                    ("Open Source & Wasm", "58 stories today", "\u{25b2} +51%", 0),
-                    ("Robotics & Vision", "19 stories today", "\u{25b2} +63%", 1),
-                ];
+                let chans = if zh {
+                    [
+                        ("端侧 AI 与手机 NPU", "今日 42 篇热议", "\u{25b2} +94%", 1u32),
+                        ("Rust 与底层系统", "今日 31 篇热议", "\u{25b2} +72%", 2),
+                        ("芯片与移动图形", "今日 24 篇热议", "\u{25b2} +68%", 3),
+                        ("开源与 Wasm 生态", "今日 58 篇热议", "\u{25b2} +51%", 0),
+                        ("具身智能与视觉", "今日 19 篇热议", "\u{25b2} +63%", 1),
+                    ]
+                } else {
+                    [
+                        ("Edge AI & NPUs", "42 stories today", "\u{25b2} +94%", 1u32),
+                        ("Rust & Systems", "31 stories today", "\u{25b2} +72%", 2),
+                        ("Silicon & Mobile GPUs", "24 stories today", "\u{25b2} +68%", 3),
+                        ("Open Source & Wasm", "58 stories today", "\u{25b2} +51%", 0),
+                        ("Robotics & Vision", "19 stories today", "\u{25b2} +63%", 1),
+                    ]
+                };
                 let limit = if fullscreen { 5 } else { 4 };
                 for (name, cnt, vel, topic_id) in chans.iter().take(limit) {
                     let h = 54.0;
@@ -1710,16 +2177,25 @@ impl StudioAppView {
             _ => {
                 // Offline Reading Queue Page
                 if self.rect_visible(py, 20.0) {
-                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, "OFFLINE READING QUEUE  \u{00b7}  4 SAVED (14 MIN)");
+                    self.d.label(cx, rect(px, py, pw, 16.0), true, 10.0, th.muted, HAlign::Left, if zh { "离线阅读收藏  \u{00b7}  4 篇（共 14 分钟）" } else { "OFFLINE READING QUEUE  \u{00b7}  4 SAVED (14 MIN)" });
                 }
                 py += 22.0;
 
-                let saved = [
-                    ("Open-Weight Reasoning Hits 120 tok/s", "arxiv.org  \u{00b7}  482 pts  \u{00b7}  4m read"),
-                    ("Rust 1.97 Speeds Up Wasm Component Builds", "blog.rust-lang.org  \u{00b7}  318 pts  \u{00b7}  5m read"),
-                    ("Inside Mobile Tile-Memory GPU Compilers", "chipsandcheese.com  \u{00b7}  245 pts  \u{00b7}  6m read"),
-                    ("Writing Portable GLES 3.2 Shaders in Rust", "makepad.dev  \u{00b7}  198 pts  \u{00b7}  3m read"),
-                ];
+                let saved = if zh {
+                    [
+                        ("开源推理模型端侧实测突破 120 tok/s", "arxiv.org  \u{00b7}  482 赞  \u{00b7}  4分钟"),
+                        ("Rust 1.97 大幅加快 Wasm 组件编译", "rust-lang.org  \u{00b7}  318 赞  \u{00b7}  5分钟"),
+                        ("深入解析移动 GPU Tile 内存编译器", "chipsandcheese  \u{00b7}  245 赞  \u{00b7}  6分钟"),
+                        ("用 Rust 编写跨平台高性能图形着色器", "makepad.dev  \u{00b7}  198 赞  \u{00b7}  3分钟"),
+                    ]
+                } else {
+                    [
+                        ("Open-Weight Reasoning Hits 120 tok/s", "arxiv.org  \u{00b7}  482 pts  \u{00b7}  4m read"),
+                        ("Rust 1.97 Speeds Up Wasm Component Builds", "blog.rust-lang.org  \u{00b7}  318 pts  \u{00b7}  5m read"),
+                        ("Inside Mobile Tile-Memory GPU Compilers", "chipsandcheese.com  \u{00b7}  245 pts  \u{00b7}  6m read"),
+                        ("Writing Portable GLES 3.2 Shaders in Rust", "makepad.dev  \u{00b7}  198 pts  \u{00b7}  3m read"),
+                    ]
+                };
                 let limit = if fullscreen { 4 } else { 3 };
                 for (i, (title, meta)) in saved.iter().take(limit).enumerate() {
                     let h = 58.0;
@@ -1741,6 +2217,7 @@ impl StudioAppView {
     // ------------------------------------------------------------------
     // 6–8. Habit Grid, Pocket Ledger, Focus Studio Multi-Page Views
     // ------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
     fn draw_habit_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1750,16 +2227,27 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
         match tab {
             1 => {
-                let habits = [
-                    ("Morning Run \u{00b7} 20m", "07:00  \u{00b7}  14d streak"),
-                    ("Read 20 Pages", "08:15  \u{00b7}  9d streak"),
-                    ("Deep Mobility Stretch", "13:00  \u{00b7}  6d streak"),
-                    ("Zero Sugar Afternoon", "15:00  \u{00b7}  11d streak"),
-                    ("Evening Gratitude Log", "21:30  \u{00b7}  18d streak"),
-                ];
+                let habits = if zh {
+                    [
+                        ("晨跑 20 分钟", "07:00  \u{00b7}  连胜 14 天"),
+                        ("静心阅读 20 页", "08:15  \u{00b7}  连胜 9 天"),
+                        ("肩颈拉伸放松", "13:00  \u{00b7}  连胜 6 天"),
+                        ("下午无糖自律", "15:00  \u{00b7}  连胜 11 天"),
+                        ("晚间感恩日记", "21:30  \u{00b7}  连胜 18 天"),
+                    ]
+                } else {
+                    [
+                        ("Morning Run \u{00b7} 20m", "07:00  \u{00b7}  14d streak"),
+                        ("Read 20 Pages", "08:15  \u{00b7}  9d streak"),
+                        ("Deep Mobility Stretch", "13:00  \u{00b7}  6d streak"),
+                        ("Zero Sugar Afternoon", "15:00  \u{00b7}  11d streak"),
+                        ("Evening Gratitude Log", "21:30  \u{00b7}  18d streak"),
+                    ]
+                };
                 let limit = if fullscreen { 5 } else { 4 };
                 for (i, (name, sub)) in habits.iter().take(limit).enumerate() {
                     let h = 52.0;
@@ -1784,17 +2272,19 @@ impl StudioAppView {
                 if self.rect_visible(py, 74.0) {
                     let c1 = rect(px, py, hw, 72.0);
                     self.draw_themed_card(cx, c1, th, true);
-                    self.d.label(cx, rect(px + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, "CURRENT STREAK");
-                    self.d.label(cx, rect(px + 10.0, py + 26.0, hw - 20.0, 26.0), true, 22.0, th.accent_a, HAlign::Left, "14 Days");
+                    self.d.label(cx, rect(px + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, if zh { "当前连胜" } else { "CURRENT STREAK" });
+                    self.d.label(cx, rect(px + 10.0, py + 26.0, hw - 20.0, 26.0), true, 22.0, th.accent_a, HAlign::Left, if zh { "14 天" } else { "14 Days" });
+                    self.push_hit(c1, HitAction::OpenPreviewDetail(0));
                     let c2 = rect(px + hw + 8.0, py, hw, 72.0);
                     self.draw_themed_card(cx, c2, th, false);
-                    self.d.label(cx, rect(c2.pos.x + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, "30D CONSISTENCY");
+                    self.d.label(cx, rect(c2.pos.x + 10.0, py + 8.0, hw - 20.0, 14.0), true, 9.5, th.muted, HAlign::Left, if zh { "30天完成率" } else { "30D CONSISTENCY" });
                     self.d.label(cx, rect(c2.pos.x + 10.0, py + 26.0, hw - 20.0, 26.0), true, 22.0, th.ink, HAlign::Left, "92%");
+                    self.push_hit(c2, HitAction::OpenPreviewDetail(1));
                 }
                 py += 82.0;
                 let ch = rect(px, py, pw, 118.0);
                 self.draw_themed_card(cx, ch, th, false);
-                self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 15.0), true, 10.0, th.muted, HAlign::Left, "WEEKLY COMPLETION BARS");
+                self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 15.0), true, 10.0, th.muted, HAlign::Left, if zh { "本周完成柱状图" } else { "WEEKLY COMPLETION BARS" });
                 let bars = [("Mon", 0.85), ("Tue", 1.0), ("Wed", 0.80), ("Thu", 1.0), ("Fri", 0.90), ("Sat", 1.0), ("Sun", 0.95)];
                 let bw = (pw - 24.0) / 7.0;
                 for (i, (d, f)) in bars.iter().enumerate() {
@@ -1803,20 +2293,30 @@ impl StudioAppView {
                     self.d.rounded(cx, rect(bx + (bw - 14.0) * 0.5, py + 94.0 - bh, 14.0, bh), 4.0, th.accent_a);
                     self.d.label(cx, rect(bx, py + 98.0, bw, 14.0), true, 9.5, th.muted, HAlign::Center, d);
                 }
+                self.push_hit(ch, HitAction::OpenPreviewDetail(2));
                 py += 126.0;
             }
             _ => {
-                let notes = [
-                    ("Dec 5  \u{00b7}  5/5 Done", "Best morning run pace this month (5:12/km)."),
-                    ("Dec 4  \u{00b7}  4/5 Done", "Finished chapter 6 before work, slept early."),
-                    ("Dec 3  \u{00b7}  5/5 Done", "Zero afternoon slump after 15m mobility stretch."),
-                ];
+                let notes = if zh {
+                    [
+                        ("12月5日  \u{00b7}  5/5 已完成", "晨跑配速创本月最佳（5:12/km）。"),
+                        ("12月4日  \u{00b7}  4/5 已完成", "上班前读完第6章，早睡精神极佳。"),
+                        ("12月3日  \u{00b7}  5/5 已完成", "午间15分钟拉伸后下午完全不困。"),
+                    ]
+                } else {
+                    [
+                        ("Dec 5  \u{00b7}  5/5 Done", "Best morning run pace this month (5:12/km)."),
+                        ("Dec 4  \u{00b7}  4/5 Done", "Finished chapter 6 before work, slept early."),
+                        ("Dec 3  \u{00b7}  5/5 Done", "Zero afternoon slump after 15m mobility stretch."),
+                    ]
+                };
                 let limit = if fullscreen { 3 } else { 2 };
-                for (d, body) in notes.iter().take(limit) {
+                for (i, (d, body)) in notes.iter().take(limit).enumerate() {
                     let nr = rect(px, py, pw, 64.0);
                     self.draw_themed_card(cx, nr, th, false);
                     self.d.label(cx, rect(px + 12.0, py + 8.0, pw - 24.0, 15.0), true, 10.5, th.accent_a, HAlign::Left, d);
                     self.d.label_elided(cx, rect(px + 12.0, py + 28.0, pw - 24.0, 22.0), true, 12.5, th.ink, HAlign::Left, body);
+                    self.push_hit(nr, HitAction::OpenPreviewDetail(i));
                     py += 72.0;
                 }
             }
@@ -1838,7 +2338,21 @@ impl StudioAppView {
     ) -> f64 {
         match tab {
             1 => {
-                let txns = if zh {
+                let cur = if zh { "\u{00a5}" } else { "$" };
+                let mut rows: Vec<(String, String, String)> = self
+                    .preview_ledger_entries
+                    .iter()
+                    .map(|(l_en, l_zh, cat_en, cat_zh, amt)| {
+                        let m = if zh { l_zh.to_string() } else { l_en.to_string() };
+                        let meta = if zh {
+                            format!("{cat_zh}  \u{00b7}  刚刚")
+                        } else {
+                            format!("{cat_en}  \u{00b7}  Just now")
+                        };
+                        (m, meta, format!("-{cur}{amt}.00"))
+                    })
+                    .collect();
+                let defaults = if zh {
                     [
                         ("全食生鲜超市", "生鲜买菜  \u{00b7}  今天 12:14", "-\u{00a5}68.40"),
                         ("蓝瓶精品咖啡", "餐饮咖啡  \u{00b7}  今天 08:42", "-\u{00a5}6.50"),
@@ -1857,12 +2371,15 @@ impl StudioAppView {
                         ("Equinox Membership", "Health  \u{00b7}  Dec 1", "-$145.00"),
                     ]
                 };
+                for (m, meta, a) in defaults {
+                    rows.push((m.to_string(), meta.to_string(), a.to_string()));
+                }
                 let limit = if fullscreen { 6 } else { 4 };
-                for (i, (merchant, meta, amt)) in txns.iter().take(limit).enumerate() {
+                for (i, (merchant, meta, amt)) in rows.iter().take(limit).enumerate() {
                     let h = 50.0;
                     if self.rect_visible(py, h) {
                         let tr = rect(px, py, pw, h);
-                        self.draw_themed_card(cx, tr, th, false);
+                        self.draw_themed_card(cx, tr, th, i < self.preview_ledger_entries.len());
                         self.d.label_elided(cx, rect(px + 12.0, py + 8.0, pw - 86.0, 18.0), true, 12.5, th.ink, HAlign::Left, merchant);
                         self.d.label_elided(cx, rect(px + 12.0, py + 28.0, pw - 86.0, 14.0), false, 10.0, th.muted, HAlign::Left, meta);
                         self.d.label(cx, rect(px + pw - 74.0, py + 15.0, 62.0, 18.0), true, 12.5, th.accent_a, HAlign::Right, amt);
@@ -1872,23 +2389,17 @@ impl StudioAppView {
                 }
             }
             2 => {
-                let cats = if zh {
-                    [
-                        ("生鲜买菜", "\u{00a5}284 / \u{00a5}450", 0.63),
-                        ("餐饮与咖啡", "\u{00a5}168 / \u{00a5}320", 0.52),
-                        ("交通出行", "\u{00a5}76 / \u{00a5}180", 0.42),
-                        ("数码与云服务", "\u{00a5}112 / \u{00a5}200", 0.56),
-                    ]
-                } else {
-                    [
-                        ("Groceries", "$284 / $450", 0.63),
-                        ("Dining & Coffee", "$168 / $320", 0.52),
-                        ("Transit & Fuel", "$76 / $180", 0.42),
-                        ("Tech & Cloud", "$112 / $200", 0.56),
-                    ]
-                };
+                let dining_used = 168 + self.preview_ledger_dining;
+                let transit_used = 76 + self.preview_ledger_transit;
+                let cur = if zh { "\u{00a5}" } else { "$" };
+                let cats = [
+                    (if zh { "生鲜买菜" } else { "Groceries" }, format!("{cur}284 / {cur}450"), 0.63),
+                    (if zh { "餐饮与咖啡" } else { "Dining & Coffee" }, format!("{cur}{dining_used} / {cur}320"), (dining_used as f64 / 320.0).min(1.0)),
+                    (if zh { "交通出行" } else { "Transit & Fuel" }, format!("{cur}{transit_used} / {cur}180"), (transit_used as f64 / 180.0).min(1.0)),
+                    (if zh { "数码与云服务" } else { "Tech & Cloud" }, format!("{cur}112 / {cur}200"), 0.56),
+                ];
                 let limit = if fullscreen { 4 } else { 3 };
-                for (name, val, frac) in cats.iter().take(limit) {
+                for (i, (name, val, frac)) in cats.iter().take(limit).enumerate() {
                     let h = 58.0;
                     if self.rect_visible(py, h) {
                         let cr = rect(px, py, pw, h);
@@ -1897,6 +2408,7 @@ impl StudioAppView {
                         self.d.label(cx, rect(px + pw - 104.0, py + 10.0, 92.0, 18.0), true, 11.5, th.accent_a, HAlign::Right, val);
                         self.d.rounded(cx, rect(px + 12.0, py + 36.0, pw - 24.0, 9.0), 4.5, th.canvas);
                         self.d.rounded(cx, rect(px + 12.0, py + 36.0, (pw - 24.0) * *frac, 9.0), 4.5, th.accent_a);
+                        self.push_hit(cr, HitAction::OpenPreviewDetail(i));
                     }
                     py += h + 8.0;
                 }
@@ -1931,6 +2443,7 @@ impl StudioAppView {
                     HAlign::Left,
                     if zh { "预计全年净储蓄 \u{00a5}13,920" } else { "Projected $13,920 annual net savings" },
                 );
+                self.push_hit(cr, HitAction::OpenPreviewDetail(0));
                 py += 104.0;
 
                 let bills = if zh {
@@ -1938,11 +2451,12 @@ impl StudioAppView {
                 } else {
                     [("Fiber Internet  \u{00b7}  Dec 10", "$65.00"), ("iCloud + GitHub  \u{00b7}  Dec 14", "$14.99")]
                 };
-                for (b, v) in bills {
+                for (i, (b, v)) in bills.iter().enumerate() {
                     let br = rect(px, py, pw, 44.0);
                     self.draw_themed_card(cx, br, th, false);
                     self.d.label_elided(cx, rect(px + 12.0, py + 12.0, pw - 86.0, 18.0), true, 12.0, th.ink, HAlign::Left, b);
                     self.d.label(cx, rect(px + pw - 74.0, py + 12.0, 62.0, 18.0), true, 12.0, th.muted, HAlign::Right, v);
+                    self.push_hit(br, HitAction::OpenPreviewDetail(i + 1));
                     py += 50.0;
                 }
             }
@@ -1950,6 +2464,7 @@ impl StudioAppView {
         py + 12.0
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_focus_page(
         &mut self,
         cx: &mut Cx2d,
@@ -1959,15 +2474,25 @@ impl StudioAppView {
         mut py: f64,
         pw: f64,
         fullscreen: bool,
+        zh: bool,
     ) -> f64 {
         match tab {
             1 => {
-                let tasks = [
-                    ("Ship Multi-Page App Templates", "2/3 blocks  \u{00b7}  50 min"),
-                    ("Profile 120Hz GPU Frame Pacing", "1 block  \u{00b7}  25 min"),
-                    ("Draft Release Notes & Changelog", "1 block  \u{00b7}  25 min"),
-                    ("Verify Offline Pre-Flight Gate", "Done  \u{00b7}  15 min"),
-                ];
+                let tasks = if zh {
+                    [
+                        ("打磨多页应用交互体验", "已完成 2/3 轮  \u{00b7}  50 分钟"),
+                        ("优化 120Hz 顺滑帧率体验", "1 轮专注  \u{00b7}  25 分钟"),
+                        ("撰写新版本更新说明", "1 轮专注  \u{00b7}  25 分钟"),
+                        ("完成上线前安全自检", "已完成  \u{00b7}  15 分钟"),
+                    ]
+                } else {
+                    [
+                        ("Ship Multi-Page App Templates", "2/3 blocks  \u{00b7}  50 min"),
+                        ("Profile 120Hz GPU Frame Pacing", "1 block  \u{00b7}  25 min"),
+                        ("Draft Release Notes & Changelog", "1 block  \u{00b7}  25 min"),
+                        ("Verify Offline Readiness Gate", "Done  \u{00b7}  15 min"),
+                    ]
+                };
                 let limit = if fullscreen { 4 } else { 3 };
                 for (i, (title, sub)) in tasks.iter().take(limit).enumerate() {
                     let h = 54.0;
@@ -1990,14 +2515,15 @@ impl StudioAppView {
             2 => {
                 let cr = rect(px, py, pw, 86.0);
                 self.draw_themed_card(cx, cr, th, true);
-                self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 14.0), true, 10.0, th.accent_a, HAlign::Left, "DEEP WORK TODAY");
-                self.d.label(cx, rect(px + 12.0, py + 28.0, pw - 24.0, 28.0), true, 24.0, th.ink, HAlign::Left, "2h 15m  \u{00b7}  5 Blocks");
-                self.d.label(cx, rect(px + 12.0, py + 60.0, pw - 24.0, 15.0), false, 10.5, th.muted, HAlign::Left, "Peak flow window: 09:30 \u{2013} 11:45 AM");
+                self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 14.0), true, 10.0, th.accent_a, HAlign::Left, if zh { "今日深度专注" } else { "DEEP WORK TODAY" });
+                self.d.label(cx, rect(px + 12.0, py + 28.0, pw - 24.0, 28.0), true, 24.0, th.ink, HAlign::Left, if zh { "2小时15分  \u{00b7}  5 轮" } else { "2h 15m  \u{00b7}  5 Blocks" });
+                self.d.label(cx, rect(px + 12.0, py + 60.0, pw - 24.0, 15.0), false, 10.5, th.muted, HAlign::Left, if zh { "黄金心流时段：09:30 \u{2013} 11:45" } else { "Peak flow window: 09:30 \u{2013} 11:45 AM" });
+                self.push_hit(cr, HitAction::OpenPreviewDetail(0));
                 py += 96.0;
 
                 let wk = rect(px, py, pw, 108.0);
                 self.draw_themed_card(cx, wk, th, false);
-                self.d.label(cx, rect(px + 12.0, py + 8.0, pw - 24.0, 14.0), true, 9.5, th.muted, HAlign::Left, "7-DAY FOCUS HOURS (16.4H TOTAL)");
+                self.d.label(cx, rect(px + 12.0, py + 8.0, pw - 24.0, 14.0), true, 9.5, th.muted, HAlign::Left, if zh { "7日专注时长（共 16.4 小时）" } else { "7-DAY FOCUS HOURS (16.4H TOTAL)" });
                 let hrs = [("M", 0.7), ("T", 0.9), ("W", 0.65), ("T", 1.0), ("F", 0.8), ("S", 0.45), ("S", 0.6)];
                 let bw = (pw - 24.0) / 7.0;
                 for (i, (d, f)) in hrs.iter().enumerate() {
@@ -2006,14 +2532,23 @@ impl StudioAppView {
                     self.d.rounded(cx, rect(bx + (bw - 14.0) * 0.5, py + 84.0 - bh, 14.0, bh), 4.0, th.accent_a);
                     self.d.label(cx, rect(bx, py + 88.0, bw, 14.0), true, 9.5, th.muted, HAlign::Center, d);
                 }
+                self.push_hit(wk, HitAction::OpenPreviewDetail(1));
                 py += 116.0;
             }
             _ => {
-                let envs = [
-                    ("Rain on Studio Glass", "Soft mid-frequency rain patter"),
-                    ("Warm Brown Noise", "Blocks office & cafe chatter"),
-                    ("Tokyo Vinyl Lo-Fi", "80 BPM instrumental dust & keys"),
-                ];
+                let envs = if zh {
+                    [
+                        ("工作室窗外细雨", "轻柔中频雨点敲窗声"),
+                        ("温暖布朗白噪音", "隔绝咖啡馆与环境人声"),
+                        ("东京黑胶 Lo-Fi 轻音乐", "80 BPM 舒缓键盘律动"),
+                    ]
+                } else {
+                    [
+                        ("Rain on Studio Glass", "Soft mid-frequency rain patter"),
+                        ("Warm Brown Noise", "Blocks office & cafe chatter"),
+                        ("Tokyo Vinyl Lo-Fi", "80 BPM instrumental dust & keys"),
+                    ]
+                };
                 for (i, (name, sub)) in envs.iter().enumerate() {
                     let bit = (i + 20) as u32;
                     let on = self.is_checked(bit);
@@ -2022,7 +2557,7 @@ impl StudioAppView {
                     self.d.label_elided(cx, rect(px + 12.0, py + 9.0, pw - 74.0, 18.0), true, 13.0, th.ink, HAlign::Left, name);
                     self.d.label_elided(cx, rect(px + 12.0, py + 30.0, pw - 74.0, 15.0), false, 10.0, th.muted, HAlign::Left, sub);
                     let pill = rect(px + pw - 58.0, py + 17.0, 46.0, 22.0);
-                    self.draw_themed_pill(cx, pill, th, on, if on { "PLAY" } else { "OFF" }, 9.5);
+                    self.draw_themed_pill(cx, pill, th, on, if on { if zh { "播放中" } else { "PLAY" } } else if zh { "关闭" } else { "OFF" }, 9.5);
                     self.push_hit(er, HitAction::TogglePreviewCheck(bit));
                     py += 64.0;
                 }
@@ -2079,6 +2614,112 @@ impl StudioAppView {
         py += 36.0;
 
         let (eyebrow, title, subtitle, meta_a, meta_b, p1, p2, p3) = match archetype {
+            "wanderatlas" if zh => match detail_idx % 3 {
+                1 => (
+                    "旅馆预订确认  \u{00b7}  #KY-8842",
+                    "虹夕诺雅 京都岚山",
+                    "岚山桂川河畔  \u{00b7}  15:00 入住",
+                    "专属木船接驳码头",
+                    "已含早晚餐怀石",
+                    "请于 15:00 前 10 分钟抵达渡月桥南侧专属码头乘坐摇橹船入园。",
+                    "包含晚间 20:30 桧木风吕预约与清晨古寺晨钟冥想体验。",
+                    "离线路线、门禁密码与前台电话已加密保存在本机，无网亦可查看。",
+                ),
+                2 => (
+                    "晚餐预约  \u{00b7}  19:30",
+                    "先斗町割烹怀石料理",
+                    "京都先斗町通  \u{00b7}  2 位客人",
+                    "吧台 4-5 号席位",
+                    "秋季 7 道式会席",
+                    "当季松茸清汤、备长炭烤香鱼与宇治抹茶和果子。",
+                    "从四条河原町站 1A 出口沿灯笼小巷向北步行 6 分钟即可抵达。",
+                    "点击右上角收藏，可将此预约卡片置顶至行程总览页。",
+                ),
+                _ => (
+                    "行程景点  \u{00b7}  07:30",
+                    "岚山竹林小径",
+                    "京都右京区  \u{00b7}  JR 嵯峨野线 22 分钟",
+                    "最佳光线 07:30\u{2013}08:30",
+                    "免费开放  \u{00b7}  漫步 45 分钟",
+                    "推荐由天龙寺北门进入，在清晨人潮到来前独享静谧高耸的翠竹走廊。",
+                    "向南步行可前往大河内山庄茶室，俯瞰桂川峡谷红叶与远山。",
+                    "下一站：天龙寺枯山水庭园（步行 4 分钟）。已备好交通西瓜卡。",
+                ),
+            },
+            "skypulse" if zh => (
+                "逐日气象详情",
+                if detail_idx == 3 { "周二  \u{00b7}  沿海阵雨" } else { "今天  \u{00b7}  晴朗微风" },
+                "最高 22\u{00b0}C  \u{00b7}  最低 13\u{00b0}C  \u{00b7}  AQI 24 优",
+                "西北风 14 节（阵风 21）",
+                "黄金时刻 16:14  \u{00b7}  紫外线 6",
+                "上午（08\u{2013}12时）：15\u{00b0}C 升至 19\u{00b0}C，沿海轻雾于 10 点前完全消散。",
+                "午后（12\u{2013}17时）：15 点前后达峰值 22\u{00b0}C，海湾能见度极佳。",
+                "傍晚（17\u{2013}22时）：日落后微凉至 15\u{00b0}C，外出建议备一件轻薄防风外套。",
+            ),
+            "parislumiere" if zh => match detail_idx % 3 {
+                1 => (
+                    "左岸传奇咖啡馆  \u{00b7}  巴黎六区",
+                    "花神咖啡馆 Caf\u{00e9} de Flore",
+                    "圣日耳曼大道 172 号  \u{00b7}  M4 Od\u{00e9}on",
+                    "每日 07:30 \u{2013} 01:30",
+                    "推荐：奶泡咖啡 + 黄油烤面包",
+                    "建议 08:45 前落座转角藤椅露台，享受清晨宁静的圣日耳曼街景。",
+                    "二层保留 1887 年经典红色皮椅与装饰艺术风格镜面内饰。",
+                    "步行 3 分钟即达塞纳街画廊，向南 7 分钟可至卢森堡公园。",
+                ),
+                2 => (
+                    "雕塑花园  \u{00b7}  巴黎七区",
+                    "罗丹美术馆与毕洪宅邸",
+                    "瓦雷纳街 77 号  \u{00b7}  M13 Varenne",
+                    "周二至周日 10:00\u{2013}18:30",
+                    "花园门票：\u{20ac}14",
+                    "三公顷法式玫瑰园林中陈列着《思想者》与《地狱之门》等传世青铜雕塑。",
+                    "参观宅邸前可在栗树掩映的露天花园咖啡座小憩片刻。",
+                    "南侧倒影池可直接远眺荣军院金色穹顶。",
+                ),
+                _ => (
+                    "百年广场瑰宝  \u{00b7}  玛黑区",
+                    "孚日广场 Place des Vosges",
+                    "巴黎四区  \u{00b7}  M1 Saint-Paul",
+                    "建于 1605\u{2013}1612 年",
+                    "拱廊画廊  \u{00b7}  雨果故居",
+                    "巴黎最古老的规划广场，红砖立面、石板屋顶与拱形回廊对称雅致。",
+                    "逛完北侧独立画廊后，可在中央菩提树草坪享受阳光。",
+                    "贴士：傍晚可在拱廊下的 Carette 品尝招牌热巧克力与马卡龙。",
+                ),
+            },
+            "pulsewire" if zh => match detail_idx % 3 {
+                1 => (
+                    "RUST 与 WASM 深度解读  \u{00b7}  318 赞",
+                    "Rust 1.97 大幅提速 Wasm 组件构建",
+                    "blog.rust-lang.org  \u{00b7}  5 分钟阅读  \u{00b7}  142 条讨论",
+                    "链接耗时下降 38%",
+                    "零拷贝组件接口",
+                    "核心信号：并行接口降级与增量组件链接让二次构建降至 900 毫秒以内。",
+                    "工程价值：沙盒移动插件加载小于 12 毫秒，严格权限隔离且无卡顿。",
+                    "社区反馈：从脚本桥接迁移的团队冷启动内存占用降低了 6 倍。",
+                ),
+                2 => (
+                    "芯片与图形架构  \u{00b7}  245 赞",
+                    "移动 GPU 片上缓存编译器揭秘",
+                    "chipsandcheese.com  \u{00b7}  6 分钟阅读  \u{00b7}  98 条讨论",
+                    "片上带宽提升 4 倍",
+                    "120Hz 低功耗渲染",
+                    "核心信号：消除多余离片缓冲拷贝可让数据常驻片上内存，稳跑 120Hz。",
+                    "渲染工艺：以平滑代数衰减替代重型函数，大幅提升手机持续续航与温控。",
+                    "社区反馈：事件驱动零帧空闲机制让旗舰机持续流畅且不发烫。",
+                ),
+                _ => (
+                    "端侧 AI 深度早报  \u{00b7}  482 赞",
+                    "开源推理模型端侧速度突破 120 tok/s",
+                    "arxiv.org  \u{00b7}  4 分钟阅读  \u{00b7}  219 条讨论",
+                    "吞吐量 120 tok/s",
+                    "手机 NPU 功耗 3.8W",
+                    "核心信号：4-bit 分组量化结合投机解码草稿头，让离线实时推理成为现实。",
+                    "架构亮点：共享上下文缓存压缩使 32K 上下文仅占 1.4 GB 内存。",
+                    "社区反馈：端侧语音直接生成应用响应速度首次超越云端往返。",
+                ),
+            },
             "wanderatlas" => match detail_idx % 3 {
                 1 => (
                     "RYOKAN RESERVATION  \u{00b7}  CONF #KY-8842",
@@ -2185,25 +2826,77 @@ impl StudioAppView {
                     "Top Community Takeaway: On-device voice-to-app generation now responds faster than cloud roundtrips.",
                 ),
             },
-            "pocket_ledger" if zh => (
-                "账单消费详情  \u{00b7}  本地加密",
-                "全食生鲜超市  \u{00b7}  -\u{00a5}68.40",
-                "生鲜买菜  \u{00b7}  今天 12:14  \u{00b7}  手机支付",
-                "预算状态：进度正常",
-                "本月生鲜已用 63%",
-                "所有记账记录均保存在设备本地沙盒，无网络依赖，支持一键中英文切换。",
-                "本月餐饮与生鲜支出较上月下降 12%，预计本月底可结余 \u{00a5}1,160。",
-                "点击顶部返回键可回到多页账本，或在底部切换总览/流水/预算/洞察。",
-            ),
+            "pocket_ledger" => match (zh, detail_idx % 3) {
+                (true, 1) => (
+                    "账单消费详情  \u{00b7}  餐饮咖啡",
+                    "蓝瓶精品咖啡  \u{00b7}  -\u{00a5}6.50",
+                    "餐饮咖啡  \u{00b7}  今天 08:42  \u{00b7}  免密支付",
+                    "预算状态：进度正常",
+                    "本月餐饮已用 52%",
+                    "每日小额高频支出自动归类，支持一键快捷记账并实时计入月度趋势。",
+                    "本周咖啡与外食总额较上周减少 14%，继续保持可达成月度储蓄目标。",
+                    "点击左上角返回可回到流水列表，或在总览页继续记一笔。",
+                ),
+                (true, 2) => (
+                    "账单消费详情  \u{00b7}  交通出行",
+                    "地铁公交卡充值  \u{00b7}  -\u{00a5}11.25",
+                    "交通出行  \u{00b7}  昨天 08:22  \u{00b7}  自动续充",
+                    "预算状态：远低于上限",
+                    "本月交通已用 42%",
+                    "通勤账单已启用自动周期分类，所有数据 100% 存储在本地沙盒。",
+                    "月度通勤预计支出 \u{00a5}135，低于 \u{00a5}180 预算上限。",
+                    "点击左上角返回可查看全部预算分类与储蓄洞察。",
+                ),
+                (true, _) => (
+                    "账单消费详情  \u{00b7}  生鲜买菜",
+                    "全食生鲜超市  \u{00b7}  -\u{00a5}68.40",
+                    "生鲜买菜  \u{00b7}  今天 12:14  \u{00b7}  手机支付",
+                    "预算状态：进度正常",
+                    "本月生鲜已用 63%",
+                    "所有记账记录均保存在设备本地沙盒，无网络依赖，支持一键中英文切换。",
+                    "本月餐饮与生鲜支出较上月下降 12%，预计本月底可结余 \u{00a5}1,160。",
+                    "点击顶部返回键可回到多页账本，或在底部切换总览/流水/预算/洞察。",
+                ),
+                (false, 1) => (
+                    "TRANSACTION RECEIPT  \u{00b7}  DINING",
+                    "Blue Bottle Coffee  \u{00b7}  -$6.50",
+                    "Dining & Coffee  \u{00b7}  Today 08:42  \u{00b7}  Tap Pay",
+                    "Category: 52% of Cap",
+                    "Under Monthly Budget",
+                    "Automatic category tagging tracks daily micro-spends cleanly with zero cloud sync required.",
+                    "Dining spend is down 14% vs last week, keeping your 34.2% monthly savings rate on target.",
+                    "Tap Back above to return to Activity, or tap Overview to log another quick expense.",
+                ),
+                (false, 2) => (
+                    "TRANSACTION RECEIPT  \u{00b7}  TRANSIT",
+                    "Caltrain Clipper Pass  \u{00b7}  -$11.25",
+                    "Transit & Fuel  \u{00b7}  Yesterday 08:22  \u{00b7}  Auto-reload",
+                    "Category: 42% of Cap",
+                    "Recurring Commute",
+                    "Recurring transit passes are grouped automatically into your monthly commute projection.",
+                    "Projected transit spend for December is $135 out of your $180 budget cap.",
+                    "Tap Back above to inspect other categories or your full savings breakdown.",
+                ),
+                (false, _) => (
+                    "TRANSACTION RECEIPT  \u{00b7}  GROCERIES",
+                    "Whole Foods Market  \u{00b7}  -$68.40",
+                    "Groceries  \u{00b7}  Today 12:14  \u{00b7}  Apple Pay",
+                    "Category: 63% of Cap",
+                    "Offline Private Ledger",
+                    "Every expense stays privately encrypted on your device with instant category rollup.",
+                    "Grocery spend is tracking 12% lower than last month, projecting $1,160 monthly savings.",
+                    "Tap Back above to return to your multi-page ledger, or switch tabs below anytime.",
+                ),
+            },
             _ if zh => (
                 "项目详情与记录",
                 "本地实时同步  \u{00b7}  中文界面",
                 "已开启中文 / 双语界面  \u{00b7}  100% 本地离线运行",
                 "状态：正常运行",
                 "语言：中文 / 双语",
-                "所有应用数据均保存在本地沙盒中，零延迟响应，并已同步写入 src/main.splash。",
-                "点击顶部“运行 App”可直接安装并启动真实编译后的 Splash 应用。",
-                "点击左上角返回可回到多页预览，或继续用语音添加更多功能。",
+                "所有应用数据均安全保存在本机沙盒中，零延迟响应，随时可离线查看与修改。",
+                "点击顶部「运行 ▶」即可直接安装并启动完整应用，体验流畅交互。",
+                "点击左上角返回可回到多页预览，或继续用语音与文字添加新功能。",
             ),
             _ => (
                 "ITEM DETAIL & HISTORY",

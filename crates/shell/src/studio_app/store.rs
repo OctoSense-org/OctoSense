@@ -4,8 +4,8 @@
 
 use super::templates::{
     find_style_variant, find_template, generate_listing, generate_manifest,
-    generate_splash_source_localized, localized_template_title, slugify_app_id, IconKind,
-    StylePreset, TEMPLATES,
+    generate_splash_source_localized, localized_template_title, pick_variant_for_preset,
+    slugify_app_id, IconKind, StylePreset, TEMPLATES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -667,28 +667,38 @@ pub fn create_from_template_at(root: &Path, template_id: &str) -> Result<StudioP
 
 pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
     let trimmed = idea.trim();
-    let idea_text = if trimmed.is_empty() {
-        TEMPLATES[0].starter_idea.to_string()
-    } else {
-        trimmed.to_string()
-    };
-    let title = infer_title_from_idea(&idea_text);
-    let app_id = slugify_app_id(&title);
     let ts = now_secs();
-    let id = format!("idea-{}-{}", app_id.trim_start_matches("dev.studio."), ts % 100_000);
-    let icon = infer_icon_from_idea(&idea_text);
-    let category = infer_category_from_idea(&idea_text);
-    let locale = infer_locale_from_text(&idea_text).unwrap_or("en").to_string();
-    let subtitle = format!("{} · Built in Studio", style.title());
+    let nonce = next_project_nonce();
+    let suffix = (ts % 100_000).wrapping_add(nonce);
+    let title = if trimmed.is_empty() {
+        "New App".to_string()
+    } else {
+        extract_title_from_template_prompt(trimmed, &infer_title_from_idea(trimmed))
+    };
+    let base_slug = slugify_app_id(&title);
+    let app_id = format!("{base_slug}-{suffix}");
+    let id = format!("idea-{}-{suffix}", base_slug.trim_start_matches("dev.studio."));
+    let icon = infer_icon_from_idea(trimmed);
+    let category = infer_category_from_idea(trimmed);
+    let default_archetype = match style {
+        StylePreset::TactileDark => "pocket_ledger",
+        StylePreset::MinimalInk => "pulsewire",
+        StylePreset::SunsetTide => "parislumiere",
+        StylePreset::LiquidOrb => "auraflow",
+    };
+    let template_id = infer_template_from_idea(trimmed).unwrap_or(default_archetype);
+    let style_variant = pick_variant_for_preset(template_id, style, None).map(|v| v.id.to_string());
+    let locale = infer_locale_from_text(trimmed).unwrap_or("en").to_string();
+    let subtitle = format!("{} \u{00b7} Built in Studio", style.title());
     StudioProject {
         id,
         app_id,
         title,
         subtitle,
-        idea: idea_text,
+        idea: trimmed.to_string(),
         category: category.to_string(),
-        template_id: None,
-        style_variant: None,
+        template_id: Some(template_id.to_string()),
+        style_variant,
         style,
         icon,
         stage: ProjectStage::Idea,
@@ -703,6 +713,79 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
         submission_path: None,
         locale,
         recent_changes: Vec::new(),
+    }
+}
+
+/// Update an existing project's identity cleanly when building from a fresh typed/spoken idea.
+pub fn recompute_project_from_idea(project: &mut StudioProject, idea: &str, style: StylePreset) {
+    let trimmed = idea.trim();
+    project.style = style;
+    project.updated_at = now_secs();
+    if !trimmed.is_empty() {
+        project.idea = trimmed.to_string();
+        let new_title = extract_title_from_template_prompt(trimmed, &infer_title_from_idea(trimmed));
+        project.title = new_title;
+        project.icon = infer_icon_from_idea(trimmed);
+        project.category = infer_category_from_idea(trimmed).to_string();
+        let tid = infer_template_from_idea(trimmed).unwrap_or(match style {
+            StylePreset::TactileDark => "pocket_ledger",
+            StylePreset::MinimalInk => "pulsewire",
+            StylePreset::SunsetTide => "parislumiere",
+            StylePreset::LiquidOrb => "auraflow",
+        });
+        project.template_id = Some(tid.to_string());
+        if let Some(v) = pick_variant_for_preset(tid, style, None) {
+            project.style_variant = Some(v.id.to_string());
+            project.ux_score = v.judge_score;
+        }
+        if let Some(loc) = infer_locale_from_text(trimmed) {
+            project.locale = loc.to_string();
+        }
+        let suffix = (project.updated_at % 100_000).wrapping_add(next_project_nonce());
+        let base_slug = slugify_app_id(&project.title);
+        project.app_id = format!("{base_slug}-{suffix}");
+        project.subtitle = format!("{} \u{00b7} Built in Studio", style.title());
+    }
+}
+
+/// Rename a project cleanly, updating its manifest and generated app source asynchronously.
+pub fn rename_project(project: &mut StudioProject, new_title: &str) -> bool {
+    let clean: String = new_title.trim().chars().take(28).collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean == project.title {
+        return false;
+    }
+    project.title = clean.to_string();
+    project.updated_at = now_secs();
+    project.last_status = format!("Renamed to \"{}\"", project.title);
+    project
+        .recent_changes
+        .insert(0, format!("Renamed app to \"{}\"", project.title));
+    project.recent_changes.truncate(5);
+    write_project_files_async(project.clone());
+    true
+}
+
+fn infer_template_from_idea(idea: &str) -> Option<&'static str> {
+    let lower = idea.to_lowercase();
+    if lower.contains("paris") || idea.contains("巴黎") {
+        Some("parislumiere")
+    } else if lower.contains("travel") || lower.contains("trip") || lower.contains("itinerary") || idea.contains("旅行") || idea.contains("攻略") {
+        Some("wanderatlas")
+    } else if lower.contains("weather") || lower.contains("forecast") || idea.contains("天气") {
+        Some("skypulse")
+    } else if lower.contains("news") || lower.contains("tech") || idea.contains("新闻") || idea.contains("科技") {
+        Some("pulsewire")
+    } else if lower.contains("budget") || lower.contains("ledger") || lower.contains("expense") || lower.contains("spend") || idea.contains("记账") || idea.contains("账本") {
+        Some("pocket_ledger")
+    } else if lower.contains("habit") || lower.contains("streak") || idea.contains("习惯") || idea.contains("打卡") {
+        Some("habit_grid")
+    } else if lower.contains("focus") || lower.contains("timer") || lower.contains("pomodoro") || idea.contains("专注") || idea.contains("番茄") {
+        Some("focus_timer")
+    } else if lower.contains("water") || lower.contains("wellness") || lower.contains("breath") || idea.contains("健康") || idea.contains("喝水") {
+        Some("auraflow")
+    } else {
+        None
     }
 }
 
@@ -1102,9 +1185,9 @@ pub fn apply_instant_refinement(project: &mut StudioProject, instruction: &str) 
             );
         }
         let msg = match next {
-            "bilingual" => "Added Chinese + English (中/EN) UI & main.splash".to_string(),
-            "zh" => "Switched UI & main.splash to Chinese (中文)".to_string(),
-            _ => "Switched UI & main.splash to English (EN)".to_string(),
+            "bilingual" => "Added Chinese + English (中/EN) labels".to_string(),
+            "zh" => "Switched app to Chinese (中文)".to_string(),
+            _ => "Switched app to English (EN)".to_string(),
         };
         changes.push(msg);
     } else if let Some(loc) = infer_locale_from_text(trimmed) {
@@ -1118,23 +1201,56 @@ pub fn apply_instant_refinement(project: &mut StudioProject, instruction: &str) 
                 );
             }
             let msg = match loc {
-                "bilingual" => "Added Chinese + English (中/EN) UI & main.splash".to_string(),
-                "zh" => "Switched UI & main.splash to Chinese (中文)".to_string(),
-                _ => "Switched UI & main.splash to English (EN)".to_string(),
+                "bilingual" => "Added Chinese + English (中/EN) labels".to_string(),
+                "zh" => "Switched app to Chinese (中文)".to_string(),
+                _ => "Switched app to English (EN)".to_string(),
             };
             changes.push(msg);
         }
     }
 
+    let archetype = match project.template_id.as_deref() {
+        Some(tid) => tid.to_string(),
+        None => {
+            let inferred = match project.style {
+                StylePreset::TactileDark => "pocket_ledger",
+                StylePreset::MinimalInk => "pulsewire",
+                StylePreset::SunsetTide => "parislumiere",
+                StylePreset::LiquidOrb => "auraflow",
+            };
+            // Pin archetype explicitly so toggling Dark/Colorful/Wave never morphs the app domain!
+            project.template_id = Some(inferred.to_string());
+            inferred.to_string()
+        }
+    };
+
     if lower.contains("dark mode") || lower.contains("dark theme") || trimmed.contains("深色") || trimmed.contains("暗黑") {
         project.style = StylePreset::TactileDark;
-        changes.push("Applied Dark Mode palette".to_string());
+        if let Some(v) = pick_variant_for_preset(&archetype, StylePreset::TactileDark, project.style_variant.as_deref()) {
+            project.style_variant = Some(v.id.to_string());
+            project.ux_score = v.judge_score;
+            changes.push(format!("Applied Dark Mode ({})", v.short_label));
+        } else {
+            changes.push("Applied Dark Mode palette".to_string());
+        }
     } else if lower.contains("more colorful") || lower.contains("colorful") || lower.contains("vivid") || trimmed.contains("彩色") {
         project.style = StylePreset::SunsetTide;
-        changes.push("Applied Vivid Sunset palette".to_string());
+        if let Some(v) = pick_variant_for_preset(&archetype, StylePreset::SunsetTide, project.style_variant.as_deref()) {
+            project.style_variant = Some(v.id.to_string());
+            project.ux_score = v.judge_score;
+            changes.push(format!("Applied Colorful Style ({})", v.short_label));
+        } else {
+            changes.push("Applied Colorful palette".to_string());
+        }
     } else if lower.contains("wave motion") || lower.contains("liquid") || trimmed.contains("波浪") {
         project.style = StylePreset::LiquidOrb;
-        changes.push("Enabled Liquid Glass wave motion".to_string());
+        if let Some(v) = pick_variant_for_preset(&archetype, StylePreset::LiquidOrb, project.style_variant.as_deref()) {
+            project.style_variant = Some(v.id.to_string());
+            project.ux_score = v.judge_score;
+            changes.push(format!("Applied Fluid Style ({})", v.short_label));
+        } else {
+            changes.push("Enabled Liquid Glass motion".to_string());
+        }
     }
 
     for ch in changes.iter().rev() {
@@ -1210,10 +1326,10 @@ pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
                 if std::fs::write(src_dir.join("main.splash"), &updated).is_ok() {
                     project.version = project.version.saturating_add(1);
                     project.updated_at = now_secs();
-                    project.last_status = "AI updated main.splash \u{2713}".to_string();
+                    project.last_status = "AI updated your app \u{2713}".to_string();
                     project
                         .recent_changes
-                        .insert(0, "Synced AI edits to main.splash".to_string());
+                        .insert(0, "Synced AI updates to your app".to_string());
                     project.recent_changes.truncate(5);
                     let _ = save_project_at(&root, project);
                     return Some(project.last_status.clone());
@@ -1228,19 +1344,19 @@ fn can_dispatch_to_system_agent() -> Result<(), String> {
     let snap = crate::system_chat::snapshot();
     match snap.phase() {
         crate::system_chat::model::Phase::NoProvider => {
-            return Err("No AI provider configured — open AI Providers to enable full AI codegen.".to_string());
+            return Err("Set up an AI provider to unlock full AI building.".to_string());
         }
         crate::system_chat::model::Phase::NoKernel(why) => {
-            return Err(format!("AI kernel unavailable ({why})."));
+            return Err(format!("AI builder unavailable ({why})."));
         }
         _ => {}
     }
     #[cfg(kernel)]
     if !crate::system_chat::provider_configured(crate::ai_host::kernel::profile().as_deref()) {
-        return Err("No AI provider configured — open AI Providers to enable full AI codegen.".to_string());
+        return Err("Set up an AI provider to unlock full AI building.".to_string());
     }
     if crate::system_chat::is_turn_active() {
-        return Err("Assistant is already building — tap AI Log to view progress.".to_string());
+        return Err("AI is already building — tap AI Log to check progress.".to_string());
     }
     Ok(())
 }
@@ -1263,12 +1379,24 @@ pub fn dispatch_ai_refinement(
 
     // 1. Apply any deterministic instant refinements right away (e.g. Chinese/Bilingual, Dark mode).
     let instant_changes = apply_instant_refinement(project, trimmed);
-    let instant_only_toggle = trimmed == "中文 / EN";
-    project.version = project.version.saturating_add(1);
-    project.stage = ProjectStage::Develop;
-    project.updated_at = now_secs();
+    let instant_only_toggle = matches!(
+        trimmed,
+        "中文 / EN"
+            | "More colorful"
+            | "Dark mode"
+            | "Wave motion"
+            | "Refine Hero: make it More colorful"
+            | "Refine Hero: make it Dark mode"
+            | "Refine Hero: make it Wave motion"
+            | "Refine Quick Actions: make it More colorful"
+            | "Refine Quick Actions: make it Dark mode"
+            | "Refine Quick Actions: make it Wave motion"
+    );
 
     if !instant_changes.is_empty() {
+        project.version = project.version.saturating_add(1);
+        project.stage = ProjectStage::Develop;
+        project.updated_at = now_secs();
         // Rewrite `main.splash`, `manifest.json`, and `project.json` immediately on disk.
         let _ = write_project_files_at(&root, project);
     }
@@ -1283,6 +1411,11 @@ pub fn dispatch_ai_refinement(
     if !instant_only_toggle {
         match can_dispatch_to_system_agent() {
             Ok(()) => {
+                if instant_changes.is_empty() {
+                    project.version = project.version.saturating_add(1);
+                    project.stage = ProjectStage::Develop;
+                    project.updated_at = now_secs();
+                }
                 let bundle_hint = match &staged_rel {
                     Some(rel) => format!(
                         "The starter bundle is ALREADY staged in your workspace at `{rel}` \

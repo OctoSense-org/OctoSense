@@ -570,6 +570,225 @@ pub const TECHNEWS_STYLES: &[StyleVariant] = &[
     },
 ];
 
+pub const LEDGER_STYLES: &[StyleVariant] = &[
+    StyleVariant {
+        id: "obsidian_fintech",
+        short_label: "Obsidian",
+        title: "Obsidian Emerald FinTech",
+        judge_score: 96,
+        canvas: (0x0B, 0x11, 0x20),
+        surface: (0x11, 0x18, 0x27),
+        ink: (0xF8, 0xFA, 0xFC),
+        muted: (0x94, 0xA3, 0xB8),
+        accent_a: (0x10, 0xB9, 0x81),
+        accent_b: (0x38, 0xBD, 0xF8),
+        border: (0x1F, 0x29, 0x37),
+        is_dark: true,
+    },
+    StyleVariant {
+        id: "paper_ledger",
+        short_label: "Paper",
+        title: "Warm Archival Paper Ledger",
+        judge_score: 95,
+        canvas: (0xF8, 0xF5, 0xEE),
+        surface: (0xFF, 0xFD, 0xF8),
+        ink: (0x1C, 0x19, 0x17),
+        muted: (0x78, 0x71, 0x6C),
+        accent_a: (0x0F, 0x76, 0x6E),
+        accent_b: (0xD9, 0x77, 0x06),
+        border: (0xE5, 0xDF, 0xD3),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "cobalt_vault",
+        short_label: "Cobalt",
+        title: "Swiss Cobalt Private Vault",
+        judge_score: 96,
+        canvas: (0x0A, 0x10, 0x26),
+        surface: (0x13, 0x1C, 0x3A),
+        ink: (0xF1, 0xF5, 0xF9),
+        muted: (0x94, 0xA3, 0xC8),
+        accent_a: (0x38, 0xBD, 0xF8),
+        accent_b: (0x81, 0x8C, 0xF8),
+        border: (0x24, 0x33, 0x5C),
+        is_dark: true,
+    },
+    StyleVariant {
+        id: "coral_pop",
+        short_label: "Sunset",
+        title: "Coral Pop Modern Wallet",
+        judge_score: 95,
+        canvas: (0xFF, 0xF7, 0xED),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x1E, 0x1B, 0x4B),
+        muted: (0x6B, 0x72, 0x80),
+        accent_a: (0xEA, 0x58, 0x0C),
+        accent_b: (0xEC, 0x48, 0x99),
+        border: (0xFE, 0xD7, 0xAA),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "brutal_mint",
+        short_label: "Brutal",
+        title: "Neo-Brutalist Mint Terminal",
+        judge_score: 96,
+        canvas: (0xEC, 0xFD, 0xF5),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x0B, 0x0B, 0x0E),
+        muted: (0x37, 0x41, 0x51),
+        accent_a: (0x05, 0x96, 0x69),
+        accent_b: (0xF5, 0x9E, 0x0B),
+        border: (0x0B, 0x0B, 0x0E),
+        is_dark: false,
+    },
+];
+
+pub const HABIT_STYLES: &[StyleVariant] = &[
+    StyleVariant {
+        id: "emerald_garden",
+        short_label: "Emerald",
+        title: "Emerald Contribution Garden",
+        judge_score: 96,
+        canvas: (0xF0, 0xFD, 0xF4),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x0F, 0x17, 0x2A),
+        muted: (0x64, 0x74, 0x8B),
+        accent_a: (0x05, 0x96, 0x69),
+        accent_b: (0x10, 0xB9, 0x81),
+        border: (0xA7, 0xF3, 0xD0),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "midnight_grid",
+        short_label: "Midnight",
+        title: "Midnight Neon Matrix",
+        judge_score: 96,
+        canvas: (0x09, 0x0E, 0x1A),
+        surface: (0x11, 0x18, 0x27),
+        ink: (0xF8, 0xFA, 0xFC),
+        muted: (0x94, 0xA3, 0xB8),
+        accent_a: (0x34, 0xD3, 0x99),
+        accent_b: (0x38, 0xBD, 0xF8),
+        border: (0x1E, 0x29, 0x3B),
+        is_dark: true,
+    },
+    StyleVariant {
+        id: "terracotta_zen",
+        short_label: "Warm",
+        title: "Terracotta Ritual Journal",
+        judge_score: 95,
+        canvas: (0xFD, 0xF6, 0xEE),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x29, 0x25, 0x24),
+        muted: (0x78, 0x71, 0x6C),
+        accent_a: (0xEA, 0x58, 0x0C),
+        accent_b: (0xF5, 0x9E, 0x0B),
+        border: (0xE7, 0xD5, 0xC4),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "indigo_pulse",
+        short_label: "Indigo",
+        title: "Indigo Liquid Streak",
+        judge_score: 96,
+        canvas: (0xEE, 0xF2, 0xFF),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x1E, 0x1B, 0x4B),
+        muted: (0x63, 0x66, 0x8A),
+        accent_a: (0x4F, 0x46, 0xE5),
+        accent_b: (0x06, 0xB6, 0xD4),
+        border: (0xC7, 0xD2, 0xFE),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "swiss_ink",
+        short_label: "Swiss",
+        title: "Swiss Editorial Monochrome",
+        judge_score: 95,
+        canvas: (0xFA, 0xFA, 0xF9),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x11, 0x11, 0x13),
+        muted: (0x6B, 0x72, 0x80),
+        accent_a: (0x11, 0x11, 0x13),
+        accent_b: (0xE1, 0x1D, 0x48),
+        border: (0xD4, 0xD4, 0xD8),
+        is_dark: false,
+    },
+];
+
+pub const FOCUS_STYLES: &[StyleVariant] = &[
+    StyleVariant {
+        id: "braun_stone",
+        short_label: "Braun",
+        title: "Braun Warm Alabaster Chrono",
+        judge_score: 97,
+        canvas: (0xF4, 0xF2, 0xEE),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x18, 0x18, 0x1B),
+        muted: (0x71, 0x71, 0x7A),
+        accent_a: (0xEA, 0x58, 0x0C),
+        accent_b: (0x27, 0x27, 0x2A),
+        border: (0xD6, 0xD3, 0xCD),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "carbon_chrono",
+        short_label: "Carbon",
+        title: "Carbon Dark Studio Chrono",
+        judge_score: 96,
+        canvas: (0x0C, 0x0E, 0x12),
+        surface: (0x16, 0x19, 0x21),
+        ink: (0xF8, 0xFA, 0xFC),
+        muted: (0x94, 0xA3, 0xB8),
+        accent_a: (0xF9, 0x73, 0x16),
+        accent_b: (0x38, 0xBD, 0xF8),
+        border: (0x27, 0x2C, 0x38),
+        is_dark: true,
+    },
+    StyleVariant {
+        id: "ocean_flow",
+        short_label: "Ocean",
+        title: "Pacific Liquid Flow",
+        judge_score: 96,
+        canvas: (0xEC, 0xFE, 0xFF),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x0F, 0x17, 0x2A),
+        muted: (0x64, 0x74, 0x8B),
+        accent_a: (0x02, 0x84, 0xC7),
+        accent_b: (0x06, 0xB6, 0xD4),
+        border: (0xBA, 0xE6, 0xFD),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "sunset_pomodoro",
+        short_label: "Sunset",
+        title: "Sunset Coral Focus Sprint",
+        judge_score: 95,
+        canvas: (0xFF, 0xF1, 0xF2),
+        surface: (0xFF, 0xFF, 0xFF),
+        ink: (0x1F, 0x12, 0x1E),
+        muted: (0x7A, 0x62, 0x6E),
+        accent_a: (0xE1, 0x1D, 0x48),
+        accent_b: (0xF9, 0x73, 0x16),
+        border: (0xFE, 0xCD, 0xD3),
+        is_dark: false,
+    },
+    StyleVariant {
+        id: "forest_deep",
+        short_label: "Forest",
+        title: "Deep Forest Cabin Timer",
+        judge_score: 96,
+        canvas: (0x07, 0x1A, 0x14),
+        surface: (0x0E, 0x29, 0x20),
+        ink: (0xEC, 0xFD, 0xF5),
+        muted: (0x86, 0xEF, 0xAC),
+        accent_a: (0x34, 0xD3, 0x99),
+        accent_b: (0xFB, 0xBF, 0x24),
+        border: (0x1B, 0x43, 0x32),
+        is_dark: true,
+    },
+];
+
 pub fn styles_for_template(template_id: &str) -> &'static [StyleVariant] {
     match template_id {
         "wanderatlas" => TRAVEL_STYLES,
@@ -577,7 +796,40 @@ pub fn styles_for_template(template_id: &str) -> &'static [StyleVariant] {
         "skypulse" => WEATHER_STYLES,
         "parislumiere" => PARIS_STYLES,
         "pulsewire" => TECHNEWS_STYLES,
-        _ => &[],
+        "pocket_ledger" => LEDGER_STYLES,
+        "habit_grid" => HABIT_STYLES,
+        "focus_timer" | "focus_pulse" => FOCUS_STYLES,
+        _ => WELLNESS_STYLES,
+    }
+}
+
+/// Choose a real `StyleVariant` matching a high-level polish preset (`Dark mode`,
+/// `More colorful`, `Wave motion`) so polish chips visibly transform the live UI!
+pub fn pick_variant_for_preset(template_id: &str, style: StylePreset, current_variant: Option<&str>) -> Option<&'static StyleVariant> {
+    let list = styles_for_template(template_id);
+    if list.is_empty() {
+        return None;
+    }
+    match style {
+        StylePreset::TactileDark => list
+            .iter()
+            .find(|v| v.is_dark && Some(v.id) != current_variant)
+            .or_else(|| list.iter().find(|v| v.is_dark))
+            .or_else(|| list.first()),
+        StylePreset::SunsetTide => list
+            .iter()
+            .find(|v| !v.is_dark && Some(v.id) != current_variant)
+            .or_else(|| list.iter().nth(3))
+            .or_else(|| list.first()),
+        StylePreset::LiquidOrb => list
+            .iter()
+            .find(|v| Some(v.id) != current_variant && (v.id.contains("ocean") || v.id.contains("indigo") || v.id.contains("cyan") || v.id.contains("cobalt") || v.id.contains("bloom") || v.id.contains("ceramic")))
+            .or_else(|| list.iter().find(|v| Some(v.id) != current_variant))
+            .or_else(|| list.first()),
+        StylePreset::MinimalInk => list
+            .iter()
+            .find(|v| !v.is_dark && Some(v.id) != current_variant)
+            .or_else(|| list.first()),
     }
 }
 
@@ -939,11 +1191,11 @@ pub fn generate_splash_source(
 ) -> String {
     let safe_title = title.replace('"', "'");
     match template_id {
-        Some("wanderatlas") => return FLAGSHIP_WANDERATLAS_SPLASH.to_string(),
-        Some("auraflow") | Some("hydrate_orb") => return FLAGSHIP_AURAFLOW_SPLASH.to_string(),
-        Some("skypulse") => return FLAGSHIP_SKYPULSE_SPLASH.to_string(),
-        Some("parislumiere") => return FLAGSHIP_PARISLUMIERE_SPLASH.to_string(),
-        Some("pulsewire") => return FLAGSHIP_PULSEWIRE_SPLASH.to_string(),
+        Some("wanderatlas") => return FLAGSHIP_WANDERATLAS_SPLASH.replacen("\"WanderAtlas\"", &format!("\"{safe_title}\""), 1),
+        Some("auraflow") | Some("hydrate_orb") => return FLAGSHIP_AURAFLOW_SPLASH.replacen("\"AuraFlow\"", &format!("\"{safe_title}\""), 1),
+        Some("skypulse") => return FLAGSHIP_SKYPULSE_SPLASH.replacen("\"SkyPulse\"", &format!("\"{safe_title}\""), 1),
+        Some("parislumiere") => return FLAGSHIP_PARISLUMIERE_SPLASH.replacen("\"Paris Lumière\"", &format!("\"{safe_title}\""), 1),
+        Some("pulsewire") => return FLAGSHIP_PULSEWIRE_SPLASH.replacen("\"PulseWire\"", &format!("\"{safe_title}\""), 1),
         Some("habit_grid") => return generate_habit_grid_splash(&safe_title),
         Some("pocket_ledger") => return generate_pocket_ledger_splash(&safe_title),
         Some("focus_timer") | Some("focus_pulse") => return generate_focus_timer_splash(&safe_title),
@@ -1259,16 +1511,20 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.c
 }
 
 fn generate_pocket_ledger_splash_zh(safe_title: &str, bilingual: bool) -> String {
-    let default_lang = if bilingual { "zh" } else { "zh" };
     let mode_comment = if bilingual {
-        "Bilingual Chinese/English"
+        "Bilingual Chinese/English (中/EN)"
     } else {
         "Chinese (简体中文)"
+    };
+    let toggle_visible_label = if bilingual {
+        "if zh { \"中 / EN\" } else { \"EN / 中\" }"
+    } else {
+        "if zh { \"简体中文\" } else { \"English\" }"
     };
     format!(
         r#"// {safe_title} — Multi-Page {mode_comment} Obsidian Dark FinTech Spending Ledger
 let active_tab = "overview"
-let lang = "{default_lang}"
+let lang = "zh"
 let budget = 1800
 let spent = 640
 let entries = [
@@ -1331,7 +1587,7 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.c
         let rem = max(0, budget - spent)
         View{{width: Fill height: Fit flow: Right spacing: 8 align: Align{{y: 0.5}}
             Label{{width: Fill padding: 0 text: "{safe_title}" draw_text.color: #xf8fafc draw_text.text_style: theme.font_bold{{font_size: 22}}}}
-            ButtonFlat{{width: Fit height: 28 padding: Inset{{left: 10 right: 10}} text: if zh {{ "中 / EN" }} else {{ "EN / 中" }} on_click: || toggle_lang()
+            ButtonFlat{{width: Fit height: 28 padding: Inset{{left: 10 right: 10}} text: {toggle_visible_label} on_click: || toggle_lang()
                 draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 14.0 border_size: 1.0 border_color: #x38bdf8}}
                 draw_text +: {{color: #x38bdf8 text_style: theme.font_bold{{font_size: 11.5}}}}
             }}

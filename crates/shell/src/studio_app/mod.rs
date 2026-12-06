@@ -401,9 +401,11 @@ script_mod! {
                 sdf.fill(self.color_b)
                 return sdf.result
             } else if self.kind < 4.5 {
-                // 4: Focus Pulse Ring
-                sdf.circle(c.x, c.y, s * 0.34)
-                sdf.stroke(mix(self.color_a, self.color_b, clamp(u.x * 0.5 + 0.5, 0.0, 1.0)), s * 0.13)
+                // 4: Focus Pulse Ring (gently breathes when `self.time > 0.0`)
+                let pulse = if self.time > 0.001 { 1.0 + sin(self.time * 2.4) * 0.035 } else { 1.0 }
+                let grad = clamp(u.x * 0.5 + 0.5 + sin(self.time * 1.4) * 0.15, 0.0, 1.0)
+                sdf.circle(c.x, c.y, s * 0.34 * pulse)
+                sdf.stroke(mix(self.color_a, self.color_b, grad), s * 0.13)
                 return sdf.result
             } else if self.kind < 5.5 {
                 // 5: 4-Point Sparkle (hardware sqrt instead of pow)
@@ -588,6 +590,16 @@ enum Screen {
     PublishOverview,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum InputFocus {
+    #[default]
+    None,
+    Idea,
+    RefineDock,
+    TemplatePrompt,
+    RenameTitle,
+}
+
 #[derive(Clone, Debug)]
 enum HitAction {
     Tab(BottomTab),
@@ -596,6 +608,9 @@ enum HitAction {
     HeroTypeIdea,
     OpenTemplate(&'static str),
     MakeAppFromTemplate,
+    ToggleTemplateLocale,
+    FocusTemplatePrompt,
+    SubmitTemplatePrompt,
     TemplateSpeak,
     TemplateStopVoice,
     TemplateCancelVoice,
@@ -612,8 +627,16 @@ enum HitAction {
     IdeaCancelVoice,
     BuildFromIdea,
     RollbackVersion,
+    FocusRenameTitle,
+    SubmitRenameTitle,
+    FocusRefineInput,
+    SubmitRefineInput,
+    CancelTextInput,
     TogglePreviewFocus,
     AddPreviewWater(u32),
+    LogPreviewExpense(u32, u8),
+    SetFocusPreset(u32),
+    ToggleFocusTimer,
     SetPreviewTab(usize),
     OpenPreviewDetail(usize),
     ClosePreviewDetail,
@@ -630,10 +653,15 @@ enum HitAction {
     RefineStopVoice,
     RefineCancelVoice,
     ToggleCodeDrawer,
+    CodeDrawerPage(i32),
     OpenAssistant,
     OpenAiProviders,
     StopAiBuild,
+    RetryAiBuild,
+    OpenBuildingProject,
     NextBuildTip,
+    SelectPublishProject(String),
+    SelectPreflightCheck(usize),
     InstallToHome,
     ShareQrPack,
     PublishToAppHub,
@@ -690,9 +718,25 @@ pub struct StudioAppView {
     #[rust]
     idea_style: StylePreset,
     #[rust]
-    editing_idea: bool,
+    input_focus: InputFocus,
+    #[rust]
+    unsaved_draft_id: Option<String>,
+    #[rust]
+    template_preview_locale: String,
+    #[rust]
+    template_prompt_draft: String,
+    #[rust]
+    refine_draft: String,
+    #[rust]
+    rename_draft: String,
+    #[rust]
+    publish_project_id: Option<String>,
     #[rust]
     code_drawer_open: bool,
+    #[rust]
+    code_page: usize,
+    #[rust]
+    selected_preflight_idx: Option<usize>,
     #[rust]
     preview_focus_orb: bool,
     #[rust]
@@ -707,6 +751,18 @@ pub struct StudioAppView {
     preview_checked: u32,
     #[rust]
     preview_filter: usize,
+    #[rust]
+    preview_ledger_entries: Vec<(&'static str, &'static str, &'static str, &'static str, u32)>,
+    #[rust]
+    preview_ledger_dining: u32,
+    #[rust]
+    preview_ledger_transit: u32,
+    #[rust]
+    focus_running: bool,
+    #[rust]
+    focus_remaining_secs: u32,
+    #[rust]
+    focus_last_tick: Option<Instant>,
     #[rust]
     scroll_y: f64,
     #[rust]
@@ -738,6 +794,18 @@ pub struct StudioAppView {
     #[rust]
     mouse_down: Option<(Vec2d, f64, bool)>,
     #[rust]
+    pressed_hit: Option<(Rect, Instant)>,
+    #[rust]
+    style_flash: Option<(Vec4f, Instant)>,
+    #[rust]
+    page_anim: Option<(f64, Instant)>,
+    #[rust]
+    screen_anim: Option<(f64, Instant)>,
+    #[rust]
+    fx_until: Option<Instant>,
+    #[rust]
+    opened_from_my_work: bool,
+    #[rust]
     cached_preflight: Option<(String, u32, Option<String>, PreflightReport)>,
     #[rust]
     cached_code_lines: Option<(String, u32, Option<String>, Vec<String>)>,
@@ -749,6 +817,14 @@ pub struct StudioAppView {
     cached_agent_status: (u64, AgentBuildBadge),
     #[rust]
     ai_build_started: Option<Instant>,
+    #[rust]
+    ai_build_project_id: Option<String>,
+    #[rust]
+    ai_error_project_id: Option<String>,
+    #[rust]
+    last_ai_prompt: Option<(String, String)>,
+    #[rust]
+    celebrate_build: Option<(String, Instant)>,
     #[rust]
     build_tip_idx: usize,
 }
@@ -781,17 +857,17 @@ fn stage_for_tool(name: &str) -> usize {
 
 fn friendly_tool_label(name: &str) -> &'static str {
     match name {
-        "read_file" | "list_dir" | "search_files" | "glob" | "grep" => "Read template",
-        "write_file" | "edit_file" => "Edit main.splash",
-        "studio_bundle_check" | "studio.bundle_check" => "Check Splash lint",
-        "studio_install" | "studio.install" => "Install bundle",
+        "read_file" | "list_dir" | "search_files" | "glob" | "grep" => "Inspect template",
+        "write_file" | "edit_file" => "Update app design",
+        "studio_bundle_check" | "studio.bundle_check" => "Verify app safety",
+        "studio_install" | "studio.install" => "Install preview",
         "studio_open" | "studio.open" => "Launch preview",
-        "studio_inspect" | "studio.inspect" => "Inspect 95+ UX",
+        "studio_inspect" | "studio.inspect" => "Polish 95+ craft",
         "studio_input" | "studio.input" => "Test tap flow",
-        "view_image" => "Visual UX audit",
-        "studio_close" | "studio.close" => "Finalize build",
+        "view_image" => "Visual craft audit",
+        "studio_close" | "studio.close" => "Finalize app",
         n if n.contains("image") => "Generate artwork",
-        _ => "Run studio tool",
+        _ => "Build step",
     }
 }
 
@@ -835,6 +911,8 @@ impl StudioAppView {
         self.preview_detail = None;
         self.preview_checked = 0b0001_0011_0101_0111;
         self.preview_filter = 0;
+        self.template_preview_locale = "en".to_string();
+        self.focus_remaining_secs = 25 * 60;
         self.idea_style = StylePreset::LiquidOrb;
         self.projects = store::load_all_projects();
         // Seed two flagship sample projects if completely empty so My Work opens balanced and rich.
@@ -898,6 +976,120 @@ impl StudioAppView {
         }
     }
 
+    fn trigger_micro_fx(&mut self, cx: &mut Cx, ms: u64) {
+        if crate::shell::ui::reduce_motion() {
+            return;
+        }
+        let target = Instant::now() + std::time::Duration::from_millis(ms);
+        self.fx_until = Some(match self.fx_until {
+            Some(prev) if prev > target => prev,
+            _ => target,
+        });
+        self.ensure_motion_frame(cx);
+    }
+
+    fn trigger_style_flash(&mut self, cx: &mut Cx, accent: Vec4f) {
+        if !crate::shell::ui::reduce_motion() {
+            self.style_flash = Some((accent, Instant::now()));
+            self.trigger_micro_fx(cx, 260);
+        }
+    }
+
+    fn trigger_page_anim(&mut self, cx: &mut Cx, offset_px: f64) {
+        if !crate::shell::ui::reduce_motion() {
+            self.page_anim = Some((offset_px, Instant::now()));
+            self.trigger_micro_fx(cx, 190);
+        }
+    }
+
+    fn trigger_screen_anim(&mut self, cx: &mut Cx, offset_px: f64) {
+        if !crate::shell::ui::reduce_motion() {
+            self.screen_anim = Some((offset_px, Instant::now()));
+            self.trigger_micro_fx(cx, 190);
+        }
+    }
+
+    pub(super) fn page_slide_dx(&self) -> f64 {
+        if crate::shell::ui::reduce_motion() {
+            return 0.0;
+        }
+        let Some((offset_px, since)) = self.page_anim else {
+            return 0.0;
+        };
+        let u = (since.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+        if u >= 1.0 {
+            return 0.0;
+        }
+        let rem = (1.0 - u) as f64;
+        offset_px * rem * rem * rem
+    }
+
+    fn screen_slide_dx(&self) -> f64 {
+        if crate::shell::ui::reduce_motion() {
+            return 0.0;
+        }
+        let Some((offset_px, since)) = self.screen_anim else {
+            return 0.0;
+        };
+        let u = (since.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+        if u >= 1.0 {
+            return 0.0;
+        }
+        let rem = (1.0 - u) as f64;
+        offset_px * rem * rem * rem
+    }
+
+    fn is_project_building(&self, project_id: &str) -> bool {
+        if !crate::system_chat::is_turn_active() {
+            return false;
+        }
+        match self.ai_build_project_id.as_deref() {
+            Some(bid) => bid == project_id,
+            None => true,
+        }
+    }
+
+    fn is_auraflow_breathe_visible(&self) -> bool {
+        if self.preview_tab != 1 || self.preview_detail.is_some() {
+            return false;
+        }
+        match &self.screen {
+            Screen::TemplatePreview { template_id, .. } => {
+                matches!(*template_id, "auraflow" | "hydrate_orb")
+            }
+            Screen::Workspace { project_id } | Screen::FullScreenPreview { project_id } => {
+                self.projects
+                    .iter()
+                    .find(|p| p.id == *project_id)
+                    .is_some_and(|p| {
+                        p.stage == ProjectStage::Develop && self.preview_archetype(p) == "auraflow"
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    fn selected_publish_project_idx(&self) -> Option<usize> {
+        if let Some(ref pid) = self.publish_project_id {
+            if let Some(pos) = self.projects.iter().position(|p| p.id == *pid) {
+                return Some(pos);
+            }
+        }
+        (!self.projects.is_empty()).then_some(0)
+    }
+
+    fn discard_unsaved_draft_if_empty(&mut self) {
+        if let Some(draft_id) = self.unsaved_draft_id.take() {
+            if let Some(pos) = self.projects.iter().position(|p| p.id == draft_id) {
+                if self.projects[pos].idea.trim().is_empty() && self.idea_draft.trim().is_empty() {
+                    self.projects.remove(pos);
+                } else {
+                    store::write_project_files_async(self.projects[pos].clone());
+                }
+            }
+        }
+    }
+
     fn voice_or_ai_active(&self) -> bool {
         if crate::system_chat::is_turn_active() {
             return true;
@@ -919,6 +1111,41 @@ impl StudioAppView {
                     | VoiceTarget::StudioTemplateBuild { .. }
             }
         )
+    }
+
+    fn live_animation_active(&mut self) -> bool {
+        if let Some(until) = self.fx_until {
+            if Instant::now() >= until {
+                self.fx_until = None;
+            }
+        }
+        if let Some((_, since)) = self.style_flash {
+            if since.elapsed().as_secs_f32() >= 0.28 {
+                self.style_flash = None;
+            }
+        }
+        if let Some((_, since)) = self.page_anim {
+            if since.elapsed().as_secs_f32() >= 0.19 {
+                self.page_anim = None;
+            }
+        }
+        if let Some((_, since)) = self.screen_anim {
+            if since.elapsed().as_secs_f32() >= 0.19 {
+                self.screen_anim = None;
+            }
+        }
+        if let Some((_, since)) = &self.celebrate_build {
+            if since.elapsed().as_secs_f32() >= 3.6 {
+                self.celebrate_build = None;
+            }
+        }
+        self.voice_or_ai_active()
+            || self.focus_running
+            || self.is_auraflow_breathe_visible()
+            || self.fx_until.is_some()
+            || self.page_anim.is_some()
+            || self.screen_anim.is_some()
+            || self.celebrate_build.is_some()
     }
 
     fn preflight_for(&mut self, project: &StudioProject) -> PreflightReport {
@@ -944,7 +1171,7 @@ impl StudioAppView {
             }
         }
         let src = store::read_project_source(project);
-        let lines: Vec<String> = src.lines().take(7).map(str::to_string).collect();
+        let lines: Vec<String> = src.lines().map(str::to_string).collect();
         self.cached_code_lines = Some((
             project.id.clone(),
             project.version,
@@ -956,7 +1183,9 @@ impl StudioAppView {
 
     fn show_toast(&mut self, cx: &mut Cx, text: impl Into<String>, is_error: bool) {
         self.toast = Some((text.into(), is_error, Instant::now()));
-        self.toast_timer = cx.start_timeout(5.0);
+        // Schedule timer at 4.65s so the toast wakes briefly to smoothly glide-up & fade out by 5.0s!
+        self.toast_timer = cx.start_timeout(4.65);
+        self.trigger_micro_fx(cx, 260);
     }
 
     fn current_project(&self) -> Option<&StudioProject> {
@@ -1052,6 +1281,7 @@ impl StudioAppView {
         let pad = 16.0;
         let content_w = (screen.size.x - pad * 2.0).min(620.0).max(260.0);
         let left = screen.pos.x + (screen.size.x - content_w) * 0.5;
+        let body_left = left + self.screen_slide_dx();
 
         let vis_scroll = self.visual_scroll();
         let start_y = screen.pos.y + safe_top - vis_scroll;
@@ -1062,7 +1292,7 @@ impl StudioAppView {
                 let scroll_bottom = screen.pos.y + screen.size.y - safe_bottom - nav_h - 14.0;
                 let end_y = self.draw_home_screen(
                     cx,
-                    left,
+                    body_left,
                     start_y,
                     content_w,
                     t,
@@ -1095,7 +1325,7 @@ impl StudioAppView {
                 let scroll_bottom = screen.pos.y + screen.size.y - safe_bottom - nav_h - 14.0;
                 let end_y = self.draw_my_work_screen(
                     cx,
-                    left,
+                    body_left,
                     start_y,
                     content_w,
                     t,
@@ -1127,7 +1357,7 @@ impl StudioAppView {
                 let scroll_bottom = screen.pos.y + screen.size.y - safe_bottom - nav_h - 14.0;
                 let end_y = self.draw_publish_overview(
                     cx,
-                    left,
+                    body_left,
                     start_y,
                     content_w,
                     t,
@@ -1170,7 +1400,7 @@ impl StudioAppView {
                     ProjectStage::Idea => self.draw_ideaing_screen(
                         cx,
                         &project,
-                        left,
+                        body_left,
                         start_y,
                         content_w,
                         t,
@@ -1179,7 +1409,7 @@ impl StudioAppView {
                     ProjectStage::Develop => self.draw_developing_screen(
                         cx,
                         &project,
-                        left,
+                        body_left,
                         start_y,
                         content_w,
                         t,
@@ -1188,7 +1418,7 @@ impl StudioAppView {
                     ProjectStage::Publish | ProjectStage::Live => self.draw_publishing_screen(
                         cx,
                         &project,
-                        left,
+                        body_left,
                         start_y,
                         content_w,
                         t,
@@ -1275,24 +1505,111 @@ impl StudioAppView {
             }
         }
 
-        // Transient status/error toast at top center (below return bar in FullScreen/Template Preview).
+        // Cross-screen live floating pill when AI is building another project in the background!
+        if crate::system_chat::is_turn_active() {
+            let viewing_building_proj = match &self.screen {
+                Screen::Workspace { project_id } | Screen::FullScreenPreview { project_id } => {
+                    self.is_project_building(project_id)
+                }
+                _ => false,
+            };
+            if !viewing_building_proj {
+                let badge = self.agent_build_badge();
+                let elapsed = self
+                    .ai_build_started
+                    .map(|s| s.elapsed().as_secs_f32())
+                    .unwrap_or(0.0);
+                let pct = (compute_build_progress(badge.stage_idx, badge.tools_done, elapsed) * 100.0).round() as u32;
+                let b_title = self
+                    .ai_build_project_id
+                    .as_deref()
+                    .and_then(|bid| self.projects.iter().find(|p| p.id == bid))
+                    .map(|p| p.title.clone())
+                    .unwrap_or_else(|| "your app".to_string());
+                let dock_offset = match &self.screen {
+                    Screen::TemplatePreview { .. } => 132.0,
+                    Screen::FullScreenPreview { .. } => 70.0,
+                    _ => 76.0,
+                };
+                let fp_r = rect(
+                    left + 12.0,
+                    screen.pos.y + screen.size.y - safe_bottom - dock_offset - 36.0,
+                    content_w - 24.0,
+                    36.0,
+                );
+                self.draw_grad_pill(cx, fp_r, 18.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x4F, 0x46, 0xE5));
+                let ping = (0.5 - 0.5 * (t * 2.2).cos()) as f64;
+                let sw = (fp_r.size.x * 0.25).clamp(24.0, 56.0);
+                self.d.rounded(
+                    cx,
+                    rect(fp_r.pos.x + (fp_r.size.x - sw) * ping, fp_r.pos.y, sw, fp_r.size.y),
+                    18.0,
+                    alpha(rgb(0xFF, 0xFF, 0xFF), 0.14),
+                );
+                let fp_lbl = format!("AI Building {b_title} \u{00b7} {pct}% \u{00b7} Tap to view \u{203a}");
+                self.d.label_elided(
+                    cx,
+                    rect(fp_r.pos.x + 14.0, fp_r.pos.y, fp_r.size.x - 28.0, fp_r.size.y),
+                    true,
+                    12.0,
+                    rgb(0xFF, 0xFF, 0xFF),
+                    HAlign::Center,
+                    &fp_lbl,
+                );
+                self.push_hit(fp_r, HitAction::OpenBuildingProject);
+                self.ensure_motion_frame(cx.cx);
+            }
+        }
+
+        // Immediate tactile press highlight overlay on the active hit rect while finger/mouse is down.
+        if let Some((pr, _)) = self.pressed_hit {
+            let rad = (pr.size.y.min(pr.size.x) * 0.35).clamp(6.0, 22.0) as f32;
+            self.draw_card_box(
+                cx,
+                pr,
+                rad,
+                alpha(rgb(0x0E, 0xA5, 0xE9), 0.13),
+                alpha(rgb(0x38, 0xBD, 0xF8), 0.52),
+                false,
+            );
+        }
+
+        // Transient status/error toast at top center with smooth slide-in & fade-out micro-motion.
         if let Some((text, is_error, since)) = self.toast.clone() {
-            if since.elapsed().as_secs() >= 5 {
+            let age = since.elapsed().as_secs_f32();
+            if age >= 5.0 {
                 self.toast = None;
             } else {
+                let reduce = crate::shell::ui::reduce_motion();
+                let slide = if reduce {
+                    0.0
+                } else if age > 4.68 {
+                    let u = ((age - 4.68) / 0.32).clamp(0.0, 1.0);
+                    -(u * u * 10.0) as f64
+                } else {
+                    let u = (age / 0.22).clamp(0.0, 1.0);
+                    -((1.0 - u) * (1.0 - u) * 14.0) as f64
+                };
+                let fade = if reduce {
+                    1.0
+                } else {
+                    let fin = (age / 0.16).clamp(0.0, 1.0);
+                    let fout = ((5.0 - age) / 0.32).clamp(0.0, 1.0);
+                    fin.min(fout)
+                };
                 let toast_y = if matches!(
                     self.screen,
                     Screen::FullScreenPreview { .. } | Screen::TemplatePreview { .. }
                 ) {
-                    screen.pos.y + safe_top + 48.0
+                    screen.pos.y + safe_top + 48.0 + slide
                 } else {
-                    screen.pos.y + safe_top + 4.0
+                    screen.pos.y + safe_top + 4.0 + slide
                 };
                 let toast_r = rect(left + 6.0, toast_y, content_w - 12.0, 42.0);
                 let bg = if is_error {
-                    alpha(rgb(0x7F, 0x1D, 0x1D), 0.95)
+                    alpha(rgb(0x7F, 0x1D, 0x1D), 0.96 * fade)
                 } else {
-                    alpha(rgb(0x0F, 0x17, 0x2A), 0.94)
+                    alpha(rgb(0x0F, 0x17, 0x2A), 0.94 * fade)
                 };
                 self.d.rounded(cx, toast_r, 21.0, bg);
                 self.d.label_elided(
@@ -1300,7 +1617,7 @@ impl StudioAppView {
                     rect(toast_r.pos.x + 16.0, toast_r.pos.y, toast_r.size.x - 32.0, toast_r.size.y),
                     true,
                     13.0,
-                    rgb(0xF8, 0xFA, 0xFC),
+                    alpha(rgb(0xF8, 0xFA, 0xFC), fade),
                     HAlign::Center,
                     &text,
                 );
@@ -1474,17 +1791,14 @@ impl StudioAppView {
                 let sub = format!("v{version} \u{00b7} {}", store::relative_time(updated_at));
                 self.d.label_elided(cx, rect(cx_x + 12.0, y + 68.0, work_w - 24.0, 18.0), false, 11.5, muted, HAlign::Left, &sub);
 
-                let open_r = rect(cx_x + 12.0, y + work_h - 32.0, 68.0, 24.0);
-                self.draw_card_box(cx, open_r, 12.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
-                self.d.label(
-                    cx,
-                    open_r,
-                    true,
-                    11.5,
-                    blue,
-                    HAlign::Center,
-                    if installed { "Open" } else { "Edit" },
-                );
+                let open_r = rect(cx_x + 12.0, y + work_h - 32.0, 72.0, 24.0);
+                if installed {
+                    self.draw_grad_pill(cx, open_r, 12.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
+                    self.d.label(cx, open_r, true, 11.5, white, HAlign::Center, "Run \u{25b6}");
+                } else {
+                    self.draw_card_box(cx, open_r, 12.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
+                    self.d.label(cx, open_r, true, 11.5, blue, HAlign::Center, "Edit");
+                }
                 self.push_hit(cr, HitAction::OpenProject(proj_id));
                 if installed {
                     self.push_hit(open_r, HitAction::LaunchInstalled(app_id));
@@ -1989,10 +2303,18 @@ impl StudioAppView {
                     self.d.label(cx, hm_r, true, 10.0, rgb(0x0F, 0x76, 0x6E), HAlign::Center, "On Home");
                 }
 
-                let open_r = rect(x + w - 82.0, y + 82.0, 68.0, 28.0);
+                let open_r = rect(x + w - 80.0, y + 82.0, 66.0, 28.0);
                 self.draw_card_box(cx, open_r, 14.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
-                self.d.label(cx, open_r, true, 12.0, blue, HAlign::Center, "Open");
+                self.d.label(cx, open_r, true, 12.0, blue, HAlign::Center, "Edit");
                 self.push_hit(open_r, HitAction::OpenProject(proj_id));
+
+                if installed {
+                    let app_id = self.projects[idx].app_id.clone();
+                    let run_r = rect(open_r.pos.x - 74.0, y + 82.0, 68.0, 28.0);
+                    self.draw_grad_pill(cx, run_r, 14.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
+                    self.d.label(cx, run_r, true, 11.5, white, HAlign::Center, "Run \u{25b6}");
+                    self.push_hit(run_r, HitAction::LaunchInstalled(app_id));
+                }
             }
             y += card_h + 10.0;
         }
@@ -2000,7 +2322,7 @@ impl StudioAppView {
     }
 
     // ------------------------------------------------------------------
-    // Tab 3: Publish Overview (Pick a project to publish)
+    // Tab 3: Publish Overview (Pick ANY project to check & publish!)
     // ------------------------------------------------------------------
     fn draw_publish_overview(
         &mut self,
@@ -2011,13 +2333,84 @@ impl StudioAppView {
         t: f32,
         tok: &ShellTokens,
     ) -> f64 {
-        if let Some(first) = self.projects.first().cloned() {
-            return self.draw_publishing_screen(cx, &first, x, y, w, t, tok);
-        }
         let ink = rgb(0x0F, 0x17, 0x2A);
+        let muted = rgb(0x64, 0x74, 0x8B);
+        let white = rgb(0xFF, 0xFF, 0xFF);
+        let border = rgb(0xE2, 0xE8, 0xF0);
+
+        if let Some(sel_idx) = self.selected_publish_project_idx() {
+            let selected = self.projects[sel_idx].clone();
+            if self.projects.len() > 1 {
+                if self.rect_visible(y, 18.0) {
+                    self.d.label(
+                        cx,
+                        rect(x, y, w, 16.0),
+                        true,
+                        10.5,
+                        muted,
+                        HAlign::Left,
+                        "SELECT APP TO PUBLISH",
+                    );
+                }
+                y += 20.0;
+
+                let mut px = x;
+                let items: Vec<(String, String, bool)> = self
+                    .projects
+                    .iter()
+                    .map(|p| (p.id.clone(), p.title.clone(), p.id == selected.id))
+                    .collect();
+                for (pid, ptitle, active) in items {
+                    let pw = (self.d.measure(cx, true, 11.5, &ptitle) + 22.0).clamp(64.0, 160.0);
+                    if px + pw > x + w + 1.0 && px > x {
+                        px = x;
+                        y += 34.0;
+                    }
+                    if self.rect_visible(y, 28.0) {
+                        let pr = rect(px, y, pw, 28.0);
+                        if active {
+                            self.d.rounded(cx, pr, 14.0, ink);
+                            self.d.label_elided(
+                                cx,
+                                rect(pr.pos.x + 8.0, pr.pos.y, pr.size.x - 16.0, 28.0),
+                                true,
+                                11.5,
+                                white,
+                                HAlign::Center,
+                                &ptitle,
+                            );
+                        } else {
+                            self.draw_card_box(cx, pr, 14.0, white, border, false);
+                            self.d.label_elided(
+                                cx,
+                                rect(pr.pos.x + 8.0, pr.pos.y, pr.size.x - 16.0, 28.0),
+                                false,
+                                11.5,
+                                rgb(0x33, 0x41, 0x55),
+                                HAlign::Center,
+                                &ptitle,
+                            );
+                        }
+                        self.push_hit(pr, HitAction::SelectPublishProject(pid));
+                    }
+                    px += pw + 6.0;
+                }
+                y += 38.0;
+            }
+            return self.draw_publishing_screen(cx, &selected, x, y, w, t, tok);
+        }
+
         self.d.label(cx, rect(x, y, w, 36.0), true, 24.0, ink, HAlign::Left, "Publish to App Hub");
         y += 50.0;
-        self.d.label(cx, rect(x, y, w, 24.0), false, 14.0, rgb(0x64, 0x74, 0x8B), HAlign::Left, "Create an app first to run Pre-Flight checks and publish.");
+        self.d.label(
+            cx,
+            rect(x, y, w, 24.0),
+            false,
+            14.0,
+            muted,
+            HAlign::Left,
+            "Create an app first to run readiness checks and publish.",
+        );
         y + 40.0
     }
 
@@ -2094,7 +2487,8 @@ impl StudioAppView {
         // Spoken / Typed Idea Card
         let idea_h = 112.0;
         let idea_r = rect(x, y, w, idea_h);
-        self.draw_card_box(cx, idea_r, 22.0, white, border, self.editing_idea);
+        let editing_idea = self.input_focus == InputFocus::Idea;
+        self.draw_card_box(cx, idea_r, 22.0, white, border, editing_idea);
 
         let snap = voice_input::snapshot();
         let idea_voice_recording = matches!(
@@ -2133,7 +2527,7 @@ impl StudioAppView {
 
         // Mic re-record / Done button on right
         let mic_r = rect(x + w - 58.0, y + 34.0, 44.0, 40.0);
-        if self.editing_idea {
+        if editing_idea {
             self.draw_grad_pill(cx, mic_r, 20.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
             self.d.label(cx, mic_r, true, 11.5, white, HAlign::Center, "Done");
             self.push_hit(mic_r, HitAction::FinishIdeaEdit);
@@ -2164,31 +2558,39 @@ impl StudioAppView {
             "LISTENING \u{00b7} SPEAK YOUR APP IDEA"
         } else if idea_voice_busy {
             "TRANSCRIBING VOICE\u{2026}"
-        } else if self.editing_idea {
+        } else if editing_idea {
             "YOUR IDEA \u{00b7} TYPING"
         } else {
             "YOUR IDEA \u{00b7} VOICE OR TEXT"
         };
         self.d.label(cx, rect(tx, y + 14.0, tw, 16.0), true, 10.5, muted, HAlign::Left, eyebrow);
 
-        let display_idea = if !self.idea_draft.is_empty() {
-            if self.editing_idea {
-                format!("{}|", self.idea_draft)
-            } else {
-                self.idea_draft.clone()
-            }
+        let raw_idea = if !self.idea_draft.is_empty() {
+            self.idea_draft.as_str()
         } else {
-            project.idea.clone()
+            project.idea.as_str()
         };
-        // Split cleanly into 3 readable lines inside the card.
+        let is_placeholder = raw_idea.trim().is_empty();
+        let display_idea = if is_placeholder {
+            if editing_idea {
+                "Describe your app, e.g. bilingual expense tracker\u{2026}|".to_string()
+            } else {
+                "Tap here to type or tap the mic to speak your app idea\u{2026}".to_string()
+            }
+        } else if editing_idea {
+            format!("{raw_idea}|")
+        } else {
+            raw_idea.to_string()
+        };
         let lines = wrap_lines(&display_idea, 30, 3);
+        let idea_fg = if is_placeholder { muted } else { ink };
         for (li, line) in lines.iter().enumerate() {
             self.d.label_elided(
                 cx,
                 rect(tx, y + 36.0 + (li as f64) * 20.0, tw, 20.0),
                 false,
                 13.5,
-                ink,
+                idea_fg,
                 HAlign::Left,
                 line,
             );
@@ -2273,50 +2675,132 @@ impl StudioAppView {
         let white = rgb(0xFF, 0xFF, 0xFF);
         let border = rgb(0xE2, 0xE8, 0xF0);
 
-        // Top Bar: < Title | UX 96/100 ✓ | v3 ↺
-        let back_r = rect(x, y, 150.0, 34.0);
-        let title_lbl = format!("\u{2039}  {}", project.title);
-        self.d.label_elided(cx, back_r, true, 19.0, ink, HAlign::Left, &title_lbl);
-        self.push_hit(back_r, HitAction::BackToHome);
+        // Top Bar: < | Editable Title ✎ | Run ▶ | v3 ↺  (Above-the-fold Run + Inline Rename!)
+        if self.input_focus == InputFocus::RenameTitle {
+            let done_w = 58.0;
+            let cancel_w = 32.0;
+            let input_w = (w - done_w - cancel_w - 12.0).max(120.0);
+            let ir = rect(x, y + 2.0, input_w, 32.0);
+            self.draw_card_box(cx, ir, 12.0, white, rgb(0x0E, 0xA5, 0xE9), true);
+            let ren_txt = format!("{}|", self.rename_draft);
+            self.d.label_elided(
+                cx,
+                rect(ir.pos.x + 10.0, ir.pos.y, ir.size.x - 20.0, 32.0),
+                true,
+                15.0,
+                ink,
+                HAlign::Left,
+                &ren_txt,
+            );
+            let dr = rect(ir.pos.x + input_w + 6.0, y + 2.0, done_w, 32.0);
+            self.draw_grad_pill(cx, dr, 12.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+            self.d.label(cx, dr, true, 12.0, white, HAlign::Center, "Save");
+            self.push_hit(dr, HitAction::SubmitRenameTitle);
 
-        let ver_w = 56.0;
-        let ver_r = rect(x + w - ver_w, y + 3.0, ver_w, 28.0);
-        self.draw_card_box(cx, ver_r, 14.0, white, border, false);
-        let ver_txt = format!("v{} \u{21ba}", project.version);
-        self.d.label(cx, ver_r, true, 12.0, rgb(0x33, 0x41, 0x55), HAlign::Center, &ver_txt);
-        self.push_hit(ver_r, HitAction::RollbackVersion);
+            let cr = rect(dr.pos.x + done_w + 6.0, y + 2.0, cancel_w, 32.0);
+            self.draw_card_box(cx, cr, 12.0, rgb(0xF1, 0xF5, 0xF9), border, false);
+            self.d.label(cx, cr, true, 14.0, muted, HAlign::Center, "\u{00d7}");
+            self.push_hit(cr, HitAction::CancelTextInput);
+        } else {
+            let back_r = rect(x, y + 2.0, 32.0, 30.0);
+            self.draw_card_box(cx, back_r, 15.0, white, border, false);
+            self.d.label(cx, back_r, true, 17.0, ink, HAlign::Center, "\u{2039}");
+            self.push_hit(back_r, HitAction::BackToHome);
 
-        let ux_w = 104.0;
-        let ux_r = rect(ver_r.pos.x - ux_w - 8.0, y + 3.0, ux_w, 28.0);
-        self.d.rounded(cx, ux_r, 14.0, rgb(0xDC, 0xFC, 0xE7));
-        let ux_txt = format!("UX {}/100 \u{2713}", project.ux_score);
-        self.d.label(cx, ux_r, true, 12.0, rgb(0x15, 0x80, 0x3D), HAlign::Center, &ux_txt);
+            let ver_w = 54.0;
+            let ver_r = rect(x + w - ver_w, y + 3.0, ver_w, 28.0);
+            self.draw_card_box(cx, ver_r, 14.0, white, border, false);
+            let ver_txt = format!("v{} \u{21ba}", project.version);
+            self.d.label(cx, ver_r, true, 11.5, rgb(0x33, 0x41, 0x55), HAlign::Center, &ver_txt);
+            self.push_hit(ver_r, HitAction::RollbackVersion);
+
+            let run_w = 72.0;
+            let run_r = rect(ver_r.pos.x - run_w - 6.0, y + 3.0, run_w, 28.0);
+            self.draw_grad_pill(cx, run_r, 14.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
+            self.d.label(cx, run_r, true, 11.5, white, HAlign::Center, "Run \u{25b6}");
+            self.push_hit(run_r, HitAction::InstallToHome);
+
+            let title_x = back_r.pos.x + 38.0;
+            let title_w = (run_r.pos.x - title_x - 6.0).max(70.0);
+            let title_r = rect(title_x, y + 1.0, title_w, 32.0);
+            let title_lbl = format!("{}  \u{270e}", project.title);
+            self.d.label_elided(cx, title_r, true, 17.0, ink, HAlign::Left, &title_lbl);
+            self.push_hit(title_r, HitAction::FocusRenameTitle);
+        }
         y += 42.0;
 
         // 4-Step Progress Bar
         y = self.draw_stepper(cx, x, y, w, ProjectStage::Develop);
 
-        // Live Animated Interactive AI Forge Stage (shown right at the top while AI is building!)
+        // Live Animated Interactive AI Forge Stage (strictly scoped to the building project!)
         let ai_badge = self.agent_build_badge();
-        let ai_running = ai_badge.running_step.is_some();
+        let ai_running = ai_badge.running_step.is_some() && self.is_project_building(&project.id);
+        let celebrate_alpha = self
+            .celebrate_build
+            .as_ref()
+            .filter(|(pid, _)| pid == &project.id)
+            .map(|(_, since)| {
+                let age = since.elapsed().as_secs_f32();
+                if age >= 3.5 {
+                    0.0
+                } else {
+                    ((3.5 - age) / 0.5).clamp(0.0, 1.0)
+                }
+            })
+            .unwrap_or(0.0);
         if ai_running {
             if self.ai_build_started.is_none() {
                 self.ai_build_started = Some(Instant::now());
             }
             self.ensure_motion_frame(cx.cx);
             y = self.draw_ai_live_forge_stage(cx, project, &ai_badge, x, y, w, t);
+        } else if celebrate_alpha > 0.01 {
+            // Smooth emerald Build Complete celebration banner (replaces abrupt 1-frame snap!)
+            let cel_h = 54.0;
+            let cel_r = rect(x, y, w, cel_h);
+            self.draw_grad_pill(
+                cx,
+                cel_r,
+                16.0,
+                alpha(rgb(0x05, 0x96, 0x69), 0.96 * celebrate_alpha),
+                alpha(rgb(0x0D, 0x94, 0x88), 0.96 * celebrate_alpha),
+            );
+            self.d.label_elided(
+                cx,
+                rect(x + 14.0, y + 8.0, w - 110.0, 20.0),
+                true,
+                13.5,
+                alpha(white, celebrate_alpha),
+                HAlign::Left,
+                "\u{2728}  AI Build Complete \u{2713}",
+            );
+            let sub = format!("v{} ready to test below or launch live", project.version);
+            self.d.label_elided(
+                cx,
+                rect(x + 14.0, y + 29.0, w - 110.0, 16.0),
+                false,
+                11.0,
+                alpha(white, 0.88 * celebrate_alpha),
+                HAlign::Left,
+                &sub,
+            );
+            let run_r = rect(x + w - 88.0, y + 12.0, 76.0, 30.0);
+            self.d.rounded(cx, run_r, 15.0, alpha(white, celebrate_alpha));
+            self.d.label(cx, run_r, true, 11.5, alpha(rgb(0x04, 0x78, 0x57), celebrate_alpha), HAlign::Center, "Run \u{25b6}");
+            self.push_hit(run_r, HitAction::InstallToHome);
+            y += cel_h + 10.0;
         }
 
-        // 5-Style Artistic UX Switcher (25 Judge-Certified >= 95/100 Styles across 5 categories!)
+        // 5-Style Artistic UX Switcher (ALL 8 templates expose 5 curated styles = 40 total!)
         let archetype = self.preview_archetype(project);
         let variants = templates::styles_for_template(archetype);
         let active_variant = templates::find_style_variant(archetype, project.style_variant.as_deref());
         if !variants.is_empty() {
             if let Some(av) = active_variant {
                 let hdr = format!("UX STYLE \u{00b7} {}", av.title);
-                self.d.label_elided(cx, rect(x, y, w - 76.0, 16.0), true, 10.5, muted, HAlign::Left, &hdr);
-                let sc = format!("Judge {}/100", av.judge_score);
-                self.d.label(cx, rect(x + w - 74.0, y, 74.0, 16.0), true, 10.0, rgb(0x15, 0x80, 0x3D), HAlign::Right, &sc);
+                self.d.label_elided(cx, rect(x, y, w - 84.0, 16.0), true, 10.5, muted, HAlign::Left, &hdr);
+                let sc = format!("{}/100 Craft", av.judge_score);
+                self.d.label(cx, rect(x + w - 82.0, y, 82.0, 16.0), true, 10.0, rgb(0x15, 0x80, 0x3D), HAlign::Right, &sc);
                 y += 20.0;
             }
             let gap = 5.0;
@@ -2343,7 +2827,7 @@ impl StudioAppView {
             y += 38.0;
         }
 
-        // Centerpiece: Glowing Live Interactive Preview Frame (25 distinct artistic UI worlds!)
+        // Centerpiece: Glowing Live Interactive Preview Frame (40 curated artistic UI worlds!)
         let (frame_bg, frame_border, frame_is_dark) = if let Some(v) = active_variant {
             (
                 rgb(v.canvas.0, v.canvas.1, v.canvas.2),
@@ -2351,19 +2835,22 @@ impl StudioAppView {
                 v.is_dark,
             )
         } else {
-            match archetype {
-                "pocket_ledger" => (rgb(0x0B, 0x11, 0x20), rgb(0x1E, 0x29, 0x3B), true),
-                "focus_timer" => (rgb(0xF4, 0xF2, 0xEE), rgb(0xD6, 0xD3, 0xCD), false),
-                "habit_grid" => (rgb(0xF0, 0xFD, 0xF4), rgb(0xBB, 0xF7, 0xD0), false),
-                _ => (white, border, false),
-            }
+            (white, border, false)
         };
 
         let prev_h = 478.0;
         let prev_r = rect(x + 6.0, y, w - 12.0, prev_h);
-        // Subtle outer live aura ring (pulses smoothly with scanning highlight while AI is building!)
+        // Subtle outer live aura ring (pulses smoothly while AI builds, celebrates, or switches style!)
+        let flash_boost = self
+            .style_flash
+            .map(|(_, since)| (1.0 - (since.elapsed().as_secs_f32() / 0.26)).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
         let aura_accent = if ai_running {
             rgb(0x38, 0xBD, 0xF8)
+        } else if celebrate_alpha > 0.05 {
+            rgb(0x10, 0xB9, 0x81)
+        } else if let Some((fc, _)) = self.style_flash.filter(|_| flash_boost > 0.01) {
+            fc
         } else {
             active_variant
                 .map(|v| rgb(v.accent_a.0, v.accent_a.1, v.accent_a.2))
@@ -2371,13 +2858,17 @@ impl StudioAppView {
         };
         let aura_alpha = if ai_running {
             0.22 + (t * 3.2).sin().abs() * 0.20
+        } else if celebrate_alpha > 0.05 {
+            0.18 + 0.22 * celebrate_alpha
         } else {
-            0.14
+            0.14 + 0.24 * flash_boost
         };
         let aura_bd_alpha = if ai_running {
             0.55 + (t * 3.2).sin().abs() * 0.40
+        } else if celebrate_alpha > 0.05 {
+            0.50 + 0.45 * celebrate_alpha
         } else {
-            0.45
+            0.45 + 0.50 * flash_boost
         };
         self.draw_card_box(
             cx,
@@ -2389,14 +2880,14 @@ impl StudioAppView {
         );
         self.draw_card_box(cx, prev_r, 26.0, frame_bg, frame_border, false);
 
-        // Sweeping cyan progress lightbar along the top of the preview frame while AI is building
+        // Smooth ping-pong cyan lightbar along top of preview frame while AI is building (zero teleport!)
         if ai_running {
             let track_x = prev_r.pos.x + 22.0;
             let track_w = (prev_r.size.x - 44.0).max(60.0);
             let track_y = prev_r.pos.y + 2.0;
             self.d.rounded(cx, rect(track_x, track_y, track_w, 3.0), 1.5, alpha(rgb(0x38, 0xBD, 0xF8), 0.22));
             let sweep_w = (track_w * 0.32).max(40.0);
-            let phase = (t * 0.65).fract() as f64;
+            let phase = (0.5 - 0.5 * (t * 2.0).cos()) as f64;
             let sweep_x = track_x + (track_w - sweep_w) * phase;
             self.d.rounded(cx, rect(sweep_x, track_y, sweep_w, 3.0), 1.5, rgb(0x38, 0xBD, 0xF8));
         }
@@ -2505,20 +2996,55 @@ impl StudioAppView {
         }
         y += 40.0;
 
-        // Optional collapsible Code Inspector drawer (cached — zero disk I/O per frame!)
+        // Optional collapsible Paged Code Inspector drawer (cached — zero disk I/O per frame!)
         if self.code_drawer_open {
-            let code_h = 160.0;
+            let all_lines = self.code_lines_for(project);
+            const PAGE_SIZE: usize = 12;
+            let total_lines = all_lines.len().max(1);
+            let max_page = total_lines.saturating_sub(1) / PAGE_SIZE;
+            let page = self.code_page.min(max_page);
+            let start = page * PAGE_SIZE;
+            let end = (start + PAGE_SIZE).min(all_lines.len());
+            let code_h = 252.0;
             if self.rect_visible(y, code_h) {
                 let code_r = rect(x, y, w, code_h);
                 self.d.rounded(cx, code_r, 18.0, rgb(0x0F, 0x17, 0x2A));
-                self.d.label(cx, rect(x + 14.0, y + 10.0, w - 28.0, 18.0), true, 11.5, rgb(0x38, 0xBD, 0xF8), HAlign::Left, "src/main.splash (read-only preview)");
-                let lines = self.code_lines_for(project);
-                for (li, line) in lines.iter().enumerate() {
+                let hdr = format!(
+                    "src/main.splash  \u{00b7}  Lines {}\u{2013}{} of {}",
+                    start + 1,
+                    end.max(1),
+                    total_lines
+                );
+                self.d.label_elided(
+                    cx,
+                    rect(x + 14.0, y + 10.0, (w - 134.0).max(80.0), 22.0),
+                    true,
+                    11.0,
+                    rgb(0x38, 0xBD, 0xF8),
+                    HAlign::Left,
+                    &hdr,
+                );
+                let next_r = rect(x + w - 54.0, y + 9.0, 42.0, 22.0);
+                let prev_r = rect(next_r.pos.x - 48.0, y + 9.0, 42.0, 22.0);
+                self.d.rounded(cx, prev_r, 11.0, alpha(white, if page > 0 { 0.16 } else { 0.06 }));
+                self.d.label(cx, prev_r, true, 10.5, alpha(white, if page > 0 { 0.92 } else { 0.35 }), HAlign::Center, "\u{2039} Prev");
+                if page > 0 {
+                    self.push_hit(prev_r, HitAction::CodeDrawerPage(-1));
+                }
+                self.d.rounded(cx, next_r, 11.0, alpha(white, if page < max_page { 0.16 } else { 0.06 }));
+                self.d.label(cx, next_r, true, 10.5, alpha(white, if page < max_page { 0.92 } else { 0.35 }), HAlign::Center, "Next \u{203a}");
+                if page < max_page {
+                    self.push_hit(next_r, HitAction::CodeDrawerPage(1));
+                }
+                for (li, line) in all_lines[start..end].iter().enumerate() {
+                    let row_y = y + 38.0 + (li as f64) * 16.5;
+                    let ln = format!("{:>3}", start + li + 1);
+                    self.d.label(cx, rect(x + 10.0, row_y, 26.0, 16.0), false, 10.0, rgb(0x64, 0x74, 0x8B), HAlign::Right, &ln);
                     self.d.label_elided(
                         cx,
-                        rect(x + 14.0, y + 32.0 + (li as f64) * 17.0, w - 28.0, 17.0),
+                        rect(x + 42.0, row_y, w - 54.0, 16.0),
                         false,
-                        11.0,
+                        10.5,
                         rgb(0xE2, 0xE8, 0xF0),
                         HAlign::Left,
                         line,
@@ -2737,13 +3263,13 @@ impl StudioAppView {
         self.d.rounded(cx, rect(bar_x, bar_y, bar_w, 6.0), 3.0, alpha(white, 0.14));
         let fill_w = (bar_w * (progress as f64)).max(18.0);
         self.d.rounded(cx, rect(bar_x, bar_y, fill_w, 6.0), 3.0, cyan);
-        // Sweeping luminous comet along the filled progress bar
+        // Sweeping luminous comet along the filled progress bar (smooth ping-pong, zero teleport!)
         let comet_w = (fill_w * 0.28).clamp(16.0, 48.0);
-        let comet_phase = (t * 0.85).fract() as f64;
+        let comet_phase = (0.5 - 0.5 * (t * 2.2).cos()) as f64;
         let comet_x = bar_x + (fill_w - comet_w).max(0.0) * comet_phase;
         self.d.rounded(cx, rect(comet_x, bar_y, comet_w, 6.0), 3.0, white);
 
-        let stages = ["1 Plan", "2 Code", "3 Lint", "4 Install", "5 UX 95+"];
+        let stages = ["1 Plan", "2 Build", "3 Verify", "4 Install", "5 Polish"];
         let s_gap = 4.0;
         let sw = (bar_w - s_gap * 4.0) / 5.0;
         let sy = y + 78.0;
@@ -2816,11 +3342,11 @@ impl StudioAppView {
             // Interesting rotating behind-the-scenes build insights while LLM reasons (tap to cycle!)
             let auto_step = ((elapsed / 4.2) as usize) + self.build_tip_idx;
             let insights = [
-                format!("Designing 4-page layout & offline JSON state for {}…", project.title),
-                "Checking GLES 3.2 algebraic shaders for silky 120Hz frame pacing…".to_string(),
-                "Validating sandboxed Splash syntax & zero-external-dep safety…".to_string(),
-                "Auditing contrast, typography hierarchy & >= 95/100 Apple HIG craft…".to_string(),
-                "Tip: Tap all 4 preview tabs or switch styles below while AI builds!".to_string(),
+                format!("Designing 4-page layout & offline storage for {}\u{2026}", project.title),
+                "Crafting smooth 120Hz visuals & responsive transitions\u{2026}".to_string(),
+                "Verifying app safety, offline speed & zero external bloat\u{2026}".to_string(),
+                "Checking contrast, typography & 95+ design craft\u{2026}".to_string(),
+                "Tip: Explore all 4 preview tabs or switch styles below while AI builds!".to_string(),
             ];
             let tip = &insights[auto_step % insights.len()];
             // Animated 3 bouncing dots on top-left of telemetry box
@@ -2899,6 +3425,10 @@ impl StudioAppView {
         let muted = rgb(0x64, 0x74, 0x8B);
         let white = rgb(0xFF, 0xFF, 0xFF);
         let badge = self.agent_build_badge();
+        let this_running = badge.running_step.is_some() && self.is_project_building(&project.id);
+        let has_error = !this_running
+            && badge.error_notice.is_some()
+            && self.ai_error_project_id.as_deref() == Some(project.id.as_str());
 
         let (bg, bd, tag_bg, tag_fg, tag_txt, headline, subline) = if badge.needs_approval || badge.has_question {
             (
@@ -2910,7 +3440,8 @@ impl StudioAppView {
                 "AI is waiting for your approval / reply".to_string(),
                 "Tap AI Log on the right to approve or answer so building continues.".to_string(),
             )
-        } else if let Some(step) = &badge.running_step {
+        } else if this_running {
+            let step = badge.running_step.as_deref().unwrap_or("Building\u{2026}");
             (
                 rgb(0xEF, 0xF6, 0xFF),
                 rgb(0x38, 0xBD, 0xF8),
@@ -2920,6 +3451,17 @@ impl StudioAppView {
                 format!("AI: {step}"),
                 format!("v{} \u{00b7} {} \u{00b7} Tap AI Log to watch live progress", project.version, project.last_status),
             )
+        } else if has_error {
+            let err = badge.error_notice.clone().unwrap_or_default();
+            (
+                rgb(0xFE, 0xF2, 0xF2),
+                rgb(0xFC, 0xA5, 0xA5),
+                rgb(0xFE, 0xE2, 0xE2),
+                rgb(0xB9, 0x1C, 0x1C),
+                "Needs Attention",
+                "Last AI build hit an issue".to_string(),
+                err,
+            )
         } else if badge.no_provider {
             (
                 rgb(0xFF, 0xFB, 0xEB),
@@ -2928,7 +3470,7 @@ impl StudioAppView {
                 rgb(0xB4, 0x53, 0x09),
                 "Local Ready",
                 format!("v{} \u{00b7} {}", project.version, project.last_status),
-                "Local edits & 中文/EN work now \u{00b7} Tap AI Setup for full AI codegen".to_string(),
+                "Instant style & 中文/EN edits work offline \u{00b7} Tap AI Setup for full AI builds".to_string(),
             )
         } else {
             let sub = project
@@ -2936,8 +3478,7 @@ impl StudioAppView {
                 .first()
                 .cloned()
                 .or(badge.last_reply)
-                .or(badge.error_notice)
-                .unwrap_or_else(|| "Tap Run App to launch the compiled Splash app, or speak to refine.".to_string());
+                .unwrap_or_else(|| "Tap Run ▶ to launch your live native app, or speak/type below to refine.".to_string());
             (
                 white,
                 rgb(0xCB, 0xD5, 0xE1),
@@ -2952,8 +3493,8 @@ impl StudioAppView {
         let cr = rect(x, y, w, card_h);
         self.draw_card_box(cx, cr, 18.0, bg, bd, false);
 
-        // Top row: status badge + locale pill on left; Run App + AI Log/Setup buttons on right
-        let tw = (self.d.measure(cx, true, 10.0, tag_txt) + 16.0).clamp(62.0, 104.0);
+        // Top row: status badge + locale pill on left; Retry/AI Log/AI Setup + Run App ▶ on right
+        let tw = (self.d.measure(cx, true, 10.0, tag_txt) + 16.0).clamp(62.0, 114.0);
         let tr = rect(x + 12.0, y + 10.0, tw, 22.0);
         self.d.rounded(cx, tr, 11.0, tag_bg);
         self.d.label(cx, tr, true, 10.0, tag_fg, HAlign::Center, tag_txt);
@@ -2965,12 +3506,18 @@ impl StudioAppView {
         self.d.label(cx, lr, true, 10.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, loc_lbl);
         self.push_hit(lr, HitAction::PolishChip("中文 / EN"));
 
-        // Right-aligned action pills: `AI Log` / `AI Setup` + `Run App ▶`
+        // Right-aligned action pills
         let run_w = 88.0;
         let run_r = rect(x + w - run_w - 10.0, y + 8.0, run_w, 26.0);
-        self.draw_grad_pill(cx, run_r, 13.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
-        self.d.label(cx, run_r, true, 10.5, white, HAlign::Center, "Run App \u{25b6}");
-        self.push_hit(run_r, HitAction::InstallToHome);
+        if has_error {
+            self.draw_grad_pill(cx, run_r, 13.0, rgb(0xDC, 0x26, 0x26), rgb(0xB9, 0x1C, 0x1C));
+            self.d.label(cx, run_r, true, 10.5, white, HAlign::Center, "Retry \u{21bb}");
+            self.push_hit(run_r, HitAction::RetryAiBuild);
+        } else {
+            self.draw_grad_pill(cx, run_r, 13.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
+            self.d.label(cx, run_r, true, 10.5, white, HAlign::Center, "Run App \u{25b6}");
+            self.push_hit(run_r, HitAction::InstallToHome);
+        }
 
         let log_w = 68.0;
         let log_r = rect(run_r.pos.x - log_w - 6.0, y + 8.0, log_w, 26.0);
@@ -3034,11 +3581,19 @@ impl StudioAppView {
             2 => ("USD \u{2192} GBP", "$100 = \u{00a3}78.9"),
             _ => ("USD \u{2192} JPY", "$100 = \u{00a5}14,980"),
         };
-        let stops = [
-            ("09:00", "Fushimi Inari Gates", true),
-            ("12:30", "Nishiki Market Lunch", step % 2 == 1),
-            ("16:30", "Kiyomizu-dera Dusk", step % 3 == 2),
-        ];
+        let stops = if project.is_chinese() {
+            [
+                ("09:00", "伏见稻荷大社千本鸟居", self.is_checked(0)),
+                ("12:30", "锦市场地道午餐", self.is_checked(1)),
+                ("16:30", "清水寺日落漫步", self.is_checked(2)),
+            ]
+        } else {
+            [
+                ("09:00", "Fushimi Inari Gates", self.is_checked(0)),
+                ("12:30", "Nishiki Market Lunch", self.is_checked(1)),
+                ("16:30", "Kiyomizu-dera Dusk", self.is_checked(2)),
+            ]
+        };
 
         match v.id {
             "risograph" => {
@@ -3065,10 +3620,16 @@ impl StudioAppView {
                     self.d.label(cx, rect(tr.pos.x + 26.0, py + 6.0, 48.0, 14.0), true, 9.5, acc_a, HAlign::Left, time_s);
                     self.d.label_elided(cx, rect(tr.pos.x + 26.0, py + 21.0, tw - 92.0, 20.0), true, 12.5, ink, HAlign::Left, name);
                     let badge_r = rect(tr.pos.x + tw - 60.0, py + 14.0, 52.0, 20.0);
-                    let (b_bg, b_txt) = if *done { (acc_a, "DONE \u{2713}") } else if i == 1 { (acc_b, "NOW") } else { (ink, "NEXT") };
+                    let (b_bg, b_txt) = if *done {
+                        (acc_a, if project.is_chinese() { "已打卡 \u{2713}" } else { "DONE \u{2713}" })
+                    } else if i == 1 {
+                        (acc_b, if project.is_chinese() { "进行中" } else { "NOW" })
+                    } else {
+                        (ink, if project.is_chinese() { "下一站" } else { "NEXT" })
+                    };
                     self.d.rounded(cx, badge_r, 4.0, b_bg);
                     self.d.label(cx, badge_r, true, 9.5, white, HAlign::Center, b_txt);
-                    self.push_hit(tr, HitAction::AddPreviewWater(1));
+                    self.push_hit(tr, HitAction::TogglePreviewCheck(i as u32));
                     py += 56.0;
                 }
                 py += 4.0;
@@ -3122,16 +3683,16 @@ impl StudioAppView {
 
                 // Vertical indigo scroll rail + hairline chapters (no heavy rounded cards)
                 self.d.solid(cx, rect(px + 11.0, py + 8.0, 2.0, 104.0), alpha(acc_b, 0.40));
-                for (time_s, name, done) in stops {
+                for (i, (time_s, name, done)) in stops.iter().enumerate() {
                     let sr = rect(px, py, pw, 36.0);
-                    self.d.rounded(cx, rect(px + 5.0, py + 11.0, 14.0, 14.0), 2.0, if done { acc_a } else { surf });
-                    if done {
+                    self.d.rounded(cx, rect(px + 5.0, py + 11.0, 14.0, 14.0), 2.0, if *done { acc_a } else { surf });
+                    if *done {
                         self.d.label(cx, rect(px + 5.0, py + 11.0, 14.0, 14.0), true, 9.0, white, HAlign::Center, "\u{2713}");
                     }
                     self.d.label(cx, rect(px + 26.0, py + 9.0, 44.0, 18.0), true, 10.5, acc_b, HAlign::Left, time_s);
                     self.d.label_elided(cx, rect(px + 72.0, py + 9.0, pw - 78.0, 18.0), true, 12.5, ink, HAlign::Left, name);
                     self.d.solid(cx, rect(px + 26.0, py + 34.0, pw - 26.0, 1.0), bd);
-                    self.push_hit(sr, HitAction::AddPreviewWater(1));
+                    self.push_hit(sr, HitAction::TogglePreviewCheck(i as u32));
                     py += 38.0;
                 }
                 py += 8.0;
@@ -3194,7 +3755,7 @@ impl StudioAppView {
                     self.d.label_elided(cx, rect(wr.pos.x + 8.0, py + 24.0, cw - 16.0, 18.0), true, 11.0, ink, HAlign::Left, name);
                     self.d.label(cx, rect(wr.pos.x + 8.0, py + 44.0, cw - 16.0, 14.0), false, 9.5, muted, HAlign::Left, time_s);
                     self.d.rounded(cx, rect(wr.pos.x + 8.0, py + 62.0, cw - 16.0, 5.0), 2.5, if *done { acc_a } else { bd });
-                    self.push_hit(wr, HitAction::AddPreviewWater(1));
+                    self.push_hit(wr, HitAction::TogglePreviewCheck(i as u32));
                 }
                 py += 86.0;
 
@@ -3251,7 +3812,7 @@ impl StudioAppView {
                     self.d.solid(cx, rect(px, py, 10.0, 44.0), if *done { mark_c } else { muted });
                     self.d.label(cx, rect(px + 18.0, py + 12.0, 46.0, 20.0), true, 11.5, mark_c, HAlign::Left, time_s);
                     self.d.label_elided(cx, rect(px + 66.0, py + 12.0, pw - 76.0, 20.0), true, 13.0, fg, HAlign::Left, name);
-                    self.push_hit(br, HitAction::AddPreviewWater(1));
+                    self.push_hit(br, HitAction::TogglePreviewCheck(i as u32));
                     py += 48.0;
                 }
                 py += 6.0;
@@ -3288,14 +3849,18 @@ impl StudioAppView {
                 py += 42.0;
 
                 // 4 Mechanical Split-Flap Departure Rows with horizontal hinge seam & LEDs
-                let pack_row = format!("{packed:02} / 08 PACKED");
+                let pack_row = if project.is_chinese() {
+                    format!("{packed:02} / 08 已打包")
+                } else {
+                    format!("{packed:02} / 08 PACKED")
+                };
                 let flap_rows: [(&str, &str, Vec4f); 4] = [
-                    ("09:00", "FUSHIMI INARI", acc_b),
-                    ("12:30", "NISHIKI MARKET", if step % 2 == 1 { acc_b } else { acc_a }),
-                    ("16:30", "KIYOMIZU DUSK", if step % 3 == 2 { acc_b } else { muted }),
-                    ("PACK ", &pack_row, acc_a),
+                    (stops[0].0, stops[0].1, if stops[0].2 { acc_b } else { acc_a }),
+                    (stops[1].0, stops[1].1, if stops[1].2 { acc_b } else { acc_a }),
+                    (stops[2].0, stops[2].1, if stops[2].2 { acc_b } else { muted }),
+                    (if project.is_chinese() { "行李" } else { "PACK " }, &pack_row, acc_a),
                 ];
-                for (code, dest, led) in flap_rows {
+                for (fi, (code, dest, led)) in flap_rows.iter().enumerate() {
                     let fr = rect(px, py, pw, 44.0);
                     self.draw_card_box(cx, fr, 4.0, surf, bd, false);
                     // Left time flap tile
@@ -3309,8 +3874,12 @@ impl StudioAppView {
                     self.d.label_elided(cx, rect(d_tile.pos.x + 8.0, py + 6.0, d_tile.size.x - 12.0, 32.0), true, 12.5, ink, HAlign::Left, dest);
                     self.d.solid(cx, rect(d_tile.pos.x, py + 22.0, d_tile.size.x, 1.0), rgb(0x28, 0x2C, 0x34));
                     // Glowing mechanical status LED
-                    self.d.rounded(cx, rect(px + pw - 18.0, py + 16.0, 10.0, 10.0), 5.0, led);
-                    self.push_hit(fr, HitAction::AddPreviewWater(1));
+                    self.d.rounded(cx, rect(px + pw - 18.0, py + 16.0, 10.0, 10.0), 5.0, *led);
+                    if fi < 3 {
+                        self.push_hit(fr, HitAction::TogglePreviewCheck(fi as u32));
+                    } else {
+                        self.push_hit(fr, HitAction::AddPreviewWater(1));
+                    }
                     py += 49.0;
                 }
                 py += 6.0;
@@ -3400,22 +3969,28 @@ impl StudioAppView {
                 self.d.label(cx, rect(rx + 8.0, py + 124.0, col_r - 16.0, 18.0), true, 12.0, white, HAlign::Center, "Lunar Breathing");
                 self.d.label(cx, rect(rx + 8.0, py + 146.0, col_r - 16.0, 14.0), false, 9.5, alpha(white, 0.88), HAlign::Center, "Inhale 4s \u{00b7} Hold 7s \u{00b7} Out 8s");
                 self.d.rounded(cx, rect(rx + 14.0, py + 166.0, col_r - 28.0, 18.0), 9.0, alpha(white, 0.22));
-                self.d.label(cx, rect(rx + 14.0, py + 166.0, col_r - 28.0, 18.0), true, 9.5, white, HAlign::Center, "START CALM");
-                self.push_hit(lunar_r, HitAction::AddPreviewWater(150));
+                self.d.label(cx, rect(rx + 14.0, py + 166.0, col_r - 28.0, 18.0), true, 9.5, white, HAlign::Center, if project.is_chinese() { "开始呼吸" } else { "START CALM" });
+                self.push_hit(lunar_r, HitAction::SetPreviewTab(1));
 
                 let rit_r = rect(rx, py + 204.0, col_r, 150.0);
                 self.draw_card_box(cx, rit_r, 12.0, surf, bd, false);
-                self.d.label(cx, rect(rx + 10.0, py + 214.0, col_r - 20.0, 14.0), true, 9.5, muted, HAlign::Left, "RITUAL STAMPS");
-                let rits = [("Morning Tea", true), ("Midday Pause", true), ("Evening Calm", self.preview_step % 2 == 1)];
-                for (ri, (rname, rdone)) in rits.iter().enumerate() {
+                self.d.label(cx, rect(rx + 10.0, py + 214.0, col_r - 20.0, 14.0), true, 9.5, muted, HAlign::Left, if project.is_chinese() { "每日习惯印章" } else { "RITUAL STAMPS" });
+                let rits = if project.is_chinese() {
+                    ["晨间热茶", "午间呼吸", "睡前静心"]
+                } else {
+                    ["Morning Tea", "Midday Pause", "Evening Calm"]
+                };
+                for (ri, rname) in rits.iter().enumerate() {
                     let ry = py + 236.0 + (ri as f64) * 36.0;
-                    self.d.rounded(cx, rect(rx + 10.0, ry + 4.0, 20.0, 20.0), 3.0, if *rdone { acc_b } else { bd });
-                    if *rdone {
+                    let rdone = self.is_checked(ri as u32);
+                    let row_r = rect(rx + 6.0, ry, col_r - 12.0, 30.0);
+                    self.d.rounded(cx, rect(rx + 10.0, ry + 4.0, 20.0, 20.0), 3.0, if rdone { acc_b } else { bd });
+                    if rdone {
                         self.d.label(cx, rect(rx + 10.0, ry + 4.0, 20.0, 20.0), true, 10.5, white, HAlign::Center, "\u{2713}");
                     }
                     self.d.label_elided(cx, rect(rx + 36.0, ry + 5.0, col_r - 44.0, 18.0), true, 11.5, ink, HAlign::Left, rname);
+                    self.push_hit(row_r, HitAction::TogglePreviewCheck(ri as u32));
                 }
-                self.push_hit(rit_r, HitAction::AddPreviewWater(1));
             }
             "wabisabi" => {
                 // Wabi-Sabi Clay & Stone Zen Garden
@@ -3452,18 +4027,21 @@ impl StudioAppView {
                 // Charcoal River-Stone Breathing Bar + Dual Ritual Tiles
                 let br_r = rect(px, py, pw, 48.0);
                 self.d.rounded(cx, br_r, 24.0, acc_b);
-                self.d.label(cx, rect(px + 16.0, py + 14.0, pw - 96.0, 20.0), true, 12.5, white, HAlign::Left, "4-7-8 Zen Breathing");
-                self.d.label(cx, rect(px + pw - 82.0, py + 14.0, 68.0, 20.0), true, 11.0, rgb(0xEA, 0xE3, 0xD7), HAlign::Right, "Breathe \u{2192}");
-                self.push_hit(br_r, HitAction::AddPreviewWater(150));
+                self.d.label(cx, rect(px + 16.0, py + 14.0, pw - 96.0, 20.0), true, 12.5, white, HAlign::Left, if project.is_chinese() { "4-7-8 静心呼吸" } else { "4-7-8 Zen Breathing" });
+                self.d.label(cx, rect(px + pw - 82.0, py + 14.0, 68.0, 20.0), true, 11.0, rgb(0xEA, 0xE3, 0xD7), HAlign::Right, if project.is_chinese() { "开始 \u{2192}" } else { "Breathe \u{2192}" });
+                self.push_hit(br_r, HitAction::SetPreviewTab(1));
                 py += 56.0;
 
                 let hw = (pw - 10.0) * 0.5;
-                for (i, (rname, st)) in [("Morning Tea", "\u{2713} Done"), ("Evening Calm", "21:30")].iter().enumerate() {
+                let ws_rits = if project.is_chinese() { ["晨间热茶", "晚间静心"] } else { ["Morning Tea", "Evening Calm"] };
+                for (i, rname) in ws_rits.iter().enumerate() {
+                    let done = self.is_checked(i as u32);
                     let rr = rect(px + (i as f64) * (hw + 10.0), py, hw, 56.0);
-                    self.draw_card_box(cx, rr, 16.0, surf, bd, false);
+                    self.draw_card_box(cx, rr, 16.0, surf, if done { acc_a } else { bd }, done);
                     self.d.label(cx, rect(rr.pos.x + 12.0, py + 10.0, hw - 24.0, 18.0), true, 12.0, ink, HAlign::Left, rname);
+                    let st = if done { "\u{2713} Done" } else { "Tap to log" };
                     self.d.label(cx, rect(rr.pos.x + 12.0, py + 30.0, hw - 24.0, 15.0), false, 10.5, muted, HAlign::Left, st);
-                    self.push_hit(rr, HitAction::AddPreviewWater(1));
+                    self.push_hit(rr, HitAction::TogglePreviewCheck(i as u32));
                 }
             }
             "cyanotype" => {
@@ -3515,7 +4093,7 @@ impl StudioAppView {
                 self.d.solid(cx, rect(px + 12.0, py + 70.0, pw - 24.0, 1.0), bd);
                 self.d.label(cx, rect(px + 12.0, py + 82.0, pw - 24.0, 20.0), true, 11.5, ink, HAlign::Left, "I.  MORNING BOTANICAL TEA   [RECORDED]");
                 self.d.label(cx, rect(px + 12.0, py + 108.0, pw - 24.0, 20.0), false, 11.5, muted, HAlign::Left, "II. EVENING CALM OBSERVATION  [21:30]");
-                self.push_hit(wave_box, HitAction::AddPreviewWater(150));
+                self.push_hit(wave_box, HitAction::SetPreviewTab(1));
             }
             "weimar_bauhaus" => {
                 // Weimar Bauhaus Constructivist Grid (Unoutlined flat primary-color geometry, 0px radius!)
@@ -3563,7 +4141,7 @@ impl StudioAppView {
                     let rr = rect(px, py, pw * frac, 24.0);
                     self.d.solid(cx, rr, col);
                     self.d.label(cx, rect(px + 8.0, py, rr.size.x - 12.0, 24.0), true, 10.5, fg, HAlign::Left, lbl);
-                    self.push_hit(rr, HitAction::AddPreviewWater(150));
+                    self.push_hit(rr, HitAction::SetPreviewTab(1));
                     py += 28.0;
                 }
                 py += 4.0;
@@ -3616,7 +4194,7 @@ impl StudioAppView {
                 self.aurora.draw_abs(cx, osc_r);
                 self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 14.0), true, 9.5, acc_a, HAlign::Left, "OSCILLOSCOPE  \u{00b7}  4-7-8 RESPIRATORY PACE");
                 self.d.label(cx, rect(px + 12.0, py + 70.0, pw - 24.0, 16.0), true, 10.5, muted, HAlign::Left, "HRV 68 MS   \u{00b7}   COHERENCE 94%");
-                self.push_hit(osc_r, HitAction::AddPreviewWater(150));
+                self.push_hit(osc_r, HitAction::SetPreviewTab(1));
                 py += 104.0;
 
                 // Clinical Ledger Rows
@@ -3635,7 +4213,7 @@ impl StudioAppView {
     fn draw_preview_skypulse(
         &mut self,
         cx: &mut Cx2d,
-        _project: &StudioProject,
+        project: &StudioProject,
         v: &templates::StyleVariant,
         px: f64,
         mut py: f64,
@@ -3649,25 +4227,29 @@ impl StudioAppView {
         let acc_b = rgb(v.accent_b.0, v.accent_b.1, v.accent_b.2);
         let bd = rgb(v.border.0, v.border.1, v.border.2);
         let white = rgb(0xFF, 0xFF, 0xFF);
-        let city_idx = (self.preview_step % 3) as usize;
+        let zh = project.is_chinese();
+        let city_idx = (self.preview_step % 6) as usize;
         let (city, short_c, icao, deg, cond, hi_lo, hourly): (&str, &str, &str, &str, &str, &str, [(&str, i32, f64); 5]) = match city_idx {
-            1 => ("Tokyo", "TYO", "RJTT", "17\u{00b0}", "Crisp & Clear", "H 20\u{00b0} \u{00b7} L 11\u{00b0} \u{00b7} UV 5", [("12h", 17, 0.70), ("14h", 19, 0.88), ("16h", 20, 1.0), ("18h", 16, 0.58), ("20h", 13, 0.35)]),
-            2 => ("Paris", "PAR", "LFPG", "15\u{00b0}", "Partly Sunlit", "H 17\u{00b0} \u{00b7} L 9\u{00b0} \u{00b7} UV 4", [("12h", 15, 0.72), ("14h", 17, 1.0), ("16h", 16, 0.85), ("18h", 13, 0.50), ("20h", 11, 0.32)]),
-            _ => ("San Francisco", "SF", "KSFO", "19\u{00b0}", "Bright & Breezy", "H 22\u{00b0} \u{00b7} L 13\u{00b0} \u{00b7} UV 6", [("12h", 19, 0.74), ("14h", 21, 0.90), ("16h", 22, 1.0), ("18h", 18, 0.62), ("20h", 15, 0.38)]),
+            1 => (if zh { "东京" } else { "Tokyo" }, "TYO", "RJTT", "17\u{00b0}", if zh { "清爽晴空" } else { "Crisp & Clear" }, "H 20\u{00b0} \u{00b7} L 11\u{00b0} \u{00b7} UV 5", [("12h", 17, 0.70), ("14h", 19, 0.88), ("16h", 20, 1.0), ("18h", 16, 0.58), ("20h", 13, 0.35)]),
+            2 => (if zh { "巴黎" } else { "Paris" }, "PAR", "LFPG", "15\u{00b0}", if zh { "多云转晴" } else { "Partly Sunlit" }, "H 17\u{00b0} \u{00b7} L 9\u{00b0} \u{00b7} UV 4", [("12h", 15, 0.72), ("14h", 17, 1.0), ("16h", 16, 0.85), ("18h", 13, 0.50), ("20h", 11, 0.32)]),
+            3 => (if zh { "京都" } else { "Kyoto" }, "KYO", "RJOO", "18\u{00b0}", if zh { "秋风微凉" } else { "Autumn Breeze" }, "H 21\u{00b0} \u{00b7} L 10\u{00b0} \u{00b7} UV 5", [("12h", 18, 0.76), ("14h", 20, 0.92), ("16h", 21, 1.0), ("18h", 17, 0.62), ("20h", 13, 0.34)]),
+            4 => (if zh { "苏黎世" } else { "Zurich" }, "ZRH", "LSZH", "9\u{00b0}", if zh { "阿尔卑斯薄雾" } else { "Alpine Mist" }, "H 11\u{00b0} \u{00b7} L 4\u{00b0} \u{00b7} UV 3", [("12h", 9, 0.68), ("14h", 11, 0.95), ("16h", 10, 0.80), ("18h", 7, 0.48), ("20h", 5, 0.25)]),
+            5 => (if zh { "雷克雅未克" } else { "Reykjavik" }, "REK", "BIRK", "6\u{00b0}", if zh { "零星阵雨" } else { "Passing Showers" }, "H 8\u{00b0} \u{00b7} L 2\u{00b0} \u{00b7} UV 1", [("12h", 6, 0.65), ("14h", 8, 0.90), ("16h", 7, 0.75), ("18h", 4, 0.42), ("20h", 3, 0.22)]),
+            _ => (if zh { "旧金山" } else { "San Francisco" }, "SF", "KSFO", "19\u{00b0}", if zh { "晴朗微风" } else { "Bright & Breezy" }, "H 22\u{00b0} \u{00b7} L 13\u{00b0} \u{00b7} UV 6", [("12h", 19, 0.74), ("14h", 21, 0.90), ("16h", 22, 1.0), ("18h", 18, 0.62), ("20h", 15, 0.38)]),
         };
         let _ = short_c;
 
         match v.id {
             "turner_oil" => {
                 // Turneresque Oil-Painted Atmospheric Sky
-                let cities = ["San Francisco", "Tokyo", "Paris"];
+                let cities = if zh { ["旧金山", "东京", "巴黎"] } else { ["San Francisco", "Tokyo", "Paris"] };
                 let cw = (pw - 12.0) / 3.0;
                 for (i, cname) in cities.iter().enumerate() {
                     let cr = rect(px + (i as f64) * (cw + 6.0), py, cw, 26.0);
                     let on = i == city_idx;
                     self.d.rounded(cx, cr, 13.0, if on { acc_a } else { alpha(white, 0.14) });
                     self.d.label_elided(cx, rect(cr.pos.x + 5.0, cr.pos.y, cr.size.x - 10.0, 26.0), true, 10.5, if on { rgb(0x12, 0x26, 0x3A) } else { white }, HAlign::Center, cname);
-                    self.push_hit(cr, HitAction::AddPreviewWater(1));
+                    self.push_hit(cr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 34.0;
 
@@ -3702,7 +4284,12 @@ impl StudioAppView {
 
                 let dr = rect(px, py, pw, 86.0);
                 self.draw_card_box(cx, dr, 16.0, surf, bd, false);
-                for (i, (d, lo, hi, s_f, w_f)) in [("Today", "13\u{00b0}", "22\u{00b0}", 0.15, 0.78), ("Tue", "12\u{00b0}", "23\u{00b0}", 0.10, 0.84), ("Wed", "14\u{00b0}", "20\u{00b0}", 0.24, 0.62)].iter().enumerate() {
+                let mini_days = if zh {
+                    [("今天", "13\u{00b0}", "22\u{00b0}", 0.15, 0.78), ("周二", "12\u{00b0}", "23\u{00b0}", 0.10, 0.84), ("周三", "14\u{00b0}", "20\u{00b0}", 0.24, 0.62)]
+                } else {
+                    [("Today", "13\u{00b0}", "22\u{00b0}", 0.15, 0.78), ("Tue", "12\u{00b0}", "23\u{00b0}", 0.10, 0.84), ("Wed", "14\u{00b0}", "20\u{00b0}", 0.24, 0.62)]
+                };
+                for (i, (d, lo, hi, s_f, w_f)) in mini_days.iter().enumerate() {
                     let ry = py + 8.0 + (i as f64) * 25.0;
                     self.d.label(cx, rect(px + 12.0, ry, 50.0, 20.0), true, 11.0, white, HAlign::Left, d);
                     self.d.label(cx, rect(px + 64.0, ry, 28.0, 20.0), false, 10.5, muted, HAlign::Right, lo);
@@ -3723,7 +4310,7 @@ impl StudioAppView {
                     self.draw_card_box(cx, kr, 6.0, surf, bd, false);
                     self.d.rounded(cx, rect(kr.pos.x + 8.0, py + 12.0, 8.0, 8.0), 4.0, if on { acc_a } else { bd });
                     self.d.label(cx, rect(kr.pos.x + 18.0, py, kw - 24.0, 32.0), true, 12.0, ink, HAlign::Center, k);
-                    self.push_hit(kr, HitAction::AddPreviewWater(1));
+                    self.push_hit(kr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 40.0;
 
@@ -3783,7 +4370,7 @@ impl StudioAppView {
                     self.d.solid(cx, rect(kr.pos.x + 2.0, kr.pos.y + 2.0, kw, 28.0), bd);
                     self.d.solid(cx, kr, if on { acc_a } else { surf });
                     self.d.label(cx, kr, true, 11.0, if on { bd } else { white }, HAlign::Center, k);
-                    self.push_hit(kr, HitAction::AddPreviewWater(1));
+                    self.push_hit(kr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 36.0;
 
@@ -3828,10 +4415,18 @@ impl StudioAppView {
             }
             "swiss_brutal" => {
                 // Swiss Typographic Poster Brutalism (Giant 19° + Electric Safety-Yellow Tape!)
-                let hdr = rect(px, py, pw, 24.0);
-                self.d.label(cx, hdr, true, 10.0, ink, HAlign::Left, "01 SAN FRANCISCO   /   02 TOKYO   /   03 PARIS");
+                let sw_cities = ["01 SF", "02 TOKYO", "03 PARIS"];
+                let scw = pw / 3.0;
+                for (i, label) in sw_cities.iter().enumerate() {
+                    let sr = rect(px + (i as f64) * scw, py, scw, 24.0);
+                    let on = i == city_idx;
+                    if on {
+                        self.d.solid(cx, sr, acc_a);
+                    }
+                    self.d.label(cx, sr, true, 10.0, ink, HAlign::Center, label);
+                    self.push_hit(sr, HitAction::SetPreviewStep(i as u32));
+                }
                 self.d.solid(cx, rect(px, py + 24.0, pw, 2.0), ink);
-                self.push_hit(hdr, HitAction::AddPreviewWater(1));
                 py += 30.0;
 
                 // Monumental Poster Typographic Hero
@@ -3878,7 +4473,7 @@ impl StudioAppView {
                     let on = i == city_idx;
                     self.draw_card_box(cx, kr, 4.0, surf, if on { acc_b } else { bd }, false);
                     self.d.label(cx, kr, true, 11.0, if on { acc_b } else { muted }, HAlign::Center, st);
-                    self.push_hit(kr, HitAction::AddPreviewWater(1));
+                    self.push_hit(kr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 34.0;
 
@@ -3935,7 +4530,7 @@ impl StudioAppView {
     fn draw_preview_parislumiere(
         &mut self,
         cx: &mut Cx2d,
-        _project: &StudioProject,
+        project: &StudioProject,
         v: &templates::StyleVariant,
         px: f64,
         mut py: f64,
@@ -3949,12 +4544,20 @@ impl StudioAppView {
         let acc_b = rgb(v.accent_b.0, v.accent_b.1, v.accent_b.2);
         let bd = rgb(v.border.0, v.border.1, v.border.2);
         let white = rgb(0xFF, 0xFF, 0xFF);
+        let zh = project.is_chinese();
         let dist_idx = (self.preview_step % 3) as usize;
-        let dists = ["Le Marais", "St-Germain", "Montmartre"];
-        let (spot, metro, tip, fr, en) = match dist_idx {
-            1 => ("Caf\u{00e9} de Flore", "M4 Od\u{00e9}on", "Morning espresso on the corner terrace at 08:30.", "L'addition, s'il vous pla\u{00ee}t.", "The bill, please."),
-            2 => ("Rue des Martyrs", "M12 Abbesses", "Golden-hour pastries before Sacr\u{00e9}-C\u{0153}ur steps.", "Un croissant au beurre.", "One butter croissant."),
-            _ => ("Place des Vosges", "M1 Saint-Paul", "17th-century red-brick arcades & quiet gardens.", "Un caf\u{00e9} cr\u{00e8}me, s'il vous pla\u{00ee}t.", "One coffee with steamed milk."),
+        let dists = if zh {
+            ["玛黑区", "圣日耳曼", "蒙马特"]
+        } else {
+            ["Le Marais", "St-Germain", "Montmartre"]
+        };
+        let (spot, metro, tip, fr, en) = match (zh, dist_idx) {
+            (true, 1) => ("花神咖啡馆 Caf\u{00e9} de Flore", "M4 Od\u{00e9}on", "08:30 在左岸转角露台喝一杯清晨浓缩。", "L'addition, s'il vous pla\u{00ee}t.", "请买单。"),
+            (true, 2) => ("殉道者街烘焙坊", "M12 Abbesses", "登上圣心堂石阶前先买一只黄油可颂。", "Un croissant au beurre.", "来一个黄油可颂。"),
+            (true, _) => ("孚日广场 Place des Vosges", "M1 Saint-Paul", "17世纪红砖拱廊与静谧菩提树花园。", "Un caf\u{00e9} cr\u{00e8}me, s'il vous pla\u{00ee}t.", "请来一杯奶泡咖啡。"),
+            (false, 1) => ("Caf\u{00e9} de Flore", "M4 Od\u{00e9}on", "Morning espresso on the corner terrace at 08:30.", "L'addition, s'il vous pla\u{00ee}t.", "The bill, please."),
+            (false, 2) => ("Rue des Martyrs", "M12 Abbesses", "Golden-hour pastries before Sacr\u{00e9}-C\u{0153}ur steps.", "Un croissant au beurre.", "One butter croissant."),
+            (false, _) => ("Place des Vosges", "M1 Saint-Paul", "17th-century red-brick arcades & quiet gardens.", "Un caf\u{00e9} cr\u{00e8}me, s'il vous pla\u{00ee}t.", "One coffee with steamed milk."),
         };
 
         match v.id {
@@ -3976,7 +4579,7 @@ impl StudioAppView {
                     let on = i == dist_idx;
                     self.draw_card_box(cx, dr, 19.0, if on { acc_a } else { surf }, if on { acc_b } else { bd }, false);
                     self.d.label_elided(cx, rect(dr.pos.x + 6.0, dr.pos.y, dw - 12.0, 38.0), true, 10.5, if on { white } else { ink }, HAlign::Center, dname);
-                    self.push_hit(dr, HitAction::AddPreviewWater(1));
+                    self.push_hit(dr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 46.0;
 
@@ -3988,8 +4591,8 @@ impl StudioAppView {
                 self.d.label(cx, rect(px + 12.0, py + 38.0, pw - 24.0, 24.0), true, 18.0, ink, HAlign::Left, spot);
                 self.d.label_elided(cx, rect(px + 12.0, py + 66.0, pw - 24.0, 18.0), false, 11.5, muted, HAlign::Left, tip);
                 self.d.solid(cx, rect(px + 12.0, py + 92.0, pw - 24.0, 1.0), acc_b);
-                self.d.label(cx, rect(px + 12.0, py + 99.0, pw - 24.0, 20.0), true, 11.0, acc_a, HAlign::Left, "SEINE WALKS  \u{00b7}  Pont Neuf \u{2192} Notre-Dame");
-                self.push_hit(plq, HitAction::AddPreviewWater(1));
+                self.d.label(cx, rect(px + 12.0, py + 99.0, pw - 24.0, 20.0), true, 11.0, acc_a, HAlign::Left, if zh { "塞纳河漫步  \u{00b7}  新桥 \u{2192} 巴黎圣母院" } else { "SEINE WALKS  \u{00b7}  Pont Neuf \u{2192} Notre-Dame" });
+                self.push_hit(plq, HitAction::SetPreviewTab(1));
                 py += 138.0;
 
                 // Gold-Ruled Phrase Scroll
@@ -4032,7 +4635,7 @@ impl StudioAppView {
                     if on {
                         self.d.solid(cx, rect(dr.pos.x + 14.0, py + 24.0, dw - 28.0, 2.0), acc_a);
                     }
-                    self.push_hit(dr, HitAction::AddPreviewWater(1));
+                    self.push_hit(dr, HitAction::SetPreviewStep(i as u32));
                 }
                 self.d.solid(cx, rect(px, py + 26.0, pw, 1.0), bd);
                 py += 34.0;
@@ -4044,7 +4647,7 @@ impl StudioAppView {
                     self.d.label(cx, rect(px + 36.0, py + 8.0, pw - 96.0, 20.0), true, 12.5, ink, HAlign::Left, title);
                     self.d.label(cx, rect(px + pw - 58.0, py + 10.0, 58.0, 18.0), true, 9.5, muted, HAlign::Right, dur);
                     self.d.solid(cx, rect(px, py + 44.0, pw, 1.0), bd);
-                    self.push_hit(wr, HitAction::AddPreviewWater(1));
+                    self.push_hit(wr, HitAction::SetPreviewTab(1));
                     py += 50.0;
                 }
                 py += 6.0;
@@ -4075,7 +4678,7 @@ impl StudioAppView {
                     let on = i == dist_idx;
                     self.draw_card_box(cx, dr, 14.0, washes[i], if on { acc_a } else { bd }, on);
                     self.d.label_elided(cx, rect(dr.pos.x + 4.0, dr.pos.y, dw - 8.0, 28.0), true, 10.5, ink, HAlign::Center, dname);
-                    self.push_hit(dr, HitAction::AddPreviewWater(1));
+                    self.push_hit(dr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 36.0;
 
@@ -4105,9 +4708,9 @@ impl StudioAppView {
                 self.aurora.time = t;
                 self.aurora.mode = 4.0;
                 self.aurora.draw_abs(cx, rect(pol_r.pos.x + 8.0, py + 8.0, hw - 16.0, 96.0));
-                self.d.label_elided(cx, rect(pol_r.pos.x + 8.0, py + 112.0, hw - 16.0, 20.0), true, 12.5, ink, HAlign::Left, "Seine Sketch Walk");
-                self.d.label(cx, rect(pol_r.pos.x + 8.0, py + 136.0, hw - 16.0, 16.0), false, 10.0, acc_b, HAlign::Left, "25 min \u{00b7} 4/6 stops");
-                self.push_hit(pol_r, HitAction::AddPreviewWater(1));
+                self.d.label_elided(cx, rect(pol_r.pos.x + 8.0, py + 112.0, hw - 16.0, 20.0), true, 12.5, ink, HAlign::Left, if zh { "塞纳河写生漫步" } else { "Seine Sketch Walk" });
+                self.d.label(cx, rect(pol_r.pos.x + 8.0, py + 136.0, hw - 16.0, 16.0), false, 10.0, acc_b, HAlign::Left, if zh { "25 分钟 \u{00b7} 4/6 站点" } else { "25 min \u{00b7} 4/6 stops" });
+                self.push_hit(pol_r, HitAction::SetPreviewTab(1));
                 py += 178.0;
 
                 // Lined Moleskine Notebook Phrase Note
@@ -4142,7 +4745,7 @@ impl StudioAppView {
                         self.d.solid(cx, rect(dr.pos.x, dr.pos.y + 28.0, dr.size.x, 2.0), ink);
                     }
                     self.d.label_elided(cx, rect(dr.pos.x + 3.0, dr.pos.y, dr.size.x - 6.0, 30.0), true, 10.0, if on { white } else { ink }, HAlign::Center, dname);
-                    self.push_hit(dr, HitAction::AddPreviewWater(1));
+                    self.push_hit(dr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 38.0;
 
@@ -4163,7 +4766,7 @@ impl StudioAppView {
                     self.d.label(cx, rect(fr_r.pos.x + 6.0, fr_r.pos.y + 8.0, fw - 12.0, 18.0), true, 13.0, acc_b, HAlign::Left, sc);
                     self.d.label_elided(cx, rect(fr_r.pos.x + 6.0, fr_r.pos.y + 46.0, fw - 12.0, 20.0), true, 9.5, white, HAlign::Left, lbl);
                 }
-                self.push_hit(film, HitAction::AddPreviewWater(1));
+                self.push_hit(film, HitAction::SetPreviewTab(1));
                 py += 126.0;
 
                 // Graphic Split Footer: Black Metro Block + Crimson-Accented Subtitle Card
@@ -4207,7 +4810,7 @@ impl StudioAppView {
                     let on = i == dist_idx;
                     self.draw_card_box(cx, dr, 3.0, if on { acc_a } else { surf }, bd, false);
                     self.d.label_elided(cx, rect(dr.pos.x + 4.0, dr.pos.y, dw - 8.0, 30.0), true, 10.5, if on { rgb(0x0C, 0x10, 0x20) } else { ink }, HAlign::Center, dname);
-                    self.push_hit(dr, HitAction::AddPreviewWater(1));
+                    self.push_hit(dr, HitAction::SetPreviewStep(i as u32));
                 }
                 py += 38.0;
 
@@ -4218,8 +4821,8 @@ impl StudioAppView {
                 self.d.label(cx, rect(px + 12.0, py + 20.0, pw - 24.0, 24.0), true, 17.5, ink, HAlign::Left, spot);
                 self.d.label_elided(cx, rect(px + 12.0, py + 48.0, pw - 24.0, 18.0), false, 11.5, muted, HAlign::Left, tip);
                 self.d.solid(cx, rect(px + 12.0, py + 76.0, pw - 24.0, 1.0), bd);
-                self.d.label(cx, rect(px + 12.0, py + 84.0, pw - 24.0, 20.0), true, 11.0, acc_a, HAlign::Left, "SEINE NOCTURNE  \u{00b7}  4/6 LANTERNS LIT");
-                self.push_hit(plq, HitAction::AddPreviewWater(1));
+                self.d.label(cx, rect(px + 12.0, py + 84.0, pw - 24.0, 20.0), true, 11.0, acc_a, HAlign::Left, if zh { "塞纳河夜游  \u{00b7}  点击查看 6 站漫步" } else { "SEINE NOCTURNE  \u{00b7}  4/6 LANTERNS LIT" });
+                self.push_hit(plq, HitAction::SetPreviewTab(1));
                 py += 126.0;
 
                 // Dual Gilded Bottom Boxes (Metro Odeon | Phrase du Soir)
@@ -4243,7 +4846,7 @@ impl StudioAppView {
     fn draw_preview_pulsewire(
         &mut self,
         cx: &mut Cx2d,
-        _project: &StudioProject,
+        project: &StudioProject,
         v: &templates::StyleVariant,
         px: f64,
         mut py: f64,
@@ -4256,25 +4859,50 @@ impl StudioAppView {
         let acc_b = rgb(v.accent_b.0, v.accent_b.1, v.accent_b.2);
         let bd = rgb(v.border.0, v.border.1, v.border.2);
         let white = rgb(0xFF, 0xFF, 0xFF);
-        let topic_idx = (self.preview_step % 4) as usize;
-        let topics = ["TOP", "AI", "RUST", "CHIP"];
-        let stories: [(&str, &str, &str, &str, &str); 3] = match topic_idx {
-            1 => [
+        let zh = project.is_chinese();
+        let topic_idx = self.preview_filter % 4;
+        let topics = if zh {
+            ["头条", "AI", "RUST", "芯片"]
+        } else {
+            ["TOP", "AI", "RUST", "CHIP"]
+        };
+        let stories: [(&str, &str, &str, &str, &str); 3] = match (zh, topic_idx) {
+            (true, 1) => [
+                ("AI", "开源推理模型手机 NPU 达 120 tok/s", "arxiv.org", "482", "+94%"),
+                ("AI", "端侧投机解码草稿头提速 4.2 倍", "huggingface.co", "279", "+61%"),
+                ("AI", "4-Bit 轻量化多模态视觉编码器", "openai.com", "214", "+38%"),
+            ],
+            (true, 2) => [
+                ("RUST", "Rust 1.97 大幅提速 Wasm 构建", "rust-lang.org", "318", "+72%"),
+                ("SYS", "零拷贝跨进程低延迟音频引擎", "lwn.net", "164", "+45%"),
+                ("GPU", "纯 Rust 跨端 120Hz 图形着色器", "makepad.dev", "198", "+54%"),
+            ],
+            (true, 3) => [
+                ("芯片", "深度解析移动 GPU 片上缓存架构", "chipsandcheese", "245", "+68%"),
+                ("硬件", "LPDDR5X 与片上 SRAM 带宽实测", "semieng.com", "173", "+41%"),
+                ("NPU", "超低功耗端侧矩阵计算单元", "ieee.org", "151", "+36%"),
+            ],
+            (true, _) => [
+                ("AI", "开源推理模型端侧实测 120 tok/s", "ycombinator", "482", "+94%"),
+                ("RUST", "Rust 1.97 提速 Wasm 组件构建", "rust-lang.org", "318", "+61%"),
+                ("芯片", "揭秘移动 GPU 片上缓存省电原理", "chipsandcheese", "245", "+44%"),
+            ],
+            (false, 1) => [
                 ("AI", "Open-Weight Reasoning Hits 120 tok/s", "arxiv.org", "482", "+94%"),
                 ("AI", "Speculative Decoding on Mobile NPUs", "huggingface.co", "279", "+61%"),
                 ("AI", "Compact 4-bit Vision Encoders", "openai.com", "214", "+38%"),
             ],
-            2 => [
+            (false, 2) => [
                 ("RUST", "Rust 1.97 Speeds Up Wasm Builds", "rust-lang.org", "318", "+72%"),
                 ("SYS", "Zero-Copy IPC Audio Engines", "lwn.net", "164", "+45%"),
                 ("GPU", "Portable GLES 3.2 Shaders in Rust", "makepad.dev", "198", "+54%"),
             ],
-            3 => [
+            (false, 3) => [
                 ("CHIP", "Inside Mobile Tile-Memory GPUs", "chipsandcheese", "245", "+68%"),
                 ("HW", "LPDDR5X vs On-Die SRAM Caches", "semieng.com", "173", "+41%"),
                 ("NPU", "Low-Power Matrix Units for Edge", "ieee.org", "151", "+36%"),
             ],
-            _ => [
+            (false, _) => [
                 ("AI", "Open-Weight Reasoning Hits 120 tok/s", "ycombinator", "482", "+94%"),
                 ("RUST", "Rust 1.97 Speeds Up Wasm Builds", "rust-lang.org", "318", "+61%"),
                 ("CHIP", "Inside Mobile Tile-Memory GPUs", "chipsandcheese", "245", "+44%"),
@@ -4299,7 +4927,7 @@ impl StudioAppView {
                     if on {
                         self.d.solid(cx, rect(tr.pos.x + 10.0, py + 22.0, tw - 20.0, 2.0), acc_a);
                     }
-                    self.push_hit(tr, HitAction::AddPreviewWater(1));
+                    self.push_hit(tr, HitAction::SetPreviewFilter(i));
                 }
                 self.d.solid(cx, rect(px, py + 25.0, pw, 1.0), bd);
                 py += 32.0;
@@ -4314,7 +4942,7 @@ impl StudioAppView {
                 self.d.label_elided(cx, rect(px + 42.0, py + 40.0, pw - 42.0, 16.0), false, 11.0, muted, HAlign::Left, "ilicon & quantized edge models accelerate today.");
                 self.d.label(cx, rect(px, py + 64.0, pw, 16.0), false, 10.5, acc_b, HAlign::Left, "482 pts  \u{00b7}  news.ycombinator.com  \u{00b7}  3 min read");
                 self.d.solid(cx, rect(px, py + 94.0, pw, 1.0), ink);
-                self.push_hit(lead_r, HitAction::AddPreviewWater(1));
+                self.push_hit(lead_r, HitAction::OpenPreviewDetail(0));
                 py += 102.0;
 
                 // Authentic 2-Column Broadsheet Split with Vertical Center Rule
@@ -4331,7 +4959,7 @@ impl StudioAppView {
                     self.d.solid(cx, rect(cx0, py + 98.0, cw, 1.0), bd);
                     self.d.label(cx, rect(cx0, py + 108.0, cw, 16.0), true, 10.0, ink, HAlign::Left, "Read full briefing \u{2192}");
                     self.d.label(cx, rect(cx0, py + 130.0, cw, 16.0), false, 10.0, muted, HAlign::Left, "Saved offline");
-                    self.push_hit(col_r, HitAction::AddPreviewWater(1));
+                    self.push_hit(col_r, HitAction::OpenPreviewDetail(ci + 1));
                 }
             }
             "crt_amber" => {
@@ -4347,12 +4975,12 @@ impl StudioAppView {
                     let on = i == topic_idx;
                     self.draw_card_box(cx, tr, 0.0, if on { acc_a } else { surf }, bd, false);
                     self.d.label(cx, tr, true, 10.0, if on { rgb(0x0D, 0x0A, 0x07) } else { ink }, HAlign::Center, tname);
-                    self.push_hit(tr, HitAction::AddPreviewWater(1));
+                    self.push_hit(tr, HitAction::SetPreviewFilter(i));
                 }
                 py += 32.0;
 
                 // Tabular Phosphor Wire Rows
-                for (tag, title, dom, pts, _) in stories {
+                for (si, (tag, title, dom, pts, _)) in stories.iter().enumerate() {
                     let sr = rect(px, py, pw, 56.0);
                     self.draw_card_box(cx, sr, 0.0, surf, bd, false);
                     let pts_b = format!("[{pts}]");
@@ -4360,7 +4988,7 @@ impl StudioAppView {
                     self.d.label_elided(cx, rect(px + 58.0, py + 8.0, pw - 66.0, 18.0), true, 12.0, ink, HAlign::Left, title);
                     let meta = format!("> {tag}  //  {dom}");
                     self.d.label_elided(cx, rect(px + 8.0, py + 31.0, pw - 16.0, 16.0), false, 10.0, muted, HAlign::Left, &meta);
-                    self.push_hit(sr, HitAction::AddPreviewWater(1));
+                    self.push_hit(sr, HitAction::OpenPreviewDetail(si));
                     py += 62.0;
                 }
                 py += 4.0;
@@ -4391,7 +5019,7 @@ impl StudioAppView {
                     self.d.solid(cx, rect(tr.pos.x + 3.0, tr.pos.y + 3.0, tw, 26.0), ink);
                     self.draw_card_box(cx, tr, 2.0, if on { acc_a } else { surf }, ink, false);
                     self.d.label(cx, tr, true, 10.5, if on { white } else { ink }, HAlign::Center, tname);
-                    self.push_hit(tr, HitAction::AddPreviewWater(1));
+                    self.push_hit(tr, HitAction::SetPreviewFilter(i));
                 }
                 py += 36.0;
 
@@ -4412,7 +5040,7 @@ impl StudioAppView {
                     self.d.label(cx, rect(px + pw - 56.0, py + 8.0, 48.0, 18.0), true, 10.5, fg, HAlign::Right, &p_s);
                     self.d.label_elided(cx, rect(px + 10.0, py + 31.0, pw - 20.0, 20.0), true, 13.0, fg, HAlign::Left, title);
                     self.d.label_elided(cx, rect(px + 10.0, py + 52.0, pw - 20.0, 14.0), true, 9.5, alpha(fg, 0.80), HAlign::Left, dom);
-                    self.push_hit(sr, HitAction::AddPreviewWater(1));
+                    self.push_hit(sr, HitAction::OpenPreviewDetail(i));
                     py += 80.0;
                 }
                 py += 4.0;
@@ -4438,7 +5066,7 @@ impl StudioAppView {
                         self.d.solid(cx, rect(tr.pos.x, py, tw, 2.5), acc_a);
                     }
                     self.d.label(cx, tr, true, 10.0, if on { acc_a } else { muted }, HAlign::Center, tname);
-                    self.push_hit(tr, HitAction::AddPreviewWater(1));
+                    self.push_hit(tr, HitAction::SetPreviewFilter(i));
                 }
                 py += 30.0;
 
@@ -4462,7 +5090,7 @@ impl StudioAppView {
                     let vf = if i == 0 { 0.94 } else if i == 1 { 0.68 } else { 0.48 };
                     self.d.solid(cx, rect(px + 10.0, py + 47.0, pw - 20.0, 5.0), rgb(0x16, 0x20, 0x2E));
                     self.d.solid(cx, rect(px + 10.0, py + 47.0, (pw - 20.0) * vf, 5.0), if i == 0 { acc_a } else { acc_b });
-                    self.push_hit(rr, HitAction::AddPreviewWater(1));
+                    self.push_hit(rr, HitAction::OpenPreviewDetail(i));
                     py += 66.0;
                 }
                 py += 6.0;
@@ -4488,7 +5116,7 @@ impl StudioAppView {
                     if on {
                         self.d.solid(cx, rect(tr.pos.x, py + 22.0, 24.0, 2.0), acc_a);
                     }
-                    self.push_hit(tr, HitAction::AddPreviewWater(1));
+                    self.push_hit(tr, HitAction::SetPreviewFilter(i));
                 }
                 self.d.solid(cx, rect(px, py + 26.0, pw, 1.0), bd);
                 py += 34.0;
@@ -4502,7 +5130,7 @@ impl StudioAppView {
                     let sub = format!("{tag}  \u{00b7}  {dom}  \u{00b7}  {pts} pts");
                     self.d.label_elided(cx, rect(px + 46.0, py + 34.0, pw - 50.0, 16.0), false, 10.5, muted, HAlign::Left, &sub);
                     self.d.solid(cx, rect(px, py + 64.0, pw, 1.0), bd);
-                    self.push_hit(gr, HitAction::AddPreviewWater(1));
+                    self.push_hit(gr, HitAction::OpenPreviewDetail(i));
                     py += 72.0;
                 }
                 py += 8.0;
@@ -4517,31 +5145,49 @@ impl StudioAppView {
         }
     }
 
-    // 6. Habit Grid: 7x4 Glowing Emerald Contribution Matrix + Tappable Daily Rituals
+    // 6. Habit Grid: 5 Curated Artistic Themes + Interactive 7x4 Contribution Matrix + Daily Rituals
     fn draw_preview_habit_grid(
         &mut self,
         cx: &mut Cx2d,
         project: &StudioProject,
+        v: &templates::StyleVariant,
         px: f64,
         mut py: f64,
         pw: f64,
     ) {
-        let ink = rgb(0x0F, 0x17, 0x2A);
-        let muted = rgb(0x64, 0x74, 0x8B);
-        let white = rgb(0xFF, 0xFF, 0xFF);
-        let mint_bd = rgb(0xA7, 0xF3, 0xD0);
-        let step = self.preview_step;
+        let ink = rgb(v.ink.0, v.ink.1, v.ink.2);
+        let muted = rgb(v.muted.0, v.muted.1, v.muted.2);
+        let surf = rgb(v.surface.0, v.surface.1, v.surface.2);
+        let acc_a = rgb(v.accent_a.0, v.accent_a.1, v.accent_a.2);
+        let acc_b = rgb(v.accent_b.0, v.accent_b.1, v.accent_b.2);
+        let bd = rgb(v.border.0, v.border.1, v.border.2);
+        let on_acc = if (0.299 * acc_a.x + 0.587 * acc_a.y + 0.114 * acc_a.z) > 0.62 {
+            rgb(0x0B, 0x0B, 0x0E)
+        } else {
+            rgb(0xFF, 0xFF, 0xFF)
+        };
+        let zh = project.is_chinese();
+        let checked_today = (0..3u32).filter(|&b| self.is_checked(b)).count() as u32;
+        let streak = 12 + checked_today + (self.preview_step % 5);
 
-        self.d.label_elided(cx, rect(px, py, pw - 92.0, 26.0), true, 20.0, ink, HAlign::Left, &project.title);
-        let streak_txt = format!("{}d streak", 14 + (step % 7));
-        self.d.rounded(cx, rect(px + pw - 86.0, py + 2.0, 86.0, 22.0), 11.0, rgb(0x05, 0x96, 0x69));
-        self.d.label(cx, rect(px + pw - 86.0, py + 2.0, 86.0, 22.0), true, 10.5, white, HAlign::Center, &streak_txt);
+        self.d.label_elided(cx, rect(px, py, pw - 96.0, 26.0), true, 20.0, ink, HAlign::Left, &project.title);
+        let streak_txt = if zh { format!("连胜 {streak} 天") } else { format!("{streak}d streak") };
+        self.d.rounded(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), 11.0, acc_a);
+        self.d.label(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), true, 10.5, on_acc, HAlign::Center, &streak_txt);
         py += 34.0;
 
-        // 7x4 Live Shaded Contribution Matrix
+        // 7x4 Live Shaded Contribution Matrix (adapts smoothly to all 5 Habit styles!)
         let mat_r = rect(px, py, pw, 156.0);
-        self.draw_card_box(cx, mat_r, 18.0, white, mint_bd, self.preview_focus_orb);
-        self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 15.0), true, 10.0, rgb(0x06, 0x5F, 0x46), HAlign::Left, "28-DAY CONSISTENCY HEATMAP");
+        self.draw_card_box(cx, mat_r, 18.0, surf, bd, self.preview_focus_orb);
+        self.d.label(
+            cx,
+            rect(px + 12.0, py + 10.0, pw - 24.0, 15.0),
+            true,
+            10.0,
+            acc_a,
+            HAlign::Left,
+            if zh { "28 天习惯热力图" } else { "28-DAY CONSISTENCY HEATMAP" },
+        );
         let base_cells: [u8; 28] = [
             2, 3, 2, 1, 3, 3, 2,
             3, 2, 3, 3, 2, 1, 3,
@@ -4554,12 +5200,18 @@ impl StudioAppView {
         for r in 0..4 {
             for c in 0..7 {
                 let idx = r * 7 + c;
-                let lvl = if idx >= 25 { ((base_cells[idx] as u32 + step) % 4) as u8 } else { base_cells[idx] };
+                let lvl = if idx == 27 {
+                    checked_today.min(3) as u8
+                } else if idx >= 25 {
+                    ((base_cells[idx] as u32 + self.preview_step) % 4) as u8
+                } else {
+                    base_cells[idx]
+                };
                 let col = match lvl {
-                    3 => rgb(0x05, 0x96, 0x69),
-                    2 => rgb(0x34, 0xD3, 0x99),
-                    1 => rgb(0xA7, 0xF3, 0xD0),
-                    _ => rgb(0xE2, 0xE8, 0xF0),
+                    3 => acc_a,
+                    2 => alpha(acc_a, 0.65),
+                    1 => alpha(acc_b, 0.35),
+                    _ => if v.is_dark { rgb(0x1E, 0x29, 0x3B) } else { rgb(0xE2, 0xE8, 0xF0) },
                 };
                 let cr = rect(px + 12.0 + (c as f64) * (cw + gap), py + 32.0 + (r as f64) * (ch + 5.0), cw, ch);
                 self.d.rounded(cx, cr, 6.0, col);
@@ -4568,89 +5220,113 @@ impl StudioAppView {
         self.push_hit(mat_r, HitAction::TogglePreviewFocus);
         py += 168.0;
 
-        // 3 Tappable Daily Rituals
-        let rituals = [
-            ("Morning Run \u{00b7} 20m", "14-day streak", true),
-            ("Read 20 Pages", "9-day streak", step % 2 == 1),
-            ("Deep Stretch", "6-day streak", step % 3 == 2),
-        ];
-        for (title, sub, done) in rituals {
+        // 3 Tappable Daily Rituals (each toggles its own live check bit & updates today's cell!)
+        let rituals = if zh {
+            [
+                ("晨跑 20 分钟", "已连续 14 天"),
+                ("静心阅读 20 页", "已连续 9 天"),
+                ("晚间拉伸放松", "已连续 6 天"),
+            ]
+        } else {
+            [
+                ("Morning Run \u{00b7} 20m", "14-day streak"),
+                ("Read 20 Pages", "9-day streak"),
+                ("Deep Stretch", "6-day streak"),
+            ]
+        };
+        for (i, (title, sub)) in rituals.iter().enumerate() {
+            let done = self.is_checked(i as u32);
             let rr = rect(px, py, pw, 48.0);
-            self.draw_card_box(cx, rr, 14.0, if done { rgb(0xEC, 0xFD, 0xF5) } else { white }, if done { rgb(0x6E, 0xE7, 0xB7) } else { mint_bd }, false);
+            self.draw_card_box(cx, rr, 14.0, surf, if done { acc_a } else { bd }, done);
             let ck = rect(px + 11.0, py + 12.0, 24.0, 24.0);
-            self.d.rounded(cx, ck, 7.0, if done { rgb(0x05, 0x96, 0x69) } else { rgb(0xF1, 0xF5, 0xF9) });
+            self.d.rounded(cx, ck, 7.0, if done { acc_a } else { alpha(muted, 0.18) });
             if done {
-                self.d.label(cx, ck, true, 13.0, white, HAlign::Center, "\u{2713}");
+                self.d.label(cx, ck, true, 13.0, on_acc, HAlign::Center, "\u{2713}");
             }
             self.d.label_elided(cx, rect(px + 44.0, py + 8.0, pw - 56.0, 18.0), true, 13.0, ink, HAlign::Left, title);
             self.d.label(cx, rect(px + 44.0, py + 26.0, pw - 56.0, 14.0), false, 10.5, muted, HAlign::Left, sub);
-            self.push_hit(rr, HitAction::AddPreviewWater(1));
+            self.push_hit(rr, HitAction::TogglePreviewCheck(i as u32));
             py += 56.0;
         }
     }
 
-    // 7. Pocket Ledger: Sleek Dark Obsidian FinTech Card + Category Bars + Quick Expense Chips
+    // 7. Pocket Ledger: 5 Curated FinTech Themes + Live Category Totals + Real Expense Logging!
     fn draw_preview_pocket_ledger(
         &mut self,
         cx: &mut Cx2d,
         project: &StudioProject,
+        v: &templates::StyleVariant,
         px: f64,
         mut py: f64,
         pw: f64,
         t: f32,
     ) {
+        let ink = rgb(v.ink.0, v.ink.1, v.ink.2);
+        let muted = rgb(v.muted.0, v.muted.1, v.muted.2);
+        let surf = rgb(v.surface.0, v.surface.1, v.surface.2);
+        let acc_a = rgb(v.accent_a.0, v.accent_a.1, v.accent_a.2);
+        let acc_b = rgb(v.accent_b.0, v.accent_b.1, v.accent_b.2);
+        let bd = rgb(v.border.0, v.border.1, v.border.2);
         let white = rgb(0xFF, 0xFF, 0xFF);
-        let slate_dim = rgb(0x94, 0xA3, 0xB8);
-        let card_dark = rgb(0x11, 0x18, 0x27);
-        let bd_dark = rgb(0x1F, 0x29, 0x37);
         let zh = project.is_chinese();
         let cur = if zh { "\u{00a5}" } else { "$" };
-        let extra = self.preview_step * 18;
-        let spent = 640 + extra;
+        let dining_total = 260 + self.preview_ledger_dining;
+        let transit_total = 142 + self.preview_ledger_transit;
+        let spent = dining_total + transit_total + 180 + 58;
         let rem = 1800u32.saturating_sub(spent);
 
-        self.d.label_elided(cx, rect(px, py, pw - 96.0, 26.0), true, 19.0, white, HAlign::Left, &project.title);
+        self.d.label_elided(cx, rect(px, py, pw - 96.0, 26.0), true, 19.0, ink, HAlign::Left, &project.title);
         let rem_txt = if zh {
             format!("余 {cur}{rem}")
         } else {
             format!("{cur}{rem} left")
         };
-        self.d.rounded(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), 11.0, rgb(0x06, 0x4E, 0x3B));
-        self.d.label(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), true, 10.5, rgb(0x6E, 0xE7, 0xB7), HAlign::Center, &rem_txt);
+        let badge_bg = if v.is_dark { alpha(acc_a, 0.24) } else { alpha(acc_a, 0.14) };
+        self.d.rounded(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), 11.0, badge_bg);
+        self.d.label(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), true, 10.5, acc_a, HAlign::Center, &rem_txt);
         py += 34.0;
 
-        // Glowing Emerald Spend Curve Card
+        // Hero Spend Curve Card (adapts authentically between dark Obsidian/Cobalt & warm Paper/Coral/Brutal!)
         let hero_r = rect(px, py, pw, 124.0);
-        self.aurora.color_a = rgb(0x0B, 0x11, 0x20);
-        self.aurora.color_b = rgb(0x0A, 0x28, 0x30);
-        self.aurora.orb_a = rgb(0x10, 0xB9, 0x81);
-        self.aurora.orb_b = rgb(0x38, 0xBD, 0xF8);
-        self.aurora.radius = 18.0;
-        self.aurora.time = t;
-        self.aurora.mode = 6.0;
-        self.aurora.draw_abs(cx, hero_r);
+        if v.is_dark {
+            self.aurora.color_a = rgb(v.canvas.0, v.canvas.1, v.canvas.2);
+            self.aurora.color_b = rgb(v.surface.0, v.surface.1, v.surface.2);
+            self.aurora.orb_a = acc_a;
+            self.aurora.orb_b = acc_b;
+            self.aurora.radius = 18.0;
+            self.aurora.time = t;
+            self.aurora.mode = 6.0;
+            self.aurora.draw_abs(cx, hero_r);
+        } else {
+            self.draw_card_box(cx, hero_r, 18.0, surf, acc_a, false);
+            self.d.solid(cx, rect(px + 14.0, py + 84.0, pw - 28.0, 3.0), alpha(acc_a, 0.28));
+            let frac = (spent as f64 / 1800.0).clamp(0.08, 1.0);
+            self.d.solid(cx, rect(px + 14.0, py + 84.0, (pw - 28.0) * frac, 3.0), acc_a);
+        }
+        let hero_ink = if v.is_dark { white } else { ink };
+        let hero_muted = if v.is_dark { rgb(0x94, 0xA3, 0xB8) } else { muted };
         self.d.label(
             cx,
             rect(px + 14.0, py + 12.0, pw - 28.0, 14.0),
             true,
             10.0,
-            slate_dim,
+            hero_muted,
             HAlign::Left,
             if zh { "本月累计支出" } else { "MONTHLY SPEND" },
         );
         let sp_txt = format!("{cur}{spent}");
-        self.d.label(cx, rect(px + 14.0, py + 28.0, pw - 28.0, 38.0), true, 32.0, white, HAlign::Left, &sp_txt);
+        self.d.label(cx, rect(px + 14.0, py + 28.0, pw - 28.0, 38.0), true, 32.0, hero_ink, HAlign::Left, &sp_txt);
         self.d.label(
             cx,
             rect(px + 14.0, py + 94.0, pw - 28.0, 16.0),
             false,
             11.0,
-            rgb(0xA7, 0xF3, 0xD0),
+            acc_a,
             HAlign::Left,
             if zh {
-                "月度预算 \u{00a5}1,800 \u{00b7} 进度良好"
+                "月度预算 \u{00a5}1,800 \u{00b7} 点击下方快捷记一笔"
             } else {
-                "Of $1,800 budget \u{00b7} On track"
+                "Of $1,800 budget \u{00b7} Tap chips below to log"
             },
         );
         self.push_hit(hero_r, HitAction::TogglePreviewFocus);
@@ -4658,122 +5334,174 @@ impl StudioAppView {
 
         // Category Spending Bars Card
         let cat_r = rect(px, py, pw, 128.0);
-        self.draw_card_box(cx, cat_r, 16.0, card_dark, bd_dark, false);
+        self.draw_card_box(cx, cat_r, 16.0, surf, bd, false);
         self.d.label(
             cx,
             rect(px + 12.0, py + 10.0, pw - 24.0, 14.0),
             true,
             10.0,
-            slate_dim,
+            muted,
             HAlign::Left,
             if zh { "分类支出统计" } else { "SPENDING BY CATEGORY" },
         );
+        let track_bg = if v.is_dark { rgb(0x1E, 0x29, 0x3B) } else { rgb(0xE2, 0xE8, 0xF0) };
         let cats = [
-            (if zh { "餐饮" } else { "Dining" }, format!("{cur}{}", 260 + extra), ((260 + extra) as f64 / 650.0).min(1.0), rgb(0x38, 0xBD, 0xF8)),
-            (if zh { "交通" } else { "Transit" }, format!("{cur}142"), 0.34, rgb(0x34, 0xD3, 0x99)),
+            (if zh { "餐饮" } else { "Dining" }, format!("{cur}{dining_total}"), (dining_total as f64 / 650.0).min(1.0), acc_b),
+            (if zh { "交通" } else { "Transit" }, format!("{cur}{transit_total}"), (transit_total as f64 / 420.0).min(1.0), acc_a),
             (if zh { "旅行" } else { "Travel" }, format!("{cur}180"), 0.45, rgb(0xFB, 0xBF, 0x24)),
             (if zh { "数码" } else { "Gear" }, format!("{cur}58"), 0.18, rgb(0xA7, 0x8B, 0xFA)),
         ];
         for (i, (cname, amt, frac, col)) in cats.iter().enumerate() {
             let ry = py + 30.0 + (i as f64) * 23.0;
-            self.d.label(cx, rect(px + 12.0, ry, 58.0, 18.0), true, 11.0, white, HAlign::Left, cname);
+            self.d.label(cx, rect(px + 12.0, ry, 58.0, 18.0), true, 11.0, ink, HAlign::Left, cname);
             let bx = px + 72.0;
             let bw = (pw - 134.0).max(50.0);
-            self.d.rounded(cx, rect(bx, ry + 5.0, bw, 7.0), 3.5, rgb(0x1E, 0x29, 0x3B));
+            self.d.rounded(cx, rect(bx, ry + 5.0, bw, 7.0), 3.5, track_bg);
             self.d.rounded(cx, rect(bx, ry + 5.0, bw * *frac, 7.0), 3.5, *col);
-            self.d.label(cx, rect(px + pw - 56.0, ry, 44.0, 18.0), true, 11.0, slate_dim, HAlign::Right, amt);
+            self.d.label(cx, rect(px + pw - 56.0, ry, 44.0, 18.0), true, 11.0, muted, HAlign::Right, amt);
         }
         py += 140.0;
 
-        // 3 Tactile Dark Quick-Log Expense Chips
+        // 3 Tactile Quick-Log Expense Chips (actually log exact amounts to Dining/Transit & Tab 1 Activity!)
         let qw = (pw - 16.0) / 3.0;
-        let qchips = if zh {
+        let qchips: [(&str, &str, Vec4f, u32, u8); 3] = if zh {
             [
-                ("+\u{00a5}6", "咖啡", rgb(0x38, 0xBD, 0xF8)),
-                ("+\u{00a5}18", "午餐", rgb(0x34, 0xD3, 0x99)),
-                ("+\u{00a5}42", "交通", rgb(0xFB, 0xBF, 0x24)),
+                ("+\u{00a5}6", "咖啡", acc_b, 6, 0),
+                ("+\u{00a5}18", "午餐", acc_a, 18, 1),
+                ("+\u{00a5}42", "交通", rgb(0xFB, 0xBF, 0x24), 42, 2),
             ]
         } else {
             [
-                ("+$6", "Coffee", rgb(0x38, 0xBD, 0xF8)),
-                ("+$18", "Lunch", rgb(0x34, 0xD3, 0x99)),
-                ("+$42", "Transit", rgb(0xFB, 0xBF, 0x24)),
+                ("+$6", "Coffee", acc_b, 6, 0),
+                ("+$18", "Lunch", acc_a, 18, 1),
+                ("+$42", "Transit", rgb(0xFB, 0xBF, 0x24), 42, 2),
             ]
         };
-        for (i, (v, lbl, col)) in qchips.iter().enumerate() {
+        for (i, (val_lbl, lbl, col, amt, cat_idx)) in qchips.iter().enumerate() {
             let qr = rect(px + (i as f64) * (qw + 8.0), py, qw, 56.0);
-            self.draw_card_box(cx, qr, 14.0, rgb(0x1E, 0x29, 0x3B), rgb(0x33, 0x41, 0x55), false);
-            self.d.label(cx, rect(qr.pos.x, qr.pos.y + 10.0, qw, 18.0), true, 14.0, *col, HAlign::Center, v);
-            self.d.label(cx, rect(qr.pos.x, qr.pos.y + 31.0, qw, 16.0), false, 10.5, slate_dim, HAlign::Center, lbl);
-            self.push_hit(qr, HitAction::AddPreviewWater(1));
+            self.draw_card_box(cx, qr, 14.0, surf, bd, false);
+            self.d.label(cx, rect(qr.pos.x, qr.pos.y + 10.0, qw, 18.0), true, 14.0, *col, HAlign::Center, val_lbl);
+            self.d.label(cx, rect(qr.pos.x, qr.pos.y + 31.0, qw, 16.0), false, 10.5, muted, HAlign::Center, lbl);
+            self.push_hit(qr, HitAction::LogPreviewExpense(*amt, *cat_idx));
         }
     }
 
-    // 8. Focus Studio: Braun / Dieter Rams Warm Tactile Swiss Chrono Dial
+    // 8. Focus Studio: 5 Curated Chrono Themes + Real Live Ticking Countdown Dial!
+    #[allow(clippy::too_many_arguments)]
     fn draw_preview_focus_timer(
         &mut self,
         cx: &mut Cx2d,
         project: &StudioProject,
+        v: &templates::StyleVariant,
         px: f64,
         mut py: f64,
         pw: f64,
+        t: f32,
     ) {
-        let ink = rgb(0x18, 0x18, 0x1B);
-        let muted = rgb(0x71, 0x71, 0x7A);
-        let orange = rgb(0xEA, 0x58, 0x0C);
-        let white = rgb(0xFF, 0xFF, 0xFF);
-        let stone_bd = rgb(0xD6, 0xD3, 0xCD);
-        let preset_idx = (self.preview_step % 3) as usize;
-        let (mins, clock_txt) = match preset_idx {
-            0 => (25, "25:00"),
-            1 => (15, "15:00"),
-            _ => (50, "50:00"),
+        let ink = rgb(v.ink.0, v.ink.1, v.ink.2);
+        let muted = rgb(v.muted.0, v.muted.1, v.muted.2);
+        let surf = rgb(v.surface.0, v.surface.1, v.surface.2);
+        let acc_a = rgb(v.accent_a.0, v.accent_a.1, v.accent_a.2);
+        let acc_b = rgb(v.accent_b.0, v.accent_b.1, v.accent_b.2);
+        let bd = rgb(v.border.0, v.border.1, v.border.2);
+        let on_acc = if (0.299 * acc_a.x + 0.587 * acc_a.y + 0.114 * acc_a.z) > 0.62 {
+            rgb(0x0B, 0x0B, 0x0E)
+        } else {
+            rgb(0xFF, 0xFF, 0xFF)
         };
+        let zh = project.is_chinese();
+        let preset_idx = (self.preview_step % 3) as usize;
+        let mins = match preset_idx {
+            1 => 15,
+            2 => 50,
+            _ => 25,
+        };
+        let rem_s = self.focus_remaining_secs;
+        let clock_txt = format!("{:02}:{:02}", rem_s / 60, rem_s % 60);
 
         self.d.label_elided(cx, rect(px, py, pw - 96.0, 26.0), true, 20.0, ink, HAlign::Left, &project.title);
-        self.d.rounded(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), 11.0, rgb(0xFF, 0xED, 0xD5));
-        self.d.label(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), true, 10.5, orange, HAlign::Center, "2 blocks done");
+        self.d.rounded(cx, rect(px + pw - 90.0, py + 2.0, 90.0, 22.0), 11.0, alpha(acc_a, 0.18));
+        self.d.label(
+            cx,
+            rect(px + pw - 90.0, py + 2.0, 90.0, 22.0),
+            true,
+            10.5,
+            acc_a,
+            HAlign::Center,
+            if self.focus_running {
+                if zh { "专注中 \u{25cf}" } else { "LIVE \u{25cf}" }
+            } else if zh {
+                "已完成 2 轮"
+            } else {
+                "2 blocks done"
+            },
+        );
         py += 36.0;
 
-        // Tactile Circular Chrono Card
+        // Tactile Circular Chrono Card (breathes & ticks live when running!)
         let dial_r = rect(px, py, pw, 200.0);
-        self.draw_card_box(cx, dial_r, 22.0, white, stone_bd, self.preview_focus_orb);
+        self.draw_card_box(cx, dial_r, 22.0, surf, if self.focus_running { acc_a } else { bd }, self.focus_running || self.preview_focus_orb);
         let ring_sz = 128.0;
         self.draw_icon_glyph(
             cx,
             rect(px + (pw - ring_sz) * 0.5, py + 22.0, ring_sz, ring_sz),
             4.0,
-            orange,
-            ink,
-            0.0,
+            acc_a,
+            acc_b,
+            if self.focus_running { t } else { 0.0 },
         );
-        self.d.label(cx, rect(px, py + 62.0, pw, 44.0), true, 34.0, ink, HAlign::Center, clock_txt);
-        self.d.label(cx, rect(px, py + 104.0, pw, 16.0), true, 10.0, orange, HAlign::Center, "SWISS CHRONO");
-        let sub_txt = format!("{mins} min deep-work block \u{00b7} zero distractions");
+        self.d.label(cx, rect(px, py + 62.0, pw, 44.0), true, 34.0, ink, HAlign::Center, &clock_txt);
+        self.d.label(
+            cx,
+            rect(px, py + 104.0, pw, 16.0),
+            true,
+            10.0,
+            acc_a,
+            HAlign::Center,
+            if self.focus_running {
+                if zh { "正在倒计时" } else { "FOCUS RUNNING" }
+            } else if zh {
+                "瑞士精密计时"
+            } else {
+                "SWISS CHRONO"
+            },
+        );
+        let sub_txt = if zh {
+            format!("{mins} 分钟深度专注 \u{00b7} 零干扰模式")
+        } else {
+            format!("{mins} min deep-work block \u{00b7} zero distractions")
+        };
         self.d.label(cx, rect(px, py + 168.0, pw, 18.0), false, 11.5, muted, HAlign::Center, &sub_txt);
-        self.push_hit(dial_r, HitAction::TogglePreviewFocus);
+        self.push_hit(dial_r, HitAction::ToggleFocusTimer);
         py += 214.0;
 
-        // 3 Preset Duration Buttons (25m / 15m / 50m)
+        // 3 Preset Duration Buttons (25m / 15m / 50m) — wired directly to SetFocusPreset!
         let bw = (pw - 16.0) / 3.0;
         for (i, label) in ["25m", "15m", "50m"].iter().enumerate() {
             let br = rect(px + (i as f64) * (bw + 8.0), py, bw, 42.0);
             let on = i == preset_idx;
-            self.draw_card_box(cx, br, 12.0, if on { ink } else { white }, stone_bd, false);
-            self.d.label(cx, br, true, 14.0, if on { white } else { ink }, HAlign::Center, label);
-            self.push_hit(br, HitAction::AddPreviewWater(1));
+            self.draw_card_box(cx, br, 12.0, if on { ink } else { surf }, bd, false);
+            self.d.label(cx, br, true, 14.0, if on { surf } else { ink }, HAlign::Center, label);
+            self.push_hit(br, HitAction::SetFocusPreset(i as u32));
         }
         py += 54.0;
 
-        // Tactile Signature Orange Start Button
+        // Tactile Signature Start / Pause Button — wired directly to ToggleFocusTimer!
         let cta_r = rect(px, py, pw, 50.0);
-        self.d.rounded(cx, cta_r, 14.0, orange);
-        self.d.label(cx, cta_r, true, 14.5, white, HAlign::Center, "Start Focus Block");
-        self.push_hit(cta_r, HitAction::AddPreviewWater(1));
+        self.d.rounded(cx, cta_r, 14.0, if self.focus_running { ink } else { acc_a });
+        let cta_lbl = if self.focus_running {
+            if zh { "暂停专注" } else { "Pause Focus Block" }
+        } else if zh {
+            "开始深度专注"
+        } else {
+            "Start Focus Block"
+        };
+        self.d.label(cx, cta_r, true, 14.5, if self.focus_running { surf } else { on_acc }, HAlign::Center, cta_lbl);
+        self.push_hit(cta_r, HitAction::ToggleFocusTimer);
     }
 
     // ------------------------------------------------------------------
-    // Bottom Frosted-Dark Voice Refine Dock (Step 2: Developing)
+    // Bottom Frosted-Dark Voice + Inline Type Refine Dock (Step 2: Developing)
     // ------------------------------------------------------------------
     fn draw_voice_refine_dock(
         &mut self,
@@ -4786,6 +5514,7 @@ impl StudioAppView {
         t: f32,
     ) {
         let white = rgb(0xFF, 0xFF, 0xFF);
+        let cyan = rgb(0x38, 0xBD, 0xF8);
         let dock_r = rect(x, y, w, h);
         self.draw_card_box(
             cx,
@@ -4795,6 +5524,41 @@ impl StudioAppView {
             alpha(white, 0.16),
             false,
         );
+
+        // Inline Text Refine Composer Mode (`Aa` active!)
+        if self.input_focus == InputFocus::RefineDock {
+            let send_w = 68.0;
+            let cancel_w = 34.0;
+            let input_w = (w - send_w - cancel_w - 30.0).max(110.0);
+            let ir = rect(x + 10.0, y + 12.0, input_w, 42.0);
+            self.draw_card_box(cx, ir, 16.0, rgb(0x1B, 0x26, 0x3D), cyan, true);
+            let display = if self.refine_draft.is_empty() {
+                "Type a change, e.g. add dark mode or 中文\u{2026}|".to_string()
+            } else {
+                format!("{}|", self.refine_draft)
+            };
+            self.d.label_elided(
+                cx,
+                rect(ir.pos.x + 12.0, ir.pos.y, (ir.size.x - 24.0).max(40.0), 42.0),
+                false,
+                12.0,
+                if self.refine_draft.is_empty() { alpha(white, 0.55) } else { white },
+                HAlign::Left,
+                &display,
+            );
+            self.push_hit(ir, HitAction::FocusRefineInput);
+
+            let sr = rect(ir.pos.x + input_w + 6.0, y + 12.0, send_w, 42.0);
+            self.draw_grad_pill(cx, sr, 16.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+            self.d.label(cx, sr, true, 12.5, white, HAlign::Center, "Send");
+            self.push_hit(sr, HitAction::SubmitRefineInput);
+
+            let cr = rect(sr.pos.x + send_w + 6.0, y + 12.0, cancel_w, 42.0);
+            self.d.rounded(cx, cr, 16.0, alpha(white, 0.14));
+            self.d.label(cx, cr, true, 15.0, white, HAlign::Center, "\u{00d7}");
+            self.push_hit(cr, HitAction::CancelTextInput);
+            return;
+        }
 
         let snap = voice_input::snapshot();
         let recording = matches!(
@@ -4806,19 +5570,23 @@ impl StudioAppView {
             VoiceSnapshot::Preparing { target: VoiceTarget::StudioProjectRefine { .. } }
                 | VoiceSnapshot::Transcribing { target: VoiceTarget::StudioProjectRefine { .. } }
         );
-        let agent_step = crate::system_chat::active_turn_activity();
+        let agent_step = if self.is_project_building(&project.id) {
+            crate::system_chat::active_turn_activity()
+        } else {
+            None
+        };
 
         // Left glowing Mic button
-        let mic_r = rect(x + 10.0, y + 10.0, 46.0, 46.0);
+        let mic_r = rect(x + 10.0, y + 10.0, 44.0, 46.0);
         if recording {
-            self.d.rounded(cx, mic_r, 23.0, rgb(0xEF, 0x44, 0x44));
+            self.d.rounded(cx, mic_r, 22.0, rgb(0xEF, 0x44, 0x44));
             self.d.label(cx, mic_r, true, 11.5, white, HAlign::Center, "Send");
             self.push_hit(mic_r, HitAction::RefineStopVoice);
         } else {
-            self.draw_grad_pill(cx, mic_r, 23.0, rgb(0x38, 0xBD, 0xF8), rgb(0x63, 0x66, 0xF1));
+            self.draw_grad_pill(cx, mic_r, 22.0, rgb(0x38, 0xBD, 0xF8), rgb(0x63, 0x66, 0xF1));
             self.draw_icon_glyph(
                 cx,
-                rect(mic_r.pos.x + 10.0, mic_r.pos.y + 10.0, 26.0, 26.0),
+                rect(mic_r.pos.x + 9.0, mic_r.pos.y + 10.0, 26.0, 26.0),
                 6.0,
                 white,
                 white,
@@ -4827,30 +5595,42 @@ impl StudioAppView {
             self.push_hit(mic_r, HitAction::RefineSpeak);
         }
 
+        // Second pill: `×` cancel while recording, OR `Aa` Type button when idle!
+        let aux_r = rect(mic_r.pos.x + 50.0, y + 14.0, 36.0, 38.0);
+        if recording {
+            self.d.rounded(cx, aux_r, 19.0, alpha(rgb(0xEF, 0x44, 0x44), 0.28));
+            self.d.label(cx, aux_r, true, 15.0, rgb(0xFC, 0xA5, 0xA5), HAlign::Center, "\u{00d7}");
+            self.push_hit(aux_r, HitAction::RefineCancelVoice);
+        } else {
+            self.d.rounded(cx, aux_r, 19.0, alpha(white, 0.13));
+            self.d.label(cx, aux_r, true, 12.5, white, HAlign::Center, "Aa");
+            self.push_hit(aux_r, HitAction::FocusRefineInput);
+        }
+
         // Right Publish -> CTA + </> code drawer toggle
-        let pub_w = 96.0;
+        let pub_w = 88.0;
         let pub_r = rect(x + w - pub_w - 10.0, y + 12.0, pub_w, 42.0);
         self.draw_grad_pill(cx, pub_r, 21.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
-        self.d.label(cx, pub_r, true, 13.5, white, HAlign::Center, "Publish \u{2192}");
+        self.d.label(cx, pub_r, true, 13.0, white, HAlign::Center, "Publish \u{2192}");
         self.push_hit(pub_r, HitAction::SetStage(ProjectStage::Publish));
 
-        let code_r = rect(pub_r.pos.x - 46.0, y + 14.0, 38.0, 38.0);
+        let code_r = rect(pub_r.pos.x - 42.0, y + 14.0, 36.0, 38.0);
         self.d.rounded(
             cx,
             code_r,
-            19.0,
+            18.0,
             if self.code_drawer_open {
-                alpha(rgb(0x38, 0xBD, 0xF8), 0.30)
+                alpha(cyan, 0.30)
             } else {
                 alpha(white, 0.12)
             },
         );
-        self.d.label(cx, code_r, true, 12.0, alpha(white, 0.88), HAlign::Center, "</>");
+        self.d.label(cx, code_r, true, 11.5, alpha(white, 0.88), HAlign::Center, "</>");
         self.push_hit(code_r, HitAction::ToggleCodeDrawer);
 
         // Center waveform + status label
-        let cx_mid = mic_r.pos.x + 56.0;
-        let mid_w = (code_r.pos.x - cx_mid - 8.0).max(40.0);
+        let cx_mid = aux_r.pos.x + 44.0;
+        let mid_w = (code_r.pos.x - cx_mid - 6.0).max(36.0);
         let level = match &snap {
             VoiceSnapshot::Recording { level, .. } => (*level).max(0.30),
             _ => 0.30 + (t * 2.2).sin().abs() * 0.25,
@@ -4861,29 +5641,28 @@ impl StudioAppView {
             let bh = (5.0 + level * *w_s * wobble * 16.0).clamp(5.0, 20.0) as f64;
             let bx = cx_mid + (i as f64) * 8.0;
             if bx + 4.0 < cx_mid + mid_w {
-                self.d.rounded(cx, rect(bx, y + 12.0 + (20.0 - bh) * 0.5, 4.0, bh), 2.0, rgb(0x38, 0xBD, 0xF8));
+                self.d.rounded(cx, rect(bx, y + 12.0 + (20.0 - bh) * 0.5, 4.0, bh), 2.0, cyan);
             }
         }
         let status_txt = if recording {
-            "Listening\u{2026} tap Send".to_string()
+            "Listening\u{2026} Send or \u{00d7}".to_string()
         } else if transcribing {
-            "Transcribing voice\u{2026}".to_string()
+            "Transcribing\u{2026}".to_string()
         } else if let Some(step) = agent_step {
             format!("AI: {step}")
         } else {
-            let _ = project;
-            "Tap & speak to refine\u{2026}".to_string()
+            "Speak or type\u{2026}".to_string()
         };
         self.d.label_elided(
             cx,
             rect(cx_mid, y + 36.0, mid_w, 20.0),
             false,
-            12.0,
-            alpha(white, 0.82),
+            11.5,
+            alpha(white, 0.84),
             HAlign::Left,
             &status_txt,
         );
-        if crate::system_chat::is_turn_active() {
+        if self.is_project_building(&project.id) {
             self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::OpenAssistant);
         } else if !recording && !transcribing {
             self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::RefineSpeak);
@@ -4955,7 +5734,27 @@ impl StudioAppView {
 
         let lx = icon_r.pos.x + 70.0;
         let lw = (w - 102.0).max(100.0);
-        self.d.label_elided(cx, rect(lx, y + 14.0, lw, 24.0), true, 18.0, ink, HAlign::Left, &project.title);
+        if self.input_focus == InputFocus::RenameTitle {
+            let done_w = 50.0;
+            let cancel_w = 26.0;
+            let ir = rect(lx, y + 12.0, (lw - done_w - cancel_w - 10.0).max(64.0), 26.0);
+            self.draw_card_box(cx, ir, 8.0, white, rgb(0x0E, 0xA5, 0xE9), true);
+            let ren_txt = format!("{}|", self.rename_draft);
+            self.d.label_elided(cx, rect(ir.pos.x + 8.0, ir.pos.y, ir.size.x - 16.0, 26.0), true, 14.0, ink, HAlign::Left, &ren_txt);
+            let dr = rect(ir.pos.x + ir.size.x + 5.0, y + 12.0, done_w, 26.0);
+            self.draw_grad_pill(cx, dr, 8.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+            self.d.label(cx, dr, true, 11.5, white, HAlign::Center, "Save");
+            self.push_hit(dr, HitAction::SubmitRenameTitle);
+            let cr = rect(dr.pos.x + done_w + 5.0, y + 12.0, cancel_w, 26.0);
+            self.draw_card_box(cx, cr, 8.0, rgb(0xF1, 0xF5, 0xF9), border, false);
+            self.d.label(cx, cr, true, 13.0, muted, HAlign::Center, "\u{00d7}");
+            self.push_hit(cr, HitAction::CancelTextInput);
+        } else {
+            let title_r = rect(lx, y + 14.0, lw, 24.0);
+            let t_lbl = format!("{}  \u{270e}", project.title);
+            self.d.label_elided(cx, title_r, true, 18.0, ink, HAlign::Left, &t_lbl);
+            self.push_hit(title_r, HitAction::FocusRenameTitle);
+        }
         self.d.label_elided(cx, rect(lx, y + 38.0, lw, 18.0), false, 12.5, muted, HAlign::Left, &project.subtitle);
 
         let ver_pill = rect(lx, y + 60.0, 54.0, 22.0);
@@ -5039,20 +5838,32 @@ impl StudioAppView {
         }
         y += list_h + 18.0;
 
-        // READY FOR APP HUB — Cached Deterministic Pre-Flight Checks (zero disk I/O per frame!)
+        // READY FOR APP HUB — Interactive Tappable Readiness Checks (tap any pill for details!)
         let report: PreflightReport = self.preflight_for(project);
         self.d.label(
             cx,
-            rect(x, y, w, 18.0),
+            rect(x, y, w - 110.0, 18.0),
             true,
             12.0,
             muted,
             HAlign::Left,
-            if report.all_passed { "READY FOR APP HUB" } else { "PRE-FLIGHT CHECKS" },
+            if report.all_passed { "READY FOR APP HUB" } else { "READINESS CHECKS" },
+        );
+        self.d.label(
+            cx,
+            rect(x + w - 110.0, y, 110.0, 18.0),
+            false,
+            10.5,
+            muted,
+            HAlign::Right,
+            "Tap any check",
         );
         y += 24.0;
 
-        let pf_h = 104.0;
+        let sel_check = self
+            .selected_preflight_idx
+            .filter(|&i| i < report.checks.len());
+        let pf_h = if sel_check.is_some() { 154.0 } else { 104.0 };
         let pf_r = rect(x, y, w, pf_h);
         self.draw_card_box(cx, pf_r, 22.0, white, border, false);
         let cw = (w - 34.0) * 0.5;
@@ -5060,14 +5871,31 @@ impl StudioAppView {
             let col = i % 2;
             let row = i / 2;
             let br = rect(x + 12.0 + (col as f64) * (cw + 10.0), y + 12.0 + (row as f64) * 44.0, cw, 34.0);
+            let is_sel = sel_check == Some(i);
             let (bg, fg, mark) = if check.passed {
                 (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D), "\u{2713}")
             } else {
                 (rgb(0xFE, 0xE2, 0xE2), rgb(0xB9, 0x1C, 0x1C), "!")
             };
-            self.d.rounded(cx, br, 12.0, bg);
+            self.draw_card_box(cx, br, 12.0, bg, if is_sel { fg } else { bg }, is_sel);
             let txt = format!("{} {mark}", check.label);
             self.d.label_elided(cx, rect(br.pos.x + 8.0, br.pos.y, br.size.x - 16.0, 34.0), true, 11.5, fg, HAlign::Center, &txt);
+            self.push_hit(br, HitAction::SelectPreflightCheck(i));
+        }
+        if let Some(si) = sel_check {
+            let check = &report.checks[si];
+            let det_r = rect(x + 12.0, y + 102.0, w - 24.0, 40.0);
+            self.d.rounded(cx, det_r, 10.0, rgb(0xF1, 0xF5, 0xF9));
+            let line = format!("{}: {}", check.label, check.detail);
+            self.d.label_elided(
+                cx,
+                rect(det_r.pos.x + 10.0, det_r.pos.y, det_r.size.x - 20.0, 40.0),
+                false,
+                11.5,
+                ink,
+                HAlign::Left,
+                &line,
+            );
         }
         y += pf_h + 18.0;
 
@@ -5109,9 +5937,9 @@ impl StudioAppView {
             },
         );
         let sub_line = if project.published_to_hub {
-            format!("Pre-check passed \u{00b7} SHA256 {}", &report.bundle_hash[..10])
+            "All checks passed \u{00b7} Live in App Hub".to_string()
         } else {
-            "One-tap submit \u{00b7} Deterministic gate \u{00b7} Zero CLI".to_string()
+            "One-tap submit \u{00b7} Verified offline \u{00b7} Ready to share".to_string()
         };
         self.d.label_elided(
             cx,
@@ -5225,8 +6053,21 @@ impl StudioAppView {
     fn execute_action(&mut self, cx: &mut Cx, action: HitAction) {
         match action {
             HitAction::Tab(tab) => {
-                self.editing_idea = false;
+                let old_rank = match self.screen {
+                    Screen::Home => 0i32,
+                    Screen::MyWork => 1,
+                    Screen::PublishOverview => 2,
+                    _ => 0,
+                };
+                let new_rank = match tab {
+                    BottomTab::Create => 0i32,
+                    BottomTab::MyWork => 1,
+                    BottomTab::Publish => 2,
+                };
+                self.discard_unsaved_draft_if_empty();
+                self.input_focus = InputFocus::None;
                 self.pending_delete_id = None;
+                self.selected_preflight_idx = None;
                 cx.hide_text_ime();
                 self.reset_scroll();
                 self.screen = match tab {
@@ -5234,16 +6075,29 @@ impl StudioAppView {
                     BottomTab::MyWork => Screen::MyWork,
                     BottomTab::Publish => Screen::PublishOverview,
                 };
+                if new_rank != old_rank {
+                    let dir = if new_rank > old_rank { 14.0 } else { -14.0 };
+                    self.trigger_screen_anim(cx, dir);
+                }
+                if tab == BottomTab::Create {
+                    // Brief bounded hero orb breathing settle when returning to Home (0 FPS after 650ms!)
+                    self.trigger_micro_fx(cx, 650);
+                }
             }
             HitAction::FilterCategory(cat) => {
                 self.category = cat;
                 self.reset_scroll();
+                self.trigger_micro_fx(cx, 650);
             }
             HitAction::HeroSpeak => {
+                self.discard_unsaved_draft_if_empty();
                 self.idea_draft.clear();
                 self.idea_style = StylePreset::LiquidOrb;
-                let proj = store::create_from_idea_fast("", StylePreset::LiquidOrb);
+                self.input_focus = InputFocus::None;
+                // Deferred in-memory draft — only written to My Work once the user speaks/types/builds!
+                let proj = store::build_from_idea("", StylePreset::LiquidOrb);
                 let id = proj.id.clone();
+                self.unsaved_draft_id = Some(id.clone());
                 self.projects.insert(0, proj);
                 self.screen = Screen::Workspace { project_id: id };
                 self.reset_scroll();
@@ -5252,30 +6106,41 @@ impl StudioAppView {
                 self.ensure_motion_frame(cx);
             }
             HitAction::HeroTypeIdea => {
+                self.discard_unsaved_draft_if_empty();
                 self.idea_draft.clear();
                 self.idea_style = StylePreset::LiquidOrb;
-                let proj = store::create_from_idea_fast("", StylePreset::LiquidOrb);
+                // Deferred in-memory draft — immediately focuses keyboard so typing starts on tap 1!
+                let proj = store::build_from_idea("", StylePreset::LiquidOrb);
                 let id = proj.id.clone();
+                self.unsaved_draft_id = Some(id.clone());
                 self.projects.insert(0, proj);
                 self.screen = Screen::Workspace { project_id: id };
                 self.reset_scroll();
                 self.invalidate_caches();
-                self.editing_idea = false;
+                self.input_focus = InputFocus::Idea;
+                cx.show_text_ime(self.area, dvec2(40.0, 200.0));
             }
             HitAction::OpenTemplate(tpl_id) => {
+                self.discard_unsaved_draft_if_empty();
                 let default_var = templates::find_style_variant(tpl_id, None).map(|v| v.id);
-                self.editing_idea = false;
+                self.opened_from_my_work = false;
+                self.input_focus = InputFocus::None;
+                self.template_prompt_draft.clear();
                 self.pending_delete_id = None;
                 cx.hide_text_ime();
                 self.preview_step = 0;
                 self.preview_tab = 0;
                 self.preview_detail = None;
                 self.preview_filter = 0;
+                self.focus_running = false;
+                self.focus_remaining_secs = 25 * 60;
+                self.focus_last_tick = None;
                 self.screen = Screen::TemplatePreview {
                     template_id: tpl_id,
                     style_variant: default_var,
                 };
                 self.reset_scroll();
+                self.trigger_page_anim(cx, 18.0);
             }
             HitAction::MakeAppFromTemplate => {
                 if let Screen::TemplatePreview {
@@ -5283,21 +6148,116 @@ impl StudioAppView {
                     style_variant,
                 } = self.screen.clone()
                 {
-                    let proj =
+                    let mut proj =
                         store::create_from_template_custom_fast(template_id, style_variant, None);
+                    if self.template_preview_locale != "en" {
+                        proj.locale = self.template_preview_locale.clone();
+                        proj.title = templates::localized_template_title(
+                            proj.template_id.as_deref(),
+                            &proj.title,
+                            &proj.locale,
+                        );
+                        store::write_project_files_async(proj.clone());
+                    }
                     let id = proj.id.clone();
                     let title = proj.title.clone();
                     self.idea_draft = proj.idea.clone();
                     self.idea_style = proj.style;
+                    self.input_focus = InputFocus::None;
+                    cx.hide_text_ime();
                     self.projects.insert(0, proj);
                     self.screen = Screen::Workspace { project_id: id };
                     self.preview_detail = None;
                     self.reset_scroll();
                     self.invalidate_caches();
+                    self.trigger_style_flash(cx, rgb(0x10, 0xB9, 0x81));
                     self.show_toast(cx, format!("Created \"{title}\" \u{00b7} Added to My Work"), false);
                 }
             }
+            HitAction::ToggleTemplateLocale => {
+                self.template_preview_locale = if self.template_preview_locale == "en" {
+                    "bilingual".to_string()
+                } else {
+                    "en".to_string()
+                };
+                self.trigger_style_flash(cx, rgb(0x0E, 0xA5, 0xE9));
+                let msg = if self.template_preview_locale == "en" {
+                    "Preview language: English"
+                } else {
+                    "Preview language: 中文 / EN"
+                };
+                self.show_toast(cx, msg, false);
+            }
+            HitAction::FocusTemplatePrompt => {
+                self.input_focus = InputFocus::TemplatePrompt;
+                cx.show_text_ime(self.area, dvec2(40.0, 520.0));
+            }
+            HitAction::SubmitTemplatePrompt => {
+                let text = self.template_prompt_draft.trim().to_string();
+                self.input_focus = InputFocus::None;
+                cx.hide_text_ime();
+                if text.is_empty() {
+                    self.execute_action(cx, HitAction::MakeAppFromTemplate);
+                    return;
+                }
+                self.template_prompt_draft.clear();
+                if let Screen::TemplatePreview {
+                    template_id,
+                    style_variant,
+                } = self.screen.clone()
+                {
+                    let mut proj = store::create_from_template_custom_fast(
+                        template_id,
+                        style_variant,
+                        Some(&text),
+                    );
+                    if proj.locale == "en" && self.template_preview_locale != "en" {
+                        proj.locale = self.template_preview_locale.clone();
+                        store::write_project_files_async(proj.clone());
+                    }
+                    let id = proj.id.clone();
+                    let title = proj.title.clone();
+                    self.idea_draft = proj.idea.clone();
+                    self.idea_style = proj.style;
+                    let prompt = format!(
+                        "Build a new app \"{}\" from the {} template based on user request: {}",
+                        proj.title, template_id, text
+                    );
+                    let (toast_msg, is_err, started_ai) =
+                        match store::dispatch_ai_refinement(&mut proj, &prompt) {
+                            Ok(out) => (
+                                format!("Created \"{title}\" \u{00b7} {}", out.summary),
+                                false,
+                                out.ai_dispatched,
+                            ),
+                            Err(err) => (
+                                format!("Created \"{title}\" \u{00b7} {err}"),
+                                true,
+                                false,
+                            ),
+                        };
+                    self.projects.insert(0, proj);
+                    self.screen = Screen::Workspace { project_id: id.clone() };
+                    self.preview_detail = None;
+                    self.reset_scroll();
+                    self.invalidate_caches();
+                    if started_ai {
+                        self.ai_build_started = Some(Instant::now());
+                        self.ai_build_project_id = Some(id.clone());
+                        if self.ai_error_project_id.as_deref() == Some(id.as_str()) {
+                            self.ai_error_project_id = None;
+                        }
+                        self.last_ai_prompt = Some((id, prompt));
+                        self.ensure_motion_frame(cx);
+                    } else if is_err {
+                        self.ai_error_project_id = Some(id);
+                    }
+                    self.show_toast(cx, toast_msg, is_err);
+                }
+            }
             HitAction::TemplateSpeak => {
+                self.input_focus = InputFocus::None;
+                cx.hide_text_ime();
                 if let Screen::TemplatePreview {
                     template_id,
                     style_variant,
@@ -5321,7 +6281,13 @@ impl StudioAppView {
                 voice_input::cancel(cx);
             }
             HitAction::OpenProject(id) => {
+                self.discard_unsaved_draft_if_empty();
+                self.opened_from_my_work = matches!(self.screen, Screen::MyWork);
                 self.pending_delete_id = None;
+                self.input_focus = InputFocus::None;
+                self.selected_preflight_idx = None;
+                self.code_page = 0;
+                cx.hide_text_ime();
                 if let Some(p) = self.projects.iter().find(|p| p.id == id).cloned() {
                     self.idea_draft = p.idea.clone();
                     self.idea_style = p.style;
@@ -5329,24 +6295,44 @@ impl StudioAppView {
                     self.preview_tab = 0;
                     self.preview_detail = None;
                     self.preview_filter = 0;
+                    self.focus_running = false;
+                    self.focus_remaining_secs = 25 * 60;
+                    self.focus_last_tick = None;
                     self.screen = Screen::Workspace { project_id: id };
                     self.reset_scroll();
                     self.invalidate_caches();
+                    self.trigger_screen_anim(cx, 16.0);
                 }
             }
             HitAction::LaunchInstalled(app_id) => {
                 store::request_shell_action(ShellAction::LaunchApp(app_id));
             }
             HitAction::BackToHome => {
-                self.editing_idea = false;
+                self.discard_unsaved_draft_if_empty();
+                self.input_focus = InputFocus::None;
                 cx.hide_text_ime();
                 self.reset_scroll();
                 self.screen = Screen::Home;
+                self.trigger_screen_anim(cx, -14.0);
+                self.trigger_micro_fx(cx, 650);
             }
             HitAction::SetStage(stage) => {
-                self.editing_idea = false;
+                self.input_focus = InputFocus::None;
+                self.selected_preflight_idx = None;
                 cx.hide_text_ime();
-                if let Some(p) = self.current_project_mut() {
+                if matches!(self.screen, Screen::PublishOverview) {
+                    if let Some(idx) = self.selected_publish_project_idx() {
+                        let pid = self.projects[idx].id.clone();
+                        self.projects[idx].stage = stage;
+                        self.projects[idx].updated_at = store::now_secs();
+                        store::save_project_async(self.projects[idx].clone());
+                        if matches!(stage, ProjectStage::Idea | ProjectStage::Develop) {
+                            self.idea_draft = self.projects[idx].idea.clone();
+                            self.idea_style = self.projects[idx].style;
+                            self.screen = Screen::Workspace { project_id: pid };
+                        }
+                    }
+                } else if let Some(p) = self.current_project_mut() {
                     p.stage = stage;
                     p.updated_at = store::now_secs();
                     store::save_project_async(p.clone());
@@ -5355,21 +6341,33 @@ impl StudioAppView {
             }
             HitAction::SelectStyle(style) => {
                 self.idea_style = style;
+                let unsaved_id = self.unsaved_draft_id.clone();
                 if let Some(p) = self.current_project_mut() {
                     p.style = style;
                     p.updated_at = store::now_secs();
-                    store::write_project_files_async(p.clone());
+                    if unsaved_id.as_deref() != Some(p.id.as_str()) {
+                        store::write_project_files_async(p.clone());
+                    }
                 }
                 self.invalidate_caches();
+                self.trigger_micro_fx(cx, 160);
             }
             HitAction::SelectVariant(variant_id) => {
+                let mut flash_col = rgb(0x0E, 0xA5, 0xE9);
+                let resolved_arch = self
+                    .current_project()
+                    .map(|p| self.preview_archetype(p))
+                    .unwrap_or("auraflow");
                 let toast_msg = if let Some(p) = self.current_project_mut() {
-                    let tid = p.template_id.clone().unwrap_or_else(|| "auraflow".to_string());
+                    if p.template_id.is_none() {
+                        p.template_id = Some(resolved_arch.to_string());
+                    }
                     p.style_variant = Some(variant_id.to_string());
                     p.updated_at = store::now_secs();
-                    let title = if let Some(v) = templates::find_style_variant(&tid, Some(variant_id)) {
+                    let title = if let Some(v) = templates::find_style_variant(resolved_arch, Some(variant_id)) {
+                        flash_col = rgb(v.accent_a.0, v.accent_a.1, v.accent_a.2);
                         p.ux_score = v.judge_score;
-                        p.last_status = format!("Style: {} (Judge {}/100)", v.title, v.judge_score);
+                        p.last_status = format!("Style: {} ({}/100 Craft)", v.title, v.judge_score);
                         format!("{} ({}/100)", v.title, v.judge_score)
                     } else {
                         variant_id.to_string()
@@ -5380,8 +6378,9 @@ impl StudioAppView {
                     None
                 };
                 self.invalidate_caches();
+                self.trigger_style_flash(cx, flash_col);
                 if let Some(msg) = toast_msg {
-                    self.show_toast(cx, format!("Switched UX style: {msg}"), false);
+                    self.show_toast(cx, format!("Style: {msg}"), false);
                 }
             }
             HitAction::FocusIdeaInput => {
@@ -5390,23 +6389,25 @@ impl StudioAppView {
                         self.idea_draft = p.idea.clone();
                     }
                 }
-                self.editing_idea = true;
+                self.input_focus = InputFocus::Idea;
                 cx.show_text_ime(self.area, dvec2(40.0, 200.0));
             }
             HitAction::FinishIdeaEdit => {
-                self.editing_idea = false;
+                self.input_focus = InputFocus::None;
                 cx.hide_text_ime();
                 let draft = self.idea_draft.trim().to_string();
+                let style = self.idea_style;
                 if !draft.is_empty() {
+                    self.unsaved_draft_id = None;
                     if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
+                        store::recompute_project_from_idea(p, &draft, style);
                         store::write_project_files_async(p.clone());
                     }
                     self.invalidate_caches();
                 }
             }
             HitAction::IdeaSpeak => {
-                self.editing_idea = false;
+                self.input_focus = InputFocus::None;
                 cx.hide_text_ime();
                 voice_input::start(cx, VoiceTarget::StudioIdea);
                 self.ensure_motion_frame(cx);
@@ -5419,17 +6420,25 @@ impl StudioAppView {
                 voice_input::cancel(cx);
             }
             HitAction::BuildFromIdea => {
-                self.editing_idea = false;
+                self.input_focus = InputFocus::None;
                 cx.hide_text_ime();
                 let draft = self.idea_draft.trim().to_string();
                 let style = self.idea_style;
-                let mut toast_msg = "Building app with live GPU shader preview".to_string();
+                let mut toast_msg = "Built live app preview \u{2713}".to_string();
+                let mut is_err = false;
                 let mut started_ai = false;
+                let mut built_id = None;
+                let mut sent_prompt = None;
+                self.unsaved_draft_id = None;
                 if let Some(p) = self.current_project_mut() {
                     if !draft.is_empty() {
-                        p.idea = draft.clone();
+                        store::recompute_project_from_idea(p, &draft, style);
+                    } else {
+                        p.style = style;
+                        if p.title == "New App" {
+                            p.title = "My Studio App".to_string();
+                        }
                     }
-                    p.style = style;
                     p.stage = ProjectStage::Develop;
                     store::write_project_files_async(p.clone());
                     if !p.idea.is_empty() {
@@ -5442,9 +6451,14 @@ impl StudioAppView {
                             Ok(outcome) => {
                                 started_ai = outcome.ai_dispatched;
                                 toast_msg = outcome.summary;
+                                if started_ai {
+                                    built_id = Some(p.id.clone());
+                                    sent_prompt = Some(prompt);
+                                }
                             }
                             Err(err) => {
                                 toast_msg = err;
+                                is_err = true;
                             }
                         }
                     }
@@ -5453,9 +6467,18 @@ impl StudioAppView {
                 self.invalidate_caches();
                 if started_ai {
                     self.ai_build_started = Some(Instant::now());
+                    self.ai_build_project_id = built_id.clone();
+                    if self.ai_error_project_id == built_id {
+                        self.ai_error_project_id = None;
+                    }
+                    if let (Some(pid), Some(pr)) = (built_id, sent_prompt) {
+                        self.last_ai_prompt = Some((pid, pr));
+                    }
                     self.ensure_motion_frame(cx);
+                } else if is_err {
+                    self.ai_error_project_id = self.current_project().map(|p| p.id.clone());
                 }
-                self.show_toast(cx, toast_msg, false);
+                self.show_toast(cx, toast_msg, is_err);
             }
             HitAction::RollbackVersion => {
                 let res = self.current_project_mut().map(store::rollback_snapshot);
@@ -5467,6 +6490,81 @@ impl StudioAppView {
                     }
                 }
             }
+            HitAction::FocusRenameTitle => {
+                let cur_title = if matches!(self.screen, Screen::PublishOverview) {
+                    self.selected_publish_project_idx()
+                        .map(|i| self.projects[i].title.clone())
+                } else {
+                    self.current_project().map(|p| p.title.clone())
+                };
+                if let Some(title) = cur_title {
+                    self.rename_draft = title;
+                    self.input_focus = InputFocus::RenameTitle;
+                    cx.show_text_ime(self.area, dvec2(60.0, 90.0));
+                }
+            }
+            HitAction::SubmitRenameTitle => {
+                let new_title = self.rename_draft.trim().to_string();
+                self.input_focus = InputFocus::None;
+                cx.hide_text_ime();
+                let renamed = if matches!(self.screen, Screen::PublishOverview) {
+                    self.selected_publish_project_idx()
+                        .is_some_and(|i| store::rename_project(&mut self.projects[i], &new_title))
+                } else {
+                    self.current_project_mut()
+                        .is_some_and(|p| store::rename_project(p, &new_title))
+                };
+                if renamed {
+                    self.invalidate_caches();
+                    self.show_toast(cx, format!("Renamed app to \"{new_title}\""), false);
+                }
+            }
+            HitAction::FocusRefineInput => {
+                self.input_focus = InputFocus::RefineDock;
+                cx.show_text_ime(self.area, dvec2(40.0, 520.0));
+            }
+            HitAction::SubmitRefineInput => {
+                let text = self.refine_draft.trim().to_string();
+                self.input_focus = InputFocus::None;
+                cx.hide_text_ime();
+                if text.is_empty() {
+                    return;
+                }
+                self.refine_draft.clear();
+                let mut built_id = None;
+                let outcome = self.current_project_mut().map(|p| {
+                    built_id = Some(p.id.clone());
+                    store::dispatch_ai_refinement(p, &text)
+                });
+                self.invalidate_caches();
+                if let Some(res) = outcome {
+                    match res {
+                        Ok(out) => {
+                            self.trigger_style_flash(cx, rgb(0x38, 0xBD, 0xF8));
+                            self.show_toast(cx, out.summary, false);
+                            if out.ai_dispatched {
+                                self.ai_build_started = Some(Instant::now());
+                                self.ai_build_project_id = built_id.clone();
+                                if self.ai_error_project_id == built_id {
+                                    self.ai_error_project_id = None;
+                                }
+                                if let Some(pid) = built_id {
+                                    self.last_ai_prompt = Some((pid, text));
+                                }
+                                self.ensure_motion_frame(cx);
+                            }
+                        }
+                        Err(e) => {
+                            self.ai_error_project_id = built_id;
+                            self.show_toast(cx, e, true);
+                        }
+                    }
+                }
+            }
+            HitAction::CancelTextInput => {
+                self.input_focus = InputFocus::None;
+                cx.hide_text_ime();
+            }
             HitAction::TogglePreviewFocus => {
                 self.preview_focus_orb = !self.preview_focus_orb;
             }
@@ -5477,15 +6575,77 @@ impl StudioAppView {
                     self.preview_step = self.preview_step.wrapping_add(delta);
                 }
                 self.preview_focus_orb = false;
+                self.trigger_micro_fx(cx, 160);
+            }
+            HitAction::LogPreviewExpense(amt, cat_idx) => {
+                let entry = match cat_idx {
+                    0 => {
+                        self.preview_ledger_dining = self.preview_ledger_dining.saturating_add(amt);
+                        ("Coffee Shop", "精品咖啡", "Dining", "餐饮咖啡", amt)
+                    }
+                    1 => {
+                        self.preview_ledger_dining = self.preview_ledger_dining.saturating_add(amt);
+                        ("Quick Lunch", "快捷午餐", "Dining", "餐饮美食", amt)
+                    }
+                    _ => {
+                        self.preview_ledger_transit = self.preview_ledger_transit.saturating_add(amt);
+                        ("City Transit", "城市交通", "Transit", "交通出行", amt)
+                    }
+                };
+                self.preview_ledger_entries.insert(0, entry);
+                self.preview_ledger_entries.truncate(6);
+                self.trigger_style_flash(cx, rgb(0x10, 0xB9, 0x81));
+                let zh = self.current_project().is_some_and(|p| p.is_chinese())
+                    || (matches!(self.screen, Screen::TemplatePreview { .. })
+                        && self.template_preview_locale != "en");
+                let msg = if zh {
+                    format!("已记一笔：{}\u{00a5}{amt}", entry.1)
+                } else {
+                    format!("Logged {} · +${amt}", entry.0)
+                };
+                self.show_toast(cx, msg, false);
+            }
+            HitAction::SetFocusPreset(idx) => {
+                self.preview_step = idx % 3;
+                let mins = match idx % 3 {
+                    1 => 15,
+                    2 => 50,
+                    _ => 25,
+                };
+                self.focus_running = false;
+                self.focus_remaining_secs = mins * 60;
+                self.focus_last_tick = None;
+                self.trigger_micro_fx(cx, 180);
+            }
+            HitAction::ToggleFocusTimer => {
+                self.focus_running = !self.focus_running;
+                if self.focus_running {
+                    if self.focus_remaining_secs == 0 {
+                        self.focus_remaining_secs = 25 * 60;
+                    }
+                    self.focus_last_tick = Some(Instant::now());
+                    self.ensure_motion_frame(cx);
+                } else {
+                    self.focus_last_tick = None;
+                }
             }
             HitAction::SetPreviewTab(tab) => {
-                self.preview_tab = tab.min(3);
+                let old_tab = self.preview_tab;
+                let new_tab = tab.min(3);
+                self.preview_tab = new_tab;
                 self.preview_detail = None;
                 if matches!(
                     self.screen,
                     Screen::FullScreenPreview { .. } | Screen::TemplatePreview { .. }
                 ) {
                     self.reset_scroll();
+                }
+                if new_tab != old_tab {
+                    let dir = if new_tab > old_tab { 18.0 } else { -18.0 };
+                    self.trigger_page_anim(cx, dir);
+                }
+                if self.is_auraflow_breathe_visible() {
+                    self.ensure_motion_frame(cx);
                 }
             }
             HitAction::OpenPreviewDetail(idx) => {
@@ -5496,6 +6656,7 @@ impl StudioAppView {
                 ) {
                     self.reset_scroll();
                 }
+                self.trigger_page_anim(cx, 22.0);
             }
             HitAction::ClosePreviewDetail => {
                 self.preview_detail = None;
@@ -5505,18 +6666,24 @@ impl StudioAppView {
                 ) {
                     self.reset_scroll();
                 }
+                self.trigger_page_anim(cx, -14.0);
             }
             HitAction::TogglePreviewCheck(bit) => {
                 self.preview_checked ^= 1u32 << (bit & 31);
             }
             HitAction::SetPreviewFilter(idx) => {
+                let dir = if idx >= self.preview_filter { 10.0 } else { -10.0 };
                 self.preview_filter = idx;
+                self.trigger_page_anim(cx, dir);
             }
             HitAction::SetPreviewStep(step_val) => {
+                let dir = if step_val >= self.preview_step { 10.0 } else { -10.0 };
                 self.preview_step = step_val;
+                self.trigger_page_anim(cx, dir);
             }
             HitAction::SelectPreviewCity(step_val) => {
                 self.preview_step = step_val;
+                self.preview_filter = (step_val as usize) % 4;
                 self.preview_tab = 0;
                 self.preview_detail = None;
                 if matches!(
@@ -5525,13 +6692,15 @@ impl StudioAppView {
                 ) {
                     self.reset_scroll();
                 }
+                self.trigger_page_anim(cx, -16.0);
             }
             HitAction::FullScreenPreview => {
                 if let Screen::Workspace { project_id } = self.screen.clone() {
-                    self.editing_idea = false;
+                    self.input_focus = InputFocus::None;
                     cx.hide_text_ime();
                     self.screen = Screen::FullScreenPreview { project_id };
                     self.reset_scroll();
+                    self.trigger_page_anim(cx, 16.0);
                 }
             }
             HitAction::ExitFullScreenToTemplates => {
@@ -5548,19 +6717,34 @@ impl StudioAppView {
                 ) {
                     voice_input::cancel(cx);
                 }
-                self.editing_idea = false;
+                self.input_focus = InputFocus::None;
                 cx.hide_text_ime();
                 self.preview_detail = None;
+                self.focus_running = false;
                 self.reset_scroll();
-                self.screen = Screen::Home;
+                if self.opened_from_my_work {
+                    self.opened_from_my_work = false;
+                    self.screen = Screen::MyWork;
+                    self.trigger_screen_anim(cx, -14.0);
+                } else {
+                    self.screen = Screen::Home;
+                    self.trigger_screen_anim(cx, -14.0);
+                    self.trigger_micro_fx(cx, 650);
+                }
             }
             HitAction::ExitFullScreenToEditor => {
                 if let Screen::FullScreenPreview { project_id } = self.screen.clone() {
                     self.screen = Screen::Workspace { project_id };
                     self.reset_scroll();
+                    self.trigger_screen_anim(cx, -14.0);
                 }
             }
             HitAction::CyclePreviewStyle => {
+                let mut flash_col = rgb(0x0E, 0xA5, 0xE9);
+                let resolved_arch = self
+                    .current_project()
+                    .map(|p| self.preview_archetype(p))
+                    .unwrap_or("auraflow");
                 let toast_msg = if let Screen::TemplatePreview {
                     template_id,
                     style_variant,
@@ -5572,6 +6756,7 @@ impl StudioAppView {
                             .and_then(|vid| variants.iter().position(|v| v.id == vid))
                             .unwrap_or(0);
                         let next = &variants[(cur_idx + 1) % variants.len()];
+                        flash_col = rgb(next.accent_a.0, next.accent_a.1, next.accent_a.2);
                         self.screen = Screen::TemplatePreview {
                             template_id,
                             style_variant: Some(next.id),
@@ -5581,8 +6766,10 @@ impl StudioAppView {
                         None
                     }
                 } else if let Some(p) = self.current_project_mut() {
-                    let tid = p.template_id.clone().unwrap_or_else(|| "auraflow".to_string());
-                    let variants = templates::styles_for_template(&tid);
+                    if p.template_id.is_none() {
+                        p.template_id = Some(resolved_arch.to_string());
+                    }
+                    let variants = templates::styles_for_template(resolved_arch);
                     if !variants.is_empty() {
                         let cur_idx = p
                             .style_variant
@@ -5590,10 +6777,11 @@ impl StudioAppView {
                             .and_then(|vid| variants.iter().position(|v| v.id == vid))
                             .unwrap_or(0);
                         let next = &variants[(cur_idx + 1) % variants.len()];
+                        flash_col = rgb(next.accent_a.0, next.accent_a.1, next.accent_a.2);
                         p.style_variant = Some(next.id.to_string());
                         p.ux_score = next.judge_score;
                         p.updated_at = store::now_secs();
-                        p.last_status = format!("Style: {} (Judge {}/100)", next.title, next.judge_score);
+                        p.last_status = format!("Style: {} ({}/100 Craft)", next.title, next.judge_score);
                         store::write_project_files_async(p.clone());
                         Some(format!("{} ({}/100)", next.title, next.judge_score))
                     } else {
@@ -5603,6 +6791,7 @@ impl StudioAppView {
                     None
                 };
                 self.invalidate_caches();
+                self.trigger_style_flash(cx, flash_col);
                 if let Some(msg) = toast_msg {
                     self.show_toast(cx, format!("Style: {msg}"), false);
                 }
@@ -5611,19 +6800,26 @@ impl StudioAppView {
                 let instruction = if chip == "中文 / EN" {
                     "中文 / EN".to_string()
                 } else {
-                    let focus = if self.preview_focus_orb { "Hero Orb" } else { "Quick Actions" };
+                    let focus = if self.preview_focus_orb { "Hero" } else { "Quick Actions" };
                     format!("Refine {focus}: make it {chip}")
                 };
-                let outcome = self
-                    .current_project_mut()
-                    .map(|p| store::dispatch_ai_refinement(p, &instruction));
+                let mut built_id = None;
+                let outcome = self.current_project_mut().map(|p| {
+                    built_id = Some(p.id.clone());
+                    store::dispatch_ai_refinement(p, &instruction)
+                });
                 self.invalidate_caches();
                 if let Some(res) = outcome {
                     match res {
                         Ok(out) => {
+                            self.trigger_style_flash(cx, rgb(0x38, 0xBD, 0xF8));
                             self.show_toast(cx, out.summary, false);
                             if out.ai_dispatched {
                                 self.ai_build_started = Some(Instant::now());
+                                self.ai_build_project_id = built_id.clone();
+                                if let Some(pid) = built_id {
+                                    self.last_ai_prompt = Some((pid, instruction));
+                                }
                                 self.ensure_motion_frame(cx);
                             }
                         }
@@ -5632,6 +6828,8 @@ impl StudioAppView {
                 }
             }
             HitAction::RefineSpeak => {
+                self.input_focus = InputFocus::None;
+                cx.hide_text_ime();
                 if let Some(p) = self.current_project() {
                     voice_input::start(
                         cx,
@@ -5652,6 +6850,14 @@ impl StudioAppView {
             }
             HitAction::ToggleCodeDrawer => {
                 self.code_drawer_open = !self.code_drawer_open;
+                self.code_page = 0;
+            }
+            HitAction::CodeDrawerPage(delta) => {
+                if delta < 0 {
+                    self.code_page = self.code_page.saturating_sub((-delta) as usize);
+                } else {
+                    self.code_page = self.code_page.saturating_add(delta as usize);
+                }
             }
             HitAction::OpenAssistant => {
                 store::request_shell_action(ShellAction::OpenAssistant);
@@ -5662,17 +6868,84 @@ impl StudioAppView {
             HitAction::StopAiBuild => {
                 crate::system_chat::interrupt();
                 self.ai_build_started = None;
+                self.ai_build_project_id = None;
                 self.show_toast(cx, "AI build paused", false);
+            }
+            HitAction::RetryAiBuild => {
+                let target_pid = self
+                    .current_project()
+                    .map(|p| p.id.clone())
+                    .or_else(|| self.last_ai_prompt.as_ref().map(|(id, _)| id.clone()));
+                if let Some(pid) = target_pid {
+                    let retry_prompt = self
+                        .last_ai_prompt
+                        .as_ref()
+                        .filter(|(id, _)| id == &pid)
+                        .map(|(_, pr)| pr.clone())
+                        .unwrap_or_else(|| {
+                            self.projects
+                                .iter()
+                                .find(|p| p.id == pid)
+                                .map(|p| format!("Build and verify {}", p.title))
+                                .unwrap_or_else(|| "Polish and verify this app".to_string())
+                        });
+                    if let Some(p) = self.projects.iter_mut().find(|p| p.id == pid) {
+                        match store::dispatch_ai_refinement(p, &retry_prompt) {
+                            Ok(out) => {
+                                self.invalidate_caches();
+                                if out.ai_dispatched {
+                                    self.ai_build_started = Some(Instant::now());
+                                    self.ai_build_project_id = Some(pid.clone());
+                                    if self.ai_error_project_id.as_deref() == Some(pid.as_str()) {
+                                        self.ai_error_project_id = None;
+                                    }
+                                    self.ensure_motion_frame(cx);
+                                }
+                                self.show_toast(cx, out.summary, false);
+                            }
+                            Err(e) => {
+                                self.ai_error_project_id = Some(pid);
+                                self.show_toast(cx, e, true);
+                            }
+                        }
+                    }
+                }
+            }
+            HitAction::OpenBuildingProject => {
+                if let Some(pid) = self.ai_build_project_id.clone() {
+                    if let Some(p) = self.projects.iter().find(|p| p.id == pid).cloned() {
+                        self.idea_draft = p.idea.clone();
+                        self.idea_style = p.style;
+                        self.input_focus = InputFocus::None;
+                        cx.hide_text_ime();
+                        self.screen = Screen::Workspace { project_id: pid };
+                        self.reset_scroll();
+                    }
+                } else {
+                    store::request_shell_action(ShellAction::OpenAssistant);
+                }
             }
             HitAction::NextBuildTip => {
                 self.build_tip_idx = self.build_tip_idx.wrapping_add(1);
             }
+            HitAction::SelectPublishProject(pid) => {
+                self.publish_project_id = Some(pid);
+                self.selected_preflight_idx = None;
+                self.trigger_screen_anim(cx, 12.0);
+            }
+            HitAction::SelectPreflightCheck(idx) => {
+                if self.selected_preflight_idx == Some(idx) {
+                    self.selected_preflight_idx = None;
+                } else {
+                    self.selected_preflight_idx = Some(idx);
+                }
+            }
             HitAction::InstallToHome => {
                 let target_idx = match &self.screen {
-                    Screen::Workspace { project_id } => {
+                    Screen::Workspace { project_id } | Screen::FullScreenPreview { project_id } => {
                         self.projects.iter().position(|p| p.id == *project_id)
                     }
-                    Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
+                    Screen::PublishOverview => self.selected_publish_project_idx(),
                     _ => None,
                 };
                 if let Some(idx) = target_idx {
@@ -5688,10 +6961,10 @@ impl StudioAppView {
             }
             HitAction::ShareQrPack => {
                 let target_idx = match &self.screen {
-                    Screen::Workspace { project_id } => {
+                    Screen::Workspace { project_id } | Screen::FullScreenPreview { project_id } => {
                         self.projects.iter().position(|p| p.id == *project_id)
                     }
-                    Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
+                    Screen::PublishOverview => self.selected_publish_project_idx(),
                     _ => None,
                 };
                 if let Some(idx) = target_idx {
@@ -5709,10 +6982,10 @@ impl StudioAppView {
             }
             HitAction::PublishToAppHub => {
                 let target_idx = match &self.screen {
-                    Screen::Workspace { project_id } => {
+                    Screen::Workspace { project_id } | Screen::FullScreenPreview { project_id } => {
                         self.projects.iter().position(|p| p.id == *project_id)
                     }
-                    Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
+                    Screen::PublishOverview => self.selected_publish_project_idx(),
                     _ => None,
                 };
                 if let Some(idx) = target_idx {
@@ -5722,7 +6995,7 @@ impl StudioAppView {
                             self.invalidate_caches();
                             self.show_toast(
                                 cx,
-                                format!("{title} passed Pre-Flight & queued for App Hub \u{2713}"),
+                                format!("{title} passed checks & queued for App Hub \u{2713}"),
                                 false,
                             );
                         }
@@ -5754,6 +7027,15 @@ impl StudioAppView {
                     .map(|p| p.title.clone())
                     .unwrap_or_else(|| "Project".to_string());
                 self.pending_delete_id = None;
+                if self.publish_project_id.as_deref() == Some(id.as_str()) {
+                    self.publish_project_id = None;
+                }
+                if self.ai_build_project_id.as_deref() == Some(id.as_str()) {
+                    self.ai_build_project_id = None;
+                }
+                if self.ai_error_project_id.as_deref() == Some(id.as_str()) {
+                    self.ai_error_project_id = None;
+                }
                 store::delete_project_async(id.clone());
                 self.projects.retain(|p| p.id != id);
                 self.invalidate_caches();
@@ -5774,38 +7056,71 @@ impl StudioAppView {
             .find(|(r, _)| contains(*r, pos))
             .map(|(_, a)| a.clone())
     }
+
+    fn hit_rect_at(&self, pos: Vec2d) -> Option<Rect> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(r, _)| contains(*r, pos))
+            .map(|(r, _)| *r)
+    }
 }
 
-fn wrap_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
+fn char_display_width(ch: char) -> usize {
+    let cp = ch as u32;
+    if (0x1100..=0x115F).contains(&cp)
+        || (0x2E80..=0xA4CF).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE10..=0xFE6F).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0x20000..=0x2FFFD).contains(&cp)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn wrap_lines(text: &str, max_cols: usize, max_lines: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
+    let mut cur_cols = 0usize;
     for ch in text.chars() {
         if ch == '\n' {
             lines.push(std::mem::take(&mut cur));
+            cur_cols = 0;
             if lines.len() >= max_lines {
                 return lines;
             }
             continue;
         }
-        cur.push(ch);
-        if cur.chars().count() >= max_chars {
+        let cw = char_display_width(ch);
+        if cur_cols + cw > max_cols && !cur.is_empty() {
             if let Some(sp) = cur.rfind(' ') {
-                if sp > max_chars / 2 {
+                let prefix_cols: usize = cur[..sp].chars().map(char_display_width).sum();
+                if prefix_cols > max_cols / 2 {
                     let tail = cur[sp + 1..].to_string();
                     cur.truncate(sp);
                     lines.push(cur);
                     cur = tail;
+                    cur_cols = cur.chars().map(char_display_width).sum();
                     if lines.len() >= max_lines {
                         return lines;
                     }
+                    cur.push(ch);
+                    cur_cols += cw;
                     continue;
                 }
             }
             lines.push(std::mem::take(&mut cur));
+            cur_cols = 0;
             if lines.len() >= max_lines {
                 return lines;
             }
         }
+        cur.push(ch);
+        cur_cols += cw;
     }
     if !cur.is_empty() && lines.len() < max_lines {
         lines.push(cur);
@@ -5844,18 +7159,45 @@ impl Widget for StudioAppView {
                 }
                 self.ensure_motion_frame(cx);
             } else if self.ai_build_started.take().is_some() {
-                if let Some(p) = self.current_project_mut() {
-                    if let Some(synced_msg) = store::sync_project_from_agent(p) {
+                let built_id = self.ai_build_project_id.take();
+                let target_idx = built_id
+                    .as_deref()
+                    .and_then(|bid| self.projects.iter().position(|p| p.id == bid))
+                    .or_else(|| match &self.screen {
+                        Screen::Workspace { project_id }
+                        | Screen::FullScreenPreview { project_id } => {
+                            self.projects.iter().position(|p| p.id == *project_id)
+                        }
+                        _ => None,
+                    });
+                if let Some(idx) = target_idx {
+                    let pid = self.projects[idx].id.clone();
+                    let title = self.projects[idx].title.clone();
+                    let badge = self.agent_build_badge();
+                    if let Some(synced_msg) = store::sync_project_from_agent(&mut self.projects[idx]) {
                         self.invalidate_caches();
-                        self.show_toast(cx, format!("{synced_msg} \u{00b7} Tap Run App \u{25b6}"), false);
+                        if self.ai_error_project_id.as_deref() == Some(pid.as_str()) {
+                            self.ai_error_project_id = None;
+                        }
+                        self.celebrate_build = Some((pid, Instant::now()));
+                        self.trigger_micro_fx(cx, 600);
+                        self.show_toast(cx, format!("{synced_msg} \u{00b7} Tap Run \u{25b6}"), false);
+                    } else if badge.error_notice.is_some() {
+                        self.ai_error_project_id = Some(pid);
+                        self.show_toast(cx, format!("{title}: AI hit an issue \u{00b7} Tap Retry or AI Log"), true);
                     } else {
-                        self.show_toast(cx, "AI finished \u{00b7} Tap AI Log or Run App \u{25b6}", false);
+                        if self.ai_error_project_id.as_deref() == Some(pid.as_str()) {
+                            self.ai_error_project_id = None;
+                        }
+                        self.celebrate_build = Some((pid, Instant::now()));
+                        self.trigger_micro_fx(cx, 600);
+                        self.show_toast(cx, format!("{title} build finished \u{00b7} Tap Run \u{25b6}"), false);
                     }
                 }
             } else if let Some(p) = self.current_project_mut() {
                 if let Some(synced_msg) = store::sync_project_from_agent(p) {
                     self.invalidate_caches();
-                    self.show_toast(cx, format!("{synced_msg} \u{00b7} Tap Run App \u{25b6}"), false);
+                    self.show_toast(cx, format!("{synced_msg} \u{00b7} Tap Run \u{25b6}"), false);
                 }
             }
             cx.redraw_area(self.area);
@@ -5866,10 +7208,10 @@ impl Widget for StudioAppView {
             match target {
                 VoiceTarget::StudioIdea => {
                     self.idea_draft = text.clone();
+                    self.unsaved_draft_id = None;
+                    let style = self.idea_style;
                     if let Some(p) = self.current_project_mut() {
-                        p.idea = text.clone();
-                        p.title = store::extract_title_from_template_prompt(&text, &p.title);
-                        p.updated_at = store::now_secs();
+                        store::recompute_project_from_idea(p, &text, style);
                         let _ = store::apply_instant_refinement(p, &text);
                         store::write_project_files_async(p.clone());
                     }
@@ -5886,6 +7228,10 @@ impl Widget for StudioAppView {
                         style_variant.as_deref(),
                         Some(&text),
                     );
+                    if proj.locale == "en" && self.template_preview_locale != "en" {
+                        proj.locale = self.template_preview_locale.clone();
+                        store::write_project_files_async(proj.clone());
+                    }
                     let id = proj.id.clone();
                     let title = proj.title.clone();
                     self.idea_draft = proj.idea.clone();
@@ -5902,18 +7248,25 @@ impl Widget for StudioAppView {
                         ),
                         Err(err) => (
                             format!("Created \"{title}\" in My Work \u{00b7} {err}"),
-                            false,
+                            true,
                             false,
                         ),
                     };
                     self.projects.insert(0, proj);
-                    self.screen = Screen::Workspace { project_id: id };
+                    self.screen = Screen::Workspace { project_id: id.clone() };
                     self.preview_detail = None;
                     self.reset_scroll();
                     self.invalidate_caches();
                     if started_ai {
                         self.ai_build_started = Some(Instant::now());
+                        self.ai_build_project_id = Some(id.clone());
+                        if self.ai_error_project_id.as_deref() == Some(id.as_str()) {
+                            self.ai_error_project_id = None;
+                        }
+                        self.last_ai_prompt = Some((id, prompt));
                         self.ensure_motion_frame(cx);
+                    } else if is_err {
+                        self.ai_error_project_id = Some(id);
                     }
                     self.show_toast(cx, toast_msg, is_err);
                     cx.redraw_area(self.area);
@@ -5928,12 +7281,22 @@ impl Widget for StudioAppView {
                     if let Some(res) = res {
                         match res {
                             Ok(out) => {
+                                self.trigger_style_flash(cx, rgb(0x38, 0xBD, 0xF8));
                                 self.show_toast(cx, out.summary, false);
                                 if out.ai_dispatched {
+                                    self.ai_build_started = Some(Instant::now());
+                                    self.ai_build_project_id = Some(project_id.clone());
+                                    if self.ai_error_project_id.as_deref() == Some(project_id.as_str()) {
+                                        self.ai_error_project_id = None;
+                                    }
+                                    self.last_ai_prompt = Some((project_id, text));
                                     self.ensure_motion_frame(cx);
                                 }
                             }
-                            Err(e) => self.show_toast(cx, e, true),
+                            Err(e) => {
+                                self.ai_error_project_id = Some(project_id);
+                                self.show_toast(cx, e, true);
+                            }
                         }
                     }
                     cx.redraw_area(self.area);
@@ -5945,9 +7308,17 @@ impl Widget for StudioAppView {
         match event {
             Event::Timer(te) if !self.toast_timer.is_empty() && self.toast_timer.is_timer(te).is_some() => {
                 self.toast_timer = Timer::empty();
-                if self.toast.as_ref().is_some_and(|(_, _, since)| since.elapsed().as_secs() >= 5) {
-                    self.toast = None;
-                    cx.redraw_area(self.area);
+                if let Some((_, _, since)) = self.toast {
+                    let age = since.elapsed().as_secs_f32();
+                    if age >= 5.0 {
+                        self.toast = None;
+                        cx.redraw_area(self.area);
+                    } else if age >= 4.55 {
+                        // Wake motion frames right at 4.65s so toast genuinely fades out smoothly before 5.0s!
+                        self.trigger_micro_fx(cx, 420);
+                        self.toast_timer = cx.start_timeout(0.42);
+                        cx.redraw_area(self.area);
+                    }
                 }
             }
             Event::NextFrame(nf) if self.motion_frame.is_some_and(|mf| mf.is_event(event).is_some()) => {
@@ -5957,6 +7328,21 @@ impl Widget for StudioAppView {
                     .map(|prev| (nf.time - prev).clamp(0.001, 0.05))
                     .unwrap_or(1.0 / 60.0);
                 self.last_frame_time = Some(nf.time);
+
+                // Tick live Focus Chrono countdown cleanly every whole second while running!
+                if self.focus_running {
+                    let last = self.focus_last_tick.get_or_insert_with(Instant::now);
+                    let elapsed_secs = last.elapsed().as_secs() as u32;
+                    if elapsed_secs >= 1 {
+                        self.focus_remaining_secs = self.focus_remaining_secs.saturating_sub(elapsed_secs);
+                        self.focus_last_tick = Some(Instant::now());
+                        if self.focus_remaining_secs == 0 {
+                            self.focus_running = false;
+                            self.focus_last_tick = None;
+                            self.show_toast(cx, "Focus block complete \u{2713}", false);
+                        }
+                    }
+                }
 
                 let scroll_active = if self.touch_start.is_none() && self.mouse_down.is_none() {
                     crate::mobile_motion::scroll(
@@ -5972,8 +7358,8 @@ impl Widget for StudioAppView {
                 } else {
                     false
                 };
-                let live_wave = self.voice_or_ai_active();
-                if scroll_active || live_wave {
+                let live_anim = self.live_animation_active();
+                if scroll_active || live_anim {
                     self.motion_frame = Some(cx.new_next_frame());
                 } else {
                     self.last_frame_time = None;
@@ -5993,6 +7379,12 @@ impl Widget for StudioAppView {
                                 self.touch_samples.clear();
                                 self.touch_samples.push((now, t.abs.y));
                                 self.touch_start = Some((t.uid, t.abs, t.abs.y, arrested));
+                                if !arrested {
+                                    self.pressed_hit = self.hit_rect_at(t.abs).map(|r| (r, Instant::now()));
+                                    if self.pressed_hit.is_some() {
+                                        cx.redraw_area(self.area);
+                                    }
+                                }
                             }
                         }
                         TouchState::Move => {
@@ -6006,6 +7398,7 @@ impl Widget for StudioAppView {
                                         if total_dy > 8.0 || total_dx > 10.0 {
                                             *dragged = true;
                                             *last_y = t.abs.y;
+                                            self.pressed_hit = None;
                                             self.touch_samples.clear();
                                             self.touch_samples.push((now, t.abs.y));
                                         }
@@ -6036,6 +7429,7 @@ impl Widget for StudioAppView {
                             if let Some((uid, _start_pos, _last_y, dragged)) = self.touch_start {
                                 if uid == t.uid {
                                     self.touch_start = None;
+                                    let had_press = self.pressed_hit.take().is_some();
                                     if dragged {
                                         let finger_vel = match (
                                             self.touch_samples.first(),
@@ -6061,6 +7455,8 @@ impl Widget for StudioAppView {
                                         }
                                     } else if let Some(action) = self.hit_at(t.abs) {
                                         self.execute_action(cx, action);
+                                    } else if had_press {
+                                        cx.redraw_area(self.area);
                                     }
                                 }
                             }
@@ -6076,6 +7472,12 @@ impl Widget for StudioAppView {
                     self.scroll_stretch_vel = 0.0;
                     self.last_frame_time = None;
                     self.mouse_down = Some((e.abs, e.abs.y, arrested));
+                    if !arrested {
+                        self.pressed_hit = self.hit_rect_at(e.abs).map(|r| (r, Instant::now()));
+                        if self.pressed_hit.is_some() {
+                            cx.redraw_area(self.area);
+                        }
+                    }
                 }
             }
             Event::MouseMove(e) => {
@@ -6083,6 +7485,7 @@ impl Widget for StudioAppView {
                     if !*dragged && (start_pos.y - e.abs.y).abs() > 8.0 {
                         *dragged = true;
                         *last_y = e.abs.y;
+                        self.pressed_hit = None;
                     }
                     if *dragged {
                         let dy = *last_y - e.abs.y;
@@ -6101,12 +7504,15 @@ impl Widget for StudioAppView {
             }
             Event::MouseUp(e) => {
                 if let Some((_start, _last_y, dragged)) = self.mouse_down.take() {
+                    let had_press = self.pressed_hit.take().is_some();
                     if dragged {
                         if self.scroll_stretch != 0.0 {
                             self.ensure_motion_frame(cx);
                         }
                     } else if let Some(action) = self.hit_at(e.abs) {
                         self.execute_action(cx, action);
+                    } else if had_press {
+                        cx.redraw_area(self.area);
                     }
                 }
             }
@@ -6119,40 +7525,69 @@ impl Widget for StudioAppView {
                     cx.redraw_area(self.area);
                 }
             }
-            Event::TextInput(ti) if self.editing_idea => {
+            Event::TextInput(ti) if self.input_focus != InputFocus::None => {
                 if !ti.input.is_empty() {
-                    self.idea_draft.push_str(&ti.input);
-                    let draft = self.idea_draft.clone();
-                    if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
+                    match self.input_focus {
+                        InputFocus::Idea => {
+                            self.idea_draft.push_str(&ti.input);
+                            let draft = self.idea_draft.clone();
+                            if let Some(p) = self.current_project_mut() {
+                                p.idea = draft;
+                            }
+                        }
+                        InputFocus::RefineDock => {
+                            self.refine_draft.push_str(&ti.input);
+                        }
+                        InputFocus::TemplatePrompt => {
+                            self.template_prompt_draft.push_str(&ti.input);
+                        }
+                        InputFocus::RenameTitle => {
+                            if self.rename_draft.chars().count() < 28 {
+                                self.rename_draft.push_str(&ti.input);
+                            }
+                        }
+                        InputFocus::None => {}
                     }
                     cx.redraw_area(self.area);
                 }
             }
-            Event::KeyDown(ke) if self.editing_idea => match ke.key_code {
+            Event::KeyDown(ke) if self.input_focus != InputFocus::None => match ke.key_code {
                 KeyCode::Backspace => {
-                    self.idea_draft.pop();
-                    let draft = self.idea_draft.clone();
-                    if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
+                    match self.input_focus {
+                        InputFocus::Idea => {
+                            self.idea_draft.pop();
+                            let draft = self.idea_draft.clone();
+                            if let Some(p) = self.current_project_mut() {
+                                p.idea = draft;
+                            }
+                        }
+                        InputFocus::RefineDock => {
+                            self.refine_draft.pop();
+                        }
+                        InputFocus::TemplatePrompt => {
+                            self.template_prompt_draft.pop();
+                        }
+                        InputFocus::RenameTitle => {
+                            self.rename_draft.pop();
+                        }
+                        InputFocus::None => {}
                     }
                     cx.redraw_area(self.area);
                 }
                 KeyCode::ReturnKey => {
-                    self.editing_idea = false;
-                    cx.hide_text_ime();
-                    let draft = self.idea_draft.clone();
-                    if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
-                        store::write_project_files_async(p.clone());
+                    let submit = match self.input_focus {
+                        InputFocus::Idea => Some(HitAction::FinishIdeaEdit),
+                        InputFocus::RefineDock => Some(HitAction::SubmitRefineInput),
+                        InputFocus::TemplatePrompt => Some(HitAction::SubmitTemplatePrompt),
+                        InputFocus::RenameTitle => Some(HitAction::SubmitRenameTitle),
+                        InputFocus::None => None,
+                    };
+                    if let Some(act) = submit {
+                        self.execute_action(cx, act);
                     }
-                    self.invalidate_caches();
-                    cx.redraw_area(self.area);
                 }
                 KeyCode::Escape => {
-                    self.editing_idea = false;
-                    cx.hide_text_ime();
-                    cx.redraw_area(self.area);
+                    self.execute_action(cx, HitAction::CancelTextInput);
                 }
                 _ => {}
             },
@@ -6259,7 +7694,8 @@ mod tests {
     }
 
     #[test]
-    fn all_templates_have_four_distinct_pages_and_25_styles_have_valid_themes() {
+    fn all_templates_have_four_distinct_pages_and_40_styles_have_valid_themes() {
+        let mut total_styles = 0usize;
         for tpl in templates::TEMPLATES {
             let tabs = preview_pages::preview_tabs_for(tpl.id);
             let unique: std::collections::HashSet<&str> = tabs.iter().copied().collect();
@@ -6275,29 +7711,65 @@ mod tests {
             }
 
             let variants = templates::styles_for_template(tpl.id);
-            if variants.is_empty() {
-                let th = preview_pages::PreviewTheme::for_archetype(tpl.id, None);
-                let _ = (th.on_accent(), th.card_fill());
-            } else {
-                assert_eq!(variants.len(), 5, "flagship {} must expose 5 UX styles", tpl.id);
-                for v in variants {
-                    let th = preview_pages::PreviewTheme::for_archetype(tpl.id, Some(v));
-                    let on_a = th.on_accent();
-                    let cf = th.card_fill();
-                    // Verify card surface and ink always have clear luminance contrast
-                    let lum_cf = 0.299 * cf.x + 0.587 * cf.y + 0.114 * cf.z;
-                    let lum_ink = 0.299 * th.ink.x + 0.587 * th.ink.y + 0.114 * th.ink.z;
-                    assert!(
-                        (lum_cf - lum_ink).abs() >= 0.25,
-                        "style {} card_fill vs ink contrast too low: {:.2} vs {:.2}",
-                        v.id,
-                        lum_cf,
-                        lum_ink
-                    );
-                    assert!(on_a.w > 0.99);
-                }
+            assert_eq!(variants.len(), 5, "template {} must expose 5 curated UX styles", tpl.id);
+            total_styles += variants.len();
+            for v in variants {
+                let th = preview_pages::PreviewTheme::for_archetype(tpl.id, Some(v));
+                let on_a = th.on_accent();
+                let cf = th.card_fill();
+                // Verify card surface and ink always have clear luminance contrast
+                let lum_cf = 0.299 * cf.x + 0.587 * cf.y + 0.114 * cf.z;
+                let lum_ink = 0.299 * th.ink.x + 0.587 * th.ink.y + 0.114 * th.ink.z;
+                assert!(
+                    (lum_cf - lum_ink).abs() >= 0.25,
+                    "style {} card_fill vs ink contrast too low: {:.2} vs {:.2}",
+                    v.id,
+                    lum_cf,
+                    lum_ink
+                );
+                assert!(on_a.w > 0.99);
             }
         }
+        assert_eq!(total_styles, 40, "all 8 templates must expose 40 total styles");
+    }
+
+    #[test]
+    fn blank_idea_draft_recomputes_identity_and_polish_chips_switch_real_variants() {
+        let mut draft = store::build_from_idea("", StylePreset::LiquidOrb);
+        assert_eq!(draft.title, "New App");
+        assert!(draft.idea.is_empty(), "blank idea draft must not seed ghost WanderAtlas copy");
+
+        store::recompute_project_from_idea(&mut draft, "A bilingual expense ledger app with Chinese", StylePreset::TactileDark);
+        assert_eq!(draft.template_id.as_deref(), Some("pocket_ledger"));
+        assert!(draft.is_chinese());
+        assert_ne!(draft.title, "New App");
+
+        let renamed = store::rename_project(&mut draft, "My Tokyo Ledger");
+        assert!(renamed);
+        assert_eq!(draft.title, "My Tokyo Ledger");
+
+        // Polish chips must visibly switch real StyleVariants (Dark -> Sunset -> Wave)
+        let dark_v = templates::pick_variant_for_preset("pocket_ledger", StylePreset::TactileDark, None).unwrap();
+        assert!(dark_v.is_dark);
+        let color_v = templates::pick_variant_for_preset("pocket_ledger", StylePreset::SunsetTide, Some(dark_v.id)).unwrap();
+        assert_ne!(color_v.id, dark_v.id);
+
+        // Custom project with legacy `template_id: None` & MinimalInk must pin `pulsewire` (never morph to `pocket_ledger`!)
+        let mut legacy = store::build_from_idea("A guitar chord trainer", StylePreset::MinimalInk);
+        assert_eq!(legacy.template_id.as_deref(), Some("pulsewire"));
+        legacy.template_id = None;
+        let changes = store::apply_instant_refinement(&mut legacy, "Dark mode");
+        assert!(!changes.is_empty());
+        assert_eq!(legacy.template_id.as_deref(), Some("pulsewire"));
+        assert!(
+            templates::TECHNEWS_STYLES.iter().any(|v| Some(v.id) == legacy.style_variant.as_deref()),
+            "Dark mode on MinimalInk custom app must select a PulseWire dark style, got {:?}",
+            legacy.style_variant
+        );
+
+        // CJK visual width wrapping must not overflow horizontal columns
+        let zh_wrapped = wrap_lines("帮我做一个支持中文和深色模式的记账本应用并且可以导出报表", 20, 3);
+        assert!(zh_wrapped.len() >= 2, "CJK text must wrap by 2-col visual width: {:?}", zh_wrapped);
     }
 
     #[test]
