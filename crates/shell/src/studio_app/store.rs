@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{mpsc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Mutex, OnceLock,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -39,7 +42,25 @@ impl ProjectStage {
             ProjectStage::Idea => "Idea",
             ProjectStage::Develop => "Developing",
             ProjectStage::Publish => "Ready",
-            ProjectStage::Live => "Live",
+            ProjectStage::Live => "Published",
+        }
+    }
+}
+
+impl StudioProject {
+    /// True when the app is published to App Hub, installed to Home, or in Live stage.
+    pub fn is_published(&self) -> bool {
+        self.stage == ProjectStage::Live || self.published_to_hub || self.installed
+    }
+
+    /// Canonical user-facing status label for My Work filter badges.
+    pub fn status_label(&self) -> &'static str {
+        if self.published_to_hub {
+            "Published"
+        } else if self.installed || self.stage == ProjectStage::Live {
+            "Installed"
+        } else {
+            self.stage.badge()
         }
     }
 }
@@ -174,7 +195,12 @@ pub fn take_shell_actions() -> Vec<ShellAction> {
     q.drain(..).collect()
 }
 
-fn now_secs() -> u64 {
+fn next_project_nonce() -> u64 {
+    static NONCE: AtomicU64 = AtomicU64::new(1);
+    NONCE.fetch_add(1, Ordering::Relaxed)
+}
+
+pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -344,30 +370,211 @@ pub fn rollback_snapshot_at(root: &Path, project: &mut StudioProject) -> Result<
 }
 
 pub fn build_from_template(template_id: &str) -> StudioProject {
+    build_from_template_custom(template_id, None, None)
+}
+
+/// Extract a crisp app title from a natural-language Chinese or English voice/text
+/// prompt spoken on top of a template (e.g., `"用这个模版做一个东京美食攻略 app"` -> `"东京美食攻略"`,
+/// `"Make a Tokyo Ramen Guide app with this template"` -> `"Tokyo Ramen Guide"`).
+pub fn extract_title_from_template_prompt(prompt: &str, fallback: &str) -> String {
+    let mut s = prompt.trim().trim_matches(|c| {
+        matches!(
+            c,
+            '"' | '\'' | '“' | '”' | '‘' | '’' | '。' | '!' | '！' | '?' | '？' | '.' | ',' | '，'
+        )
+    });
+    if s.is_empty() {
+        return fallback.to_string();
+    }
+
+    // Strip common Chinese lead-in phrases (longest first).
+    let zh_prefixes = [
+        "请帮我用这个模版做一个",
+        "请帮我用这个模板做一个",
+        "帮我用这个模版做一个",
+        "帮我用这个模板做一个",
+        "帮我用这个模版做个",
+        "帮我用这个模板做个",
+        "用这个模版帮我做一个",
+        "用这个模板帮我做一个",
+        "用这个模版做一个",
+        "用这个模板做一个",
+        "用这个模版做个",
+        "用这个模板做个",
+        "用这个模版制作一个",
+        "用这个模板制作一个",
+        "用这个模版制作",
+        "用这个模板制作",
+        "用这个模版做",
+        "用这个模板做",
+        "基于这个模版做一个",
+        "基于这个模板做一个",
+        "基于这个模版做",
+        "基于这个模板做",
+        "用此模版做一个",
+        "用此模板做一个",
+        "帮我做一个",
+        "帮我做个",
+        "我想做一个",
+        "我想做个",
+        "新建一个",
+        "做一个",
+        "做个",
+    ];
+    for pref in zh_prefixes {
+        if let Some(rest) = s.strip_prefix(pref) {
+            s = rest.trim();
+            break;
+        }
+    }
+
+    // Strip common English lead-in phrases (case-insensitive).
+    let lower = s.to_lowercase();
+    let en_prefixes = [
+        "use this template to make an ",
+        "use this template to make a ",
+        "use this template to build an ",
+        "use this template to build a ",
+        "use this template to create an ",
+        "use this template to create a ",
+        "use this template for an ",
+        "use this template for a ",
+        "use this template for ",
+        "make an app with this template for ",
+        "make a app with this template for ",
+        "make an ",
+        "make a ",
+        "build an ",
+        "build a ",
+        "create an ",
+        "create a ",
+        "please make an ",
+        "please make a ",
+    ];
+    for pref in en_prefixes {
+        if lower.starts_with(pref) {
+            s = s[pref.len()..].trim();
+            break;
+        }
+    }
+
+    // Strip trailing boilerplate in English or Chinese.
+    let mut cleaned = s.to_string();
+    for suf in [
+        " with this template",
+        " using this template",
+        " from this template",
+        " app",
+        " App",
+        " APP",
+        "应用",
+        "小程序",
+        "软件",
+    ] {
+        if cleaned.len() > suf.len() + 1 && cleaned.ends_with(suf) {
+            cleaned.truncate(cleaned.len() - suf.len());
+            cleaned = cleaned.trim().to_string();
+        }
+    }
+
+    // Trim trailing punctuation again and limit length cleanly by Unicode scalar values.
+    let cleaned = cleaned.trim_matches(|c| {
+        matches!(
+            c,
+            '"' | '\'' | '“' | '”' | '。' | '!' | '！' | '?' | '？' | '.' | ',' | '，' | ' '
+        )
+    });
+    if cleaned.is_empty() {
+        return fallback.to_string();
+    }
+
+    // Title-case pure ASCII Latin prompts nicely; keep CJK/mixed prompts crisp as spoken.
+    let is_ascii_latin = cleaned.chars().all(|c| c.is_ascii());
+    let formatted = if is_ascii_latin {
+        cleaned
+            .split_whitespace()
+            .take(4)
+            .map(|w| {
+                let mut chars = w.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        cleaned.to_string()
+    };
+
+    let short: String = formatted.chars().take(24).collect();
+    if short.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        short.trim().to_string()
+    }
+}
+
+pub fn build_from_template_custom(
+    template_id: &str,
+    style_variant: Option<&str>,
+    custom_prompt: Option<&str>,
+) -> StudioProject {
     let tpl = find_template(template_id).unwrap_or(&TEMPLATES[0]);
     let ts = now_secs();
-    let id = format!("{}-{}", tpl.id, ts % 100_000);
-    let app_id = slugify_app_id(tpl.name);
-    let default_variant = find_style_variant(tpl.id, None);
+    let nonce = next_project_nonce();
+    let suffix = (ts % 100_000).wrapping_add(nonce);
+    let id = format!("{}-{suffix}", tpl.id);
+    let chosen_variant = find_style_variant(tpl.id, style_variant);
+    let trimmed_prompt = custom_prompt.map(str::trim).filter(|s| !s.is_empty());
+
+    let title = match trimmed_prompt {
+        Some(p) => extract_title_from_template_prompt(p, tpl.name),
+        None => tpl.name.to_string(),
+    };
+
+    // Ensure every created project gets a valid, collision-free ASCII `dev.studio.*` id,
+    // even when named in Chinese or when creating multiple apps from the same template.
+    let base_slug = slugify_app_id(&title);
+    let app_id = if base_slug == "dev.studio.my-app" {
+        format!("dev.studio.{}-{suffix}", tpl.id.replace('_', "-"))
+    } else {
+        format!("{base_slug}-{suffix}")
+    };
+
+    let subtitle = match (trimmed_prompt, chosen_variant) {
+        (Some(_), Some(v)) => format!("From {} \u{00b7} {}", tpl.name, v.short_label),
+        (Some(_), None) => format!("From {} template", tpl.name),
+        (None, Some(v)) => format!("{} \u{00b7} {}", tpl.subtitle, v.short_label),
+        (None, None) => tpl.subtitle.to_string(),
+    };
+    let idea = trimmed_prompt
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| tpl.starter_idea.to_string());
+    let last_status = match trimmed_prompt {
+        Some(p) => format!("Created from {}: {}", tpl.name, p),
+        None => format!("Created from {} template", tpl.name),
+    };
+
     StudioProject {
         id,
         app_id,
-        title: tpl.name.to_string(),
-        subtitle: tpl.subtitle.to_string(),
-        idea: tpl.starter_idea.to_string(),
+        title,
+        subtitle,
+        idea,
         category: tpl.store_category.to_string(),
         template_id: Some(tpl.id.to_string()),
-        style_variant: default_variant.map(|v| v.id.to_string()),
+        style_variant: chosen_variant.map(|v| v.id.to_string()),
         style: tpl.default_style,
         icon: tpl.icon,
         stage: ProjectStage::Develop,
         version: 1,
         semver: "1.0.0".to_string(),
-        ux_score: default_variant.map(|v| v.judge_score).unwrap_or(96),
+        ux_score: chosen_variant.map(|v| v.judge_score).unwrap_or(96),
         installed: false,
         published_to_hub: false,
         updated_at: ts,
-        last_status: format!("Started from {} template", tpl.name),
+        last_status,
         share_path: None,
         submission_path: None,
     }
@@ -375,9 +582,30 @@ pub fn build_from_template(template_id: &str) -> StudioProject {
 
 /// Zero-blocking template creation for UI taps: builds in memory and persists asynchronously.
 pub fn create_from_template_fast(template_id: &str) -> StudioProject {
-    let project = build_from_template(template_id);
+    create_from_template_custom_fast(template_id, None, None)
+}
+
+/// Zero-blocking customized template creation (preserves selected artistic UX variant and
+/// optional voice/text customization prompt) and persists asynchronously to My Work.
+pub fn create_from_template_custom_fast(
+    template_id: &str,
+    style_variant: Option<&str>,
+    custom_prompt: Option<&str>,
+) -> StudioProject {
+    let project = build_from_template_custom(template_id, style_variant, custom_prompt);
     write_project_files_async(project.clone());
     project
+}
+
+pub fn create_from_template_custom_at(
+    root: &Path,
+    template_id: &str,
+    style_variant: Option<&str>,
+    custom_prompt: Option<&str>,
+) -> Result<StudioProject, String> {
+    let project = build_from_template_custom(template_id, style_variant, custom_prompt);
+    write_project_files_at(root, &project)?;
+    Ok(project)
 }
 
 pub fn create_from_template(template_id: &str) -> Result<StudioProject, String> {
@@ -514,7 +742,11 @@ pub fn read_project_source(project: &StudioProject) -> String {
 }
 
 pub fn delete_project(project_id: &str) -> Result<(), String> {
-    let dir = project_dir(&projects_root(), project_id);
+    delete_project_at(&projects_root(), project_id)
+}
+
+pub fn delete_project_at(root: &Path, project_id: &str) -> Result<(), String> {
+    let dir = project_dir(root, project_id);
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
@@ -936,6 +1168,64 @@ mod tests {
             }
         }
         assert_eq!(total_variants, 25);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn voice_template_prompt_extraction_and_custom_project_lifecycle() {
+        assert_eq!(
+            extract_title_from_template_prompt("用这个模版做一个东京美食攻略 app", "WanderAtlas"),
+            "东京美食攻略"
+        );
+        assert_eq!(
+            extract_title_from_template_prompt("帮我用这个模板做个京都咖啡打卡应用", "WanderAtlas"),
+            "京都咖啡打卡"
+        );
+        assert_eq!(
+            extract_title_from_template_prompt("Make a Tokyo Ramen Guide app with this template", "WanderAtlas"),
+            "Tokyo Ramen Guide"
+        );
+        assert_eq!(
+            extract_title_from_template_prompt("Use this template to build a surf weather tracker", "SkyPulse"),
+            "Surf Weather Tracker"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("octo-studio-voice-tpl-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let proj_zh = create_from_template_custom_at(
+            &tmp,
+            "wanderatlas",
+            Some("solari"),
+            Some("用这个模版做一个东京美食攻略 app"),
+        )
+        .unwrap();
+        assert_eq!(proj_zh.title, "东京美食攻略");
+        assert_eq!(proj_zh.style_variant.as_deref(), Some("solari"));
+        assert!(proj_zh.app_id.starts_with("dev.studio.wanderatlas-"));
+        assert!(proj_zh.app_id.is_ascii());
+        let report_zh = run_preflight_at(&tmp, &proj_zh);
+        assert!(report_zh.all_passed, "Chinese voice template project failed preflight: {:?}", report_zh.checks);
+
+        let proj_en = create_from_template_custom_at(
+            &tmp,
+            "wanderatlas",
+            Some("risograph"),
+            Some("Make a Kyoto Coffee Guide app with this template"),
+        )
+        .unwrap();
+        assert_eq!(proj_en.title, "Kyoto Coffee Guide");
+        assert_ne!(proj_zh.id, proj_en.id);
+        assert_ne!(proj_zh.app_id, proj_en.app_id);
+        let report_en = run_preflight_at(&tmp, &proj_en);
+        assert!(report_en.all_passed, "English voice template project failed preflight: {:?}", report_en.checks);
+
+        // Verify delete removes old project cleanly from disk
+        assert!(project_dir(&tmp, &proj_zh.id).is_dir());
+        delete_project_at(&tmp, &proj_zh.id).unwrap();
+        assert!(!project_dir(&tmp, &proj_zh.id).exists());
+        assert!(project_dir(&tmp, &proj_en.id).is_dir());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -325,6 +325,320 @@ impl StudioAppView {
         self.draw_app_tab_bar(cx, bar_r, archetype, &th, false);
     }
 
+    /// Interactive Multi-Page Template Showcase (opened when browsing a template from Home):
+    /// lets the user explore all 4 pages, drill into details, flip all 5 artistic UX styles,
+    /// speak a custom app request ("用这个模版做一个xxx app"), or tap `Make App with Template`
+    /// without cluttering `My Work` until they choose to create it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_template_preview_screen(
+        &mut self,
+        cx: &mut Cx2d,
+        template_id: &str,
+        style_variant: Option<&str>,
+        screen: Rect,
+        safe_top: f64,
+        safe_bottom: f64,
+        t: f32,
+    ) {
+        let tpl = templates::find_template(template_id).unwrap_or(&templates::TEMPLATES[0]);
+        let archetype = tpl.id;
+        let active_variant = templates::find_style_variant(archetype, style_variant);
+        let th = PreviewTheme::for_archetype(archetype, active_variant);
+
+        // Lightweight ephemeral preview descriptor (zero disk I/O while browsing).
+        let preview_proj = StudioProject {
+            id: format!("preview-{archetype}"),
+            app_id: format!("dev.studio.{}", archetype.replace('_', "-")),
+            title: tpl.name.to_string(),
+            subtitle: tpl.subtitle.to_string(),
+            idea: tpl.starter_idea.to_string(),
+            category: tpl.store_category.to_string(),
+            template_id: Some(tpl.id.to_string()),
+            style_variant: active_variant.map(|v| v.id.to_string()),
+            style: tpl.default_style,
+            icon: tpl.icon,
+            stage: ProjectStage::Develop,
+            version: 1,
+            semver: "1.0.0".to_string(),
+            ux_score: active_variant.map(|v| v.judge_score).unwrap_or(96),
+            installed: false,
+            published_to_hub: false,
+            updated_at: 0,
+            last_status: String::new(),
+            share_path: None,
+            submission_path: None,
+        };
+
+        self.d.solid(cx, screen, th.canvas);
+
+        let pad = 16.0;
+        let content_w = (screen.size.x - pad * 2.0).min(560.0).max(280.0);
+        let left = screen.pos.x + (screen.size.x - content_w) * 0.5;
+
+        let top_bar_h = 40.0;
+        let top_bar_y = screen.pos.y + safe_top;
+        let tab_bar_h = 50.0;
+        let tab_bar_y = screen.pos.y + screen.size.y - safe_bottom - tab_bar_h;
+        let cta_bar_h = 52.0;
+        let cta_bar_y = tab_bar_y - cta_bar_h - 8.0;
+
+        let body_top = top_bar_y + top_bar_h + 10.0;
+        let vis_scroll = self.visual_scroll();
+        let start_y = body_top - vis_scroll;
+
+        let end_y = self.draw_multipage_body(
+            cx,
+            &preview_proj,
+            archetype,
+            active_variant,
+            &th,
+            left,
+            start_y,
+            content_w,
+            t,
+            true,
+        );
+
+        let content_h = (end_y - start_y).max(0.0);
+        let visible_h = (cta_bar_y - 12.0 - body_top).max(1.0);
+        self.max_scroll = (content_h - visible_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
+
+        // Opaque top bar: `< Templates` + live 5-style switcher
+        self.d.solid(
+            cx,
+            rect(screen.pos.x, screen.pos.y, screen.size.x, body_top - screen.pos.y - 2.0),
+            th.canvas,
+        );
+        self.draw_template_preview_top_bar(
+            cx,
+            left,
+            top_bar_y,
+            content_w,
+            top_bar_h,
+            tpl.name,
+            archetype,
+            active_variant,
+            &th,
+        );
+
+        // Opaque bottom dock: Creation Bar (`Speak to Make` + `Make App with Template`) + 4-Tab Bar
+        self.d.solid(
+            cx,
+            rect(
+                screen.pos.x,
+                cta_bar_y - 10.0,
+                screen.size.x,
+                screen.pos.y + screen.size.y - (cta_bar_y - 10.0),
+            ),
+            th.canvas,
+        );
+        self.d.solid(
+            cx,
+            rect(screen.pos.x, cta_bar_y - 10.0, screen.size.x, 1.0),
+            th.border,
+        );
+        self.draw_template_creation_bar(cx, left, cta_bar_y, content_w, cta_bar_h, &th, t);
+        let bar_r = rect(left, tab_bar_y, content_w, tab_bar_h);
+        self.draw_app_tab_bar(cx, bar_r, archetype, &th, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_template_preview_top_bar(
+        &mut self,
+        cx: &mut Cx2d,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        tpl_name: &str,
+        archetype: &str,
+        variant: Option<&templates::StyleVariant>,
+        th: &PreviewTheme,
+    ) {
+        let pill_bg = if th.is_dark {
+            alpha(rgb(0xFF, 0xFF, 0xFF), 0.14)
+        } else {
+            alpha(rgb(0x0F, 0x17, 0x2A), 0.08)
+        };
+
+        // Left: `< Templates`
+        let back_w = 112.0;
+        let back_r = rect(x, y + 4.0, back_w, h - 8.0);
+        self.draw_card_box(cx, back_r, 16.0, pill_bg, th.border, false);
+        self.d.label(
+            cx,
+            back_r,
+            true,
+            12.5,
+            th.ink,
+            HAlign::Center,
+            "\u{2039} Templates",
+        );
+        self.push_hit(back_r, HitAction::ExitFullScreenToTemplates);
+
+        // Right: Live 5-style switcher pill (or template badge for utility templates)
+        let right_x = back_r.pos.x + back_w + 8.0;
+        let right_w = (x + w - right_x).max(80.0);
+        let right_r = rect(right_x, y + 4.0, right_w, h - 8.0);
+        let variants = templates::styles_for_template(archetype);
+        if let Some(v) = variant {
+            if !variants.is_empty() {
+                let idx = variants.iter().position(|it| it.id == v.id).unwrap_or(0) + 1;
+                let lbl = format!("Style: {}  {idx}/{} \u{21bb}", v.short_label, variants.len());
+                self.draw_card_box(cx, right_r, 16.0, th.card_fill(), th.border, false);
+                self.d.label_elided(
+                    cx,
+                    rect(right_r.pos.x + 10.0, right_r.pos.y, right_w - 20.0, right_r.size.y),
+                    true,
+                    11.5,
+                    th.ink,
+                    HAlign::Center,
+                    &lbl,
+                );
+                self.push_hit(right_r, HitAction::CyclePreviewStyle);
+                return;
+            }
+        }
+        let lbl = format!("{tpl_name} \u{00b7} 4-Page Template");
+        self.draw_card_box(cx, right_r, 16.0, th.card_fill(), th.border, false);
+        self.d.label_elided(
+            cx,
+            rect(right_r.pos.x + 10.0, right_r.pos.y, right_w - 20.0, right_r.size.y),
+            true,
+            11.5,
+            th.muted,
+            HAlign::Center,
+            &lbl,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_template_creation_bar(
+        &mut self,
+        cx: &mut Cx2d,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        th: &PreviewTheme,
+        t: f32,
+    ) {
+        let white = rgb(0xFF, 0xFF, 0xFF);
+        let gap = 8.0;
+        let voice_w = ((w - gap) * 0.43).clamp(124.0, 192.0);
+        let make_w = (w - gap - voice_w).max(120.0);
+
+        let snap = voice_input::snapshot();
+        let recording = matches!(
+            &snap,
+            VoiceSnapshot::Recording {
+                target: VoiceTarget::StudioTemplateBuild { .. },
+                ..
+            }
+        );
+        let busy = matches!(
+            &snap,
+            VoiceSnapshot::Preparing {
+                target: VoiceTarget::StudioTemplateBuild { .. }
+            } | VoiceSnapshot::Transcribing {
+                target: VoiceTarget::StudioTemplateBuild { .. }
+            }
+        );
+
+        let vr = rect(x, y + 3.0, voice_w, h - 6.0);
+        if recording {
+            // Live floating prompt hint right above the creation bar so users know they can speak freely
+            let hint_r = rect(x, y - 34.0, w, 26.0);
+            self.d.rounded(cx, hint_r, 13.0, alpha(rgb(0x0F, 0x17, 0x2A), 0.92));
+            self.d.label_elided(
+                cx,
+                rect(hint_r.pos.x + 12.0, hint_r.pos.y, (hint_r.size.x - 24.0).max(80.0), 26.0),
+                true,
+                11.0,
+                rgb(0xF8, 0xFA, 0xFC),
+                HAlign::Center,
+                "Listening \u{00b7} Say \"Make a Tokyo food app\" / \u{201c}\u{7528}\u{8fd9}\u{4e2a}\u{6a21}\u{7248}\u{505a}\u{4e00}\u{4e2a}xxx app\u{201d}",
+            );
+
+            // Live coral-red recording pill with animated waveform + cancel X on right
+            self.d.rounded(cx, vr, 18.0, rgb(0xEF, 0x44, 0x44));
+            let level = match &snap {
+                VoiceSnapshot::Recording { level, .. } => (*level).max(0.25),
+                _ => 0.4,
+            };
+            let weights = [0.45f32, 0.9, 1.0, 0.65];
+            for (i, ws) in weights.iter().enumerate() {
+                let bh = (7.0 + level * *ws * 16.0) as f64;
+                let bx = vr.pos.x + 12.0 + (i as f64) * 5.0;
+                self.d.rounded(
+                    cx,
+                    rect(bx, vr.pos.y + (vr.size.y - bh) * 0.5, 3.0, bh),
+                    1.5,
+                    white,
+                );
+            }
+            let stop_w = (vr.size.x - 32.0).max(60.0);
+            self.d.label_elided(
+                cx,
+                rect(vr.pos.x + 34.0, vr.pos.y, stop_w - 34.0, vr.size.y),
+                true,
+                11.5,
+                white,
+                HAlign::Left,
+                "Tap Done",
+            );
+            self.push_hit(rect(vr.pos.x, vr.pos.y, stop_w, vr.size.y), HitAction::TemplateStopVoice);
+
+            let cancel_r = rect(vr.pos.x + vr.size.x - 30.0, vr.pos.y, 30.0, vr.size.y);
+            self.d.label(cx, cancel_r, true, 13.0, alpha(white, 0.9), HAlign::Center, "\u{00d7}");
+            self.push_hit(cancel_r, HitAction::TemplateCancelVoice);
+        } else if busy {
+            self.d.rounded(cx, vr, 18.0, rgb(0x4F, 0x46, 0xE5));
+            self.d.label(cx, vr, true, 12.0, white, HAlign::Center, "Creating\u{2026}");
+            self.push_hit(vr, HitAction::TemplateCancelVoice);
+        } else {
+            let v_bg = if th.is_dark {
+                rgb(0x1E, 0x29, 0x3B)
+            } else {
+                rgb(0x0F, 0x17, 0x2A)
+            };
+            self.draw_card_box(cx, vr, 18.0, v_bg, alpha(rgb(0x38, 0xBD, 0xF8), 0.5), false);
+            self.draw_icon_glyph(
+                cx,
+                rect(vr.pos.x + 9.0, vr.pos.y + (vr.size.y - 22.0) * 0.5, 22.0, 22.0),
+                6.0,
+                rgb(0x38, 0xBD, 0xF8),
+                rgb(0x81, 0x8C, 0xF8),
+                t,
+            );
+            self.d.label_elided(
+                cx,
+                rect(vr.pos.x + 33.0, vr.pos.y, (vr.size.x - 41.0).max(40.0), vr.size.y),
+                true,
+                11.5,
+                white,
+                HAlign::Left,
+                "Voice Make",
+            );
+            self.push_hit(vr, HitAction::TemplateSpeak);
+        }
+
+        // Right: Primary electric gradient CTA — `Make App with Template`
+        let mr = rect(x + voice_w + gap, y + 3.0, make_w, h - 6.0);
+        self.draw_grad_pill(cx, mr, 18.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+        self.d.label_elided(
+            cx,
+            rect(mr.pos.x + 10.0, mr.pos.y, (mr.size.x - 20.0).max(60.0), mr.size.y),
+            true,
+            12.5,
+            white,
+            HAlign::Center,
+            "Make App with Template",
+        );
+        self.push_hit(mr, HitAction::MakeAppFromTemplate);
+    }
+
     fn draw_fullscreen_return_bar(
         &mut self,
         cx: &mut Cx2d,

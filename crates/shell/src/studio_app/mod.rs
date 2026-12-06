@@ -483,10 +483,106 @@ enum BottomTab {
     Publish,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum WorkFilter {
+    #[default]
+    All,
+    Developing,
+    Published,
+    Ready,
+    Idea,
+}
+
+impl WorkFilter {
+    const ALL: [WorkFilter; 5] = [
+        WorkFilter::All,
+        WorkFilter::Developing,
+        WorkFilter::Published,
+        WorkFilter::Ready,
+        WorkFilter::Idea,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            WorkFilter::All => "All",
+            WorkFilter::Developing => "Developing",
+            WorkFilter::Published => "Published",
+            WorkFilter::Ready => "Ready",
+            WorkFilter::Idea => "Idea",
+        }
+    }
+
+    fn matches(self, p: &StudioProject) -> bool {
+        match self {
+            WorkFilter::All => true,
+            WorkFilter::Published => p.is_published(),
+            WorkFilter::Developing => !p.is_published() && p.stage == ProjectStage::Develop,
+            WorkFilter::Ready => !p.is_published() && p.stage == ProjectStage::Publish,
+            WorkFilter::Idea => !p.is_published() && p.stage == ProjectStage::Idea,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum WorkSort {
+    #[default]
+    Newest,
+    Oldest,
+    Status,
+}
+
+impl WorkSort {
+    const ALL: [WorkSort; 3] = [WorkSort::Newest, WorkSort::Oldest, WorkSort::Status];
+
+    fn label(self) -> &'static str {
+        match self {
+            WorkSort::Newest => "Newest \u{2193}",
+            WorkSort::Oldest => "Oldest \u{2191}",
+            WorkSort::Status => "Status",
+        }
+    }
+
+    fn status_rank(p: &StudioProject) -> u8 {
+        if p.published_to_hub {
+            0
+        } else if p.installed || p.stage == ProjectStage::Live {
+            1
+        } else if p.stage == ProjectStage::Publish {
+            2
+        } else if p.stage == ProjectStage::Develop {
+            3
+        } else {
+            4
+        }
+    }
+
+    fn sort_indices(self, projects: &[StudioProject], indices: &mut [usize]) {
+        match self {
+            WorkSort::Newest => {
+                indices.sort_by(|&a, &b| projects[b].updated_at.cmp(&projects[a].updated_at));
+            }
+            WorkSort::Oldest => {
+                indices.sort_by(|&a, &b| projects[a].updated_at.cmp(&projects[b].updated_at));
+            }
+            WorkSort::Status => {
+                indices.sort_by(|&a, &b| {
+                    Self::status_rank(&projects[a])
+                        .cmp(&Self::status_rank(&projects[b]))
+                        .then_with(|| projects[b].updated_at.cmp(&projects[a].updated_at))
+                });
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Screen {
     Home,
     MyWork,
+    TemplatePreview {
+        template_id: &'static str,
+        style_variant: Option<&'static str>,
+    },
     Workspace { project_id: String },
     FullScreenPreview { project_id: String },
     PublishOverview,
@@ -499,6 +595,10 @@ enum HitAction {
     HeroSpeak,
     HeroTypeIdea,
     OpenTemplate(&'static str),
+    MakeAppFromTemplate,
+    TemplateSpeak,
+    TemplateStopVoice,
+    TemplateCancelVoice,
     OpenProject(String),
     LaunchInstalled(String),
     BackToHome,
@@ -534,6 +634,10 @@ enum HitAction {
     InstallToHome,
     ShareQrPack,
     PublishToAppHub,
+    SetWorkFilter(WorkFilter),
+    SetWorkSort(WorkSort),
+    ArmDeleteProject(String),
+    CancelDeleteProject,
     DeleteProject(String),
     DismissToast,
 }
@@ -570,6 +674,12 @@ pub struct StudioAppView {
     screen: Screen,
     #[rust]
     category: TemplateCategory,
+    #[rust]
+    work_filter: WorkFilter,
+    #[rust]
+    work_sort: WorkSort,
+    #[rust]
+    pending_delete_id: Option<String>,
     #[rust]
     projects: Vec<StudioProject>,
     #[rust]
@@ -732,12 +842,18 @@ impl StudioAppView {
         matches!(
             voice_input::snapshot(),
             VoiceSnapshot::Recording {
-                target: VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. },
+                target: VoiceTarget::StudioIdea
+                    | VoiceTarget::StudioProjectRefine { .. }
+                    | VoiceTarget::StudioTemplateBuild { .. },
                 ..
             } | VoiceSnapshot::Preparing {
-                target: VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. }
+                target: VoiceTarget::StudioIdea
+                    | VoiceTarget::StudioProjectRefine { .. }
+                    | VoiceTarget::StudioTemplateBuild { .. }
             } | VoiceSnapshot::Transcribing {
-                target: VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. }
+                target: VoiceTarget::StudioIdea
+                    | VoiceTarget::StudioProjectRefine { .. }
+                    | VoiceTarget::StudioTemplateBuild { .. }
             }
         )
     }
@@ -1072,6 +1188,20 @@ impl StudioAppView {
                     ProjectStage::Publish | ProjectStage::Live => {}
                 }
             }
+            Screen::TemplatePreview {
+                template_id,
+                style_variant,
+            } => {
+                self.draw_template_preview_screen(
+                    cx,
+                    template_id,
+                    style_variant,
+                    screen,
+                    safe_top,
+                    safe_bottom,
+                    t,
+                );
+            }
             Screen::FullScreenPreview { project_id } => {
                 let Some(project) = self.projects.iter().find(|p| p.id == project_id).cloned()
                 else {
@@ -1082,12 +1212,15 @@ impl StudioAppView {
             }
         }
 
-        // Transient status/error toast at top center (below return bar in FullScreenPreview).
+        // Transient status/error toast at top center (below return bar in FullScreen/Template Preview).
         if let Some((text, is_error, since)) = self.toast.clone() {
             if since.elapsed().as_secs() >= 5 {
                 self.toast = None;
             } else {
-                let toast_y = if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                let toast_y = if matches!(
+                    self.screen,
+                    Screen::FullScreenPreview { .. } | Screen::TemplatePreview { .. }
+                ) {
                     screen.pos.y + safe_top + 48.0
                 } else {
                     screen.pos.y + safe_top + 4.0
@@ -1289,10 +1422,10 @@ impl StudioAppView {
                     HAlign::Center,
                     if installed { "Open" } else { "Edit" },
                 );
+                self.push_hit(cr, HitAction::OpenProject(proj_id));
                 if installed {
                     self.push_hit(open_r, HitAction::LaunchInstalled(app_id));
                 }
-                self.push_hit(cr, HitAction::OpenProject(proj_id));
             }
             if shown_len == 1 {
                 let cx_x = x + work_w + card_gap;
@@ -1582,32 +1715,166 @@ impl StudioAppView {
         let white = rgb(0xFF, 0xFF, 0xFF);
         let border = rgb(0xE2, 0xE8, 0xF0);
         let blue = rgb(0x02, 0x84, 0xC7);
+        let red = rgb(0xDC, 0x26, 0x26);
+        let red_soft = rgb(0xFE, 0xE2, 0xE2);
 
-        if self.rect_visible(y, 40.0) {
-            self.d.label(cx, rect(x, y, 200.0, 36.0), true, 26.0, ink, HAlign::Left, "My Work");
-            let new_r = rect(x + w - 112.0, y + 2.0, 112.0, 34.0);
+        // Header: My Work + total count + "+ New App" CTA
+        if self.rect_visible(y, 42.0) {
+            self.d.label(cx, rect(x, y, 132.0, 36.0), true, 26.0, ink, HAlign::Left, "My Work");
+            let total_lbl = format!("{} apps", self.projects.len());
+            let cnt_w = self.d.measure(cx, true, 11.5, &total_lbl) + 16.0;
+            let cnt_r = rect(x + 124.0, y + 8.0, cnt_w, 22.0);
+            self.d.rounded(cx, cnt_r, 11.0, rgb(0xE2, 0xE8, 0xF0));
+            self.d.label(cx, cnt_r, true, 11.0, rgb(0x33, 0x41, 0x55), HAlign::Center, &total_lbl);
+
+            let new_r = rect(x + w - 108.0, y + 2.0, 108.0, 34.0);
             self.draw_grad_pill(cx, new_r, 17.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
-            self.d.label(cx, new_r, true, 13.0, white, HAlign::Center, "+ New App");
+            self.d.label(cx, new_r, true, 12.5, white, HAlign::Center, "+ New App");
             self.push_hit(new_r, HitAction::HeroTypeIdea);
         }
-        y += 50.0;
+        y += 46.0;
 
-        let count = self.projects.len();
-        for idx in 0..count {
-            if self.rect_visible(y, 108.0) {
-                let icon_id = self.projects[idx].icon.shader_id();
-                let title = self.projects[idx].title.clone();
-                let subtitle = self.projects[idx].subtitle.clone();
-                let badge = format!(
-                    "{} \u{00b7} v{} \u{00b7} UX {}/100",
-                    self.projects[idx].stage.badge(),
-                    self.projects[idx].version,
-                    self.projects[idx].ux_score
+        // Status Filter Pills with live counts (All · Developing · Published · Ready · Idea)
+        let mut fx = x;
+        for filter in WorkFilter::ALL {
+            let cnt = self.projects.iter().filter(|p| filter.matches(p)).count();
+            let lbl = format!("{} ({cnt})", filter.label());
+            let fw = self.d.measure(cx, true, 11.0, &lbl) + 18.0;
+            if fx + fw > x + w + 1.0 && fx > x {
+                fx = x;
+                y += 34.0;
+            }
+            if self.rect_visible(y, 28.0) {
+                let fr = rect(fx, y, fw, 28.0);
+                let active = self.work_filter == filter;
+                if active {
+                    self.d.rounded(cx, fr, 14.0, ink);
+                    self.d.label(cx, fr, true, 11.0, white, HAlign::Center, &lbl);
+                } else {
+                    self.draw_card_box(cx, fr, 14.0, white, border, false);
+                    self.d.label(cx, fr, true, 11.0, rgb(0x33, 0x41, 0x55), HAlign::Center, &lbl);
+                }
+                self.push_hit(fr, HitAction::SetWorkFilter(filter));
+            }
+            fx += fw + 6.0;
+        }
+        y += 38.0;
+
+        // Collect & sort visible project indices according to active filter + sort order
+        let mut visible_indices: Vec<usize> = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| self.work_filter.matches(p))
+            .map(|(i, _)| i)
+            .collect();
+        self.work_sort.sort_indices(&self.projects, &mut visible_indices);
+
+        // Sort & Time Bar (Newest ↓ · Oldest ↑ · Status)
+        if self.rect_visible(y, 30.0) {
+            let shown_lbl = match self.work_sort {
+                WorkSort::Newest => format!("{} shown \u{00b7} Latest", visible_indices.len()),
+                WorkSort::Oldest => format!("{} shown \u{00b7} Oldest first", visible_indices.len()),
+                WorkSort::Status => format!("{} shown \u{00b7} By status", visible_indices.len()),
+            };
+            self.d.label_elided(
+                cx,
+                rect(x, y + 4.0, (w - 196.0).max(80.0), 20.0),
+                false,
+                11.5,
+                muted,
+                HAlign::Left,
+                &shown_lbl,
+            );
+
+            let mut sx = x + w;
+            for sort in WorkSort::ALL.into_iter().rev() {
+                let sw = self.d.measure(cx, true, 10.5, sort.label()) + 14.0;
+                sx -= sw;
+                let sr = rect(sx, y + 1.0, sw, 26.0);
+                let active = self.work_sort == sort;
+                if active {
+                    self.d.rounded(cx, sr, 13.0, rgb(0xE0, 0xF2, 0xFE));
+                    self.d.label(cx, sr, true, 10.5, blue, HAlign::Center, sort.label());
+                } else {
+                    self.draw_card_box(cx, sr, 13.0, white, border, false);
+                    self.d.label(cx, sr, false, 10.5, muted, HAlign::Center, sort.label());
+                }
+                self.push_hit(sr, HitAction::SetWorkSort(sort));
+                sx -= 5.0;
+            }
+        }
+        y += 38.0;
+
+        // Friendly Empty State if no projects match active status filter
+        if visible_indices.is_empty() {
+            let eh = 132.0;
+            if self.rect_visible(y, eh) {
+                let er = rect(x, y, w, eh);
+                self.draw_card_box(cx, er, 22.0, white, border, false);
+                let empty_title = if self.projects.is_empty() {
+                    "No apps in My Work yet".to_string()
+                } else {
+                    format!("No {} apps right now", self.work_filter.label().to_lowercase())
+                };
+                self.d.label(cx, rect(x + 16.0, y + 22.0, w - 32.0, 22.0), true, 16.0, ink, HAlign::Center, &empty_title);
+                self.d.label(
+                    cx,
+                    rect(x + 16.0, y + 48.0, w - 32.0, 18.0),
+                    false,
+                    12.5,
+                    muted,
+                    HAlign::Center,
+                    "Pick any template or speak an idea to create one.",
                 );
-                let proj_id = self.projects[idx].id.clone();
+                let btn_w = 156.0;
+                let btn_r = rect(x + (w - btn_w) * 0.5, y + 80.0, btn_w, 34.0);
+                self.draw_grad_pill(cx, btn_r, 17.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+                if self.work_filter != WorkFilter::All && !self.projects.is_empty() {
+                    self.d.label(cx, btn_r, true, 12.5, white, HAlign::Center, "Show All Apps");
+                    self.push_hit(btn_r, HitAction::SetWorkFilter(WorkFilter::All));
+                } else {
+                    self.d.label(cx, btn_r, true, 12.5, white, HAlign::Center, "Browse Templates");
+                    self.push_hit(btn_r, HitAction::Tab(BottomTab::Create));
+                }
+            }
+            return y + eh + 20.0;
+        }
 
-                let cr = rect(x, y, w, 108.0);
-                self.draw_card_box(cx, cr, 22.0, white, border, false);
+        // Filtered & Sorted Project Cards (card hit pushed FIRST so Delete/Open always win!)
+        let card_h = 122.0;
+        for idx in visible_indices {
+            if self.rect_visible(y, card_h) {
+                let p = &self.projects[idx];
+                let icon_id = p.icon.shader_id();
+                let title = p.title.clone();
+                let subtitle = p.subtitle.clone();
+                let proj_id = p.id.clone();
+                let installed = p.installed;
+                let published = p.published_to_hub;
+                let status_lbl = p.status_label();
+                let stage = p.stage;
+                let version = p.version;
+                let ux_score = p.ux_score;
+                let time_str = store::relative_time(p.updated_at);
+                let armed_delete = self.pending_delete_id.as_deref() == Some(proj_id.as_str());
+
+                let (st_bg, st_fg) = if published {
+                    (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D))
+                } else if installed || stage == ProjectStage::Live {
+                    (rgb(0xCC, 0xFB, 0xF1), rgb(0x0F, 0x76, 0x6E))
+                } else if stage == ProjectStage::Publish {
+                    (rgb(0xE0, 0xE7, 0xFF), rgb(0x43, 0x38, 0xCA))
+                } else if stage == ProjectStage::Develop {
+                    (rgb(0xE0, 0xF2, 0xFE), rgb(0x03, 0x69, 0xA1))
+                } else {
+                    (rgb(0xFE, 0xF3, 0xC7), rgb(0xB4, 0x53, 0x09))
+                };
+
+                let cr = rect(x, y, w, card_h);
+                self.draw_card_box(cx, cr, 22.0, white, if armed_delete { rgb(0xFC, 0xA5, 0xA5) } else { border }, false);
+                // Push card background hit FIRST so inner action pills win in reverse hit_at order!
+                self.push_hit(cr, HitAction::OpenProject(proj_id.clone()));
 
                 let ib = rect(x + 14.0, y + 16.0, 56.0, 56.0);
                 self.draw_card_box(cx, ib, 16.0, rgb(0xF1, 0xF5, 0xF9), border, false);
@@ -1621,26 +1888,50 @@ impl StudioAppView {
                 );
 
                 let tx = ib.pos.x + 68.0;
-                let tw = (w - 96.0).max(80.0);
-                self.d.label_elided(cx, rect(tx, y + 14.0, tw - 74.0, 22.0), true, 16.0, ink, HAlign::Left, &title);
-                self.d.label_elided(cx, rect(tx, y + 38.0, tw, 18.0), false, 12.5, muted, HAlign::Left, &subtitle);
+                let del_reserve = if armed_delete { 104.0 } else { 66.0 };
+                let title_w = (x + w - tx - del_reserve - 12.0).max(60.0);
+                self.d.label_elided(cx, rect(tx, y + 14.0, title_w, 22.0), true, 16.0, ink, HAlign::Left, &title);
+                self.d.label_elided(cx, rect(tx, y + 38.0, (x + w - tx - 14.0).max(80.0), 17.0), false, 12.0, muted, HAlign::Left, &subtitle);
 
-                let br = rect(tx, y + 66.0, (tw - 80.0).min(175.0), 24.0);
-                self.d.rounded(cx, br, 12.0, rgb(0xDC, 0xFC, 0xE7));
-                self.d.label_elided(cx, rect(br.pos.x + 8.0, br.pos.y, br.size.x - 16.0, 24.0), true, 11.0, rgb(0x15, 0x80, 0x3D), HAlign::Center, &badge);
+                let meta = format!("{time_str} \u{00b7} v{version} \u{00b7} UX {ux_score}/100");
+                self.d.label_elided(cx, rect(tx, y + 58.0, (x + w - tx - 14.0).max(80.0), 16.0), false, 11.0, muted, HAlign::Left, &meta);
 
-                let open_r = rect(x + w - 82.0, y + 64.0, 68.0, 28.0);
+                // Safe 2-tap Delete / Confirm control (top-right)
+                if armed_delete {
+                    let cancel_r = rect(x + w - 36.0, y + 12.0, 24.0, 26.0);
+                    self.draw_card_box(cx, cancel_r, 13.0, rgb(0xF1, 0xF5, 0xF9), border, false);
+                    self.d.label(cx, cancel_r, true, 12.5, muted, HAlign::Center, "\u{00d7}");
+                    self.push_hit(cancel_r, HitAction::CancelDeleteProject);
+
+                    let confirm_r = rect(cancel_r.pos.x - 70.0, y + 12.0, 64.0, 26.0);
+                    self.d.rounded(cx, confirm_r, 13.0, red);
+                    self.d.label(cx, confirm_r, true, 11.0, white, HAlign::Center, "Confirm");
+                    self.push_hit(confirm_r, HitAction::DeleteProject(proj_id.clone()));
+                } else {
+                    let del_r = rect(x + w - 66.0, y + 12.0, 54.0, 26.0);
+                    self.draw_card_box(cx, del_r, 13.0, red_soft, rgb(0xFE, 0xCA, 0xCA), false);
+                    self.d.label(cx, del_r, true, 10.5, red, HAlign::Center, "Delete");
+                    self.push_hit(del_r, HitAction::ArmDeleteProject(proj_id.clone()));
+                }
+
+                // Bottom row: Color-coded Status Badge (+ On Home badge) on left, Open pill on right
+                let st_w = (self.d.measure(cx, true, 10.5, status_lbl) + 18.0).clamp(62.0, 112.0);
+                let st_r = rect(x + 14.0, y + 84.0, st_w, 24.0);
+                self.d.rounded(cx, st_r, 12.0, st_bg);
+                self.d.label(cx, st_r, true, 10.5, st_fg, HAlign::Center, status_lbl);
+
+                if published && installed {
+                    let hm_r = rect(st_r.pos.x + st_w + 6.0, y + 84.0, 70.0, 24.0);
+                    self.d.rounded(cx, hm_r, 12.0, rgb(0xF0, 0xFD, 0xFA));
+                    self.d.label(cx, hm_r, true, 10.0, rgb(0x0F, 0x76, 0x6E), HAlign::Center, "On Home");
+                }
+
+                let open_r = rect(x + w - 82.0, y + 82.0, 68.0, 28.0);
                 self.draw_card_box(cx, open_r, 14.0, rgb(0xF0, 0xF9, 0xFF), rgb(0x7D, 0xD3, 0xFC), false);
                 self.d.label(cx, open_r, true, 12.0, blue, HAlign::Center, "Open");
-                self.push_hit(open_r, HitAction::OpenProject(proj_id.clone()));
-
-                let del_r = rect(x + w - 68.0, y + 12.0, 54.0, 24.0);
-                self.d.label(cx, del_r, false, 11.5, muted, HAlign::Right, "Delete");
-                self.push_hit(del_r, HitAction::DeleteProject(proj_id.clone()));
-
-                self.push_hit(cr, HitAction::OpenProject(proj_id));
+                self.push_hit(open_r, HitAction::OpenProject(proj_id));
             }
-            y += 120.0;
+            y += card_h + 10.0;
         }
         y + 16.0
     }
@@ -4303,6 +4594,7 @@ impl StudioAppView {
         match action {
             HitAction::Tab(tab) => {
                 self.editing_idea = false;
+                self.pending_delete_id = None;
                 cx.hide_text_ime();
                 self.reset_scroll();
                 self.screen = match tab {
@@ -4339,20 +4631,65 @@ impl StudioAppView {
                 self.editing_idea = false;
             }
             HitAction::OpenTemplate(tpl_id) => {
-                let proj = store::create_from_template_fast(tpl_id);
-                let id = proj.id.clone();
-                let title = proj.title.clone();
-                self.projects.insert(0, proj);
-                self.screen = Screen::Workspace { project_id: id };
+                let default_var = templates::find_style_variant(tpl_id, None).map(|v| v.id);
+                self.editing_idea = false;
+                self.pending_delete_id = None;
+                cx.hide_text_ime();
                 self.preview_step = 0;
                 self.preview_tab = 0;
                 self.preview_detail = None;
                 self.preview_filter = 0;
+                self.screen = Screen::TemplatePreview {
+                    template_id: tpl_id,
+                    style_variant: default_var,
+                };
                 self.reset_scroll();
-                self.invalidate_caches();
-                self.show_toast(cx, format!("Opened {title} (4 interactive pages)"), false);
+            }
+            HitAction::MakeAppFromTemplate => {
+                if let Screen::TemplatePreview {
+                    template_id,
+                    style_variant,
+                } = self.screen.clone()
+                {
+                    let proj =
+                        store::create_from_template_custom_fast(template_id, style_variant, None);
+                    let id = proj.id.clone();
+                    let title = proj.title.clone();
+                    self.idea_draft = proj.idea.clone();
+                    self.idea_style = proj.style;
+                    self.projects.insert(0, proj);
+                    self.screen = Screen::Workspace { project_id: id };
+                    self.preview_detail = None;
+                    self.reset_scroll();
+                    self.invalidate_caches();
+                    self.show_toast(cx, format!("Created \"{title}\" \u{00b7} Added to My Work"), false);
+                }
+            }
+            HitAction::TemplateSpeak => {
+                if let Screen::TemplatePreview {
+                    template_id,
+                    style_variant,
+                } = self.screen.clone()
+                {
+                    voice_input::start(
+                        cx,
+                        VoiceTarget::StudioTemplateBuild {
+                            template_id: template_id.to_string(),
+                            style_variant: style_variant.map(|s| s.to_string()),
+                        },
+                    );
+                    self.ensure_motion_frame(cx);
+                }
+            }
+            HitAction::TemplateStopVoice => {
+                voice_input::stop(cx, true);
+                self.ensure_motion_frame(cx);
+            }
+            HitAction::TemplateCancelVoice => {
+                voice_input::cancel(cx);
             }
             HitAction::OpenProject(id) => {
+                self.pending_delete_id = None;
                 if let Some(p) = self.projects.iter().find(|p| p.id == id).cloned() {
                     self.idea_draft = p.idea.clone();
                     self.idea_style = p.style;
@@ -4379,6 +4716,7 @@ impl StudioAppView {
                 cx.hide_text_ime();
                 if let Some(p) = self.current_project_mut() {
                     p.stage = stage;
+                    p.updated_at = store::now_secs();
                     store::save_project_async(p.clone());
                 }
                 self.reset_scroll();
@@ -4387,6 +4725,7 @@ impl StudioAppView {
                 self.idea_style = style;
                 if let Some(p) = self.current_project_mut() {
                     p.style = style;
+                    p.updated_at = store::now_secs();
                     store::write_project_files_async(p.clone());
                 }
                 self.invalidate_caches();
@@ -4395,6 +4734,7 @@ impl StudioAppView {
                 let toast_msg = if let Some(p) = self.current_project_mut() {
                     let tid = p.template_id.clone().unwrap_or_else(|| "auraflow".to_string());
                     p.style_variant = Some(variant_id.to_string());
+                    p.updated_at = store::now_secs();
                     let title = if let Some(v) = templates::find_style_variant(&tid, Some(variant_id)) {
                         p.ux_score = v.judge_score;
                         p.last_status = format!("Style: {} (Judge {}/100)", v.title, v.judge_score);
@@ -4501,19 +4841,28 @@ impl StudioAppView {
             HitAction::SetPreviewTab(tab) => {
                 self.preview_tab = tab.min(3);
                 self.preview_detail = None;
-                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                if matches!(
+                    self.screen,
+                    Screen::FullScreenPreview { .. } | Screen::TemplatePreview { .. }
+                ) {
                     self.reset_scroll();
                 }
             }
             HitAction::OpenPreviewDetail(idx) => {
                 self.preview_detail = Some(idx);
-                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                if matches!(
+                    self.screen,
+                    Screen::FullScreenPreview { .. } | Screen::TemplatePreview { .. }
+                ) {
                     self.reset_scroll();
                 }
             }
             HitAction::ClosePreviewDetail => {
                 self.preview_detail = None;
-                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                if matches!(
+                    self.screen,
+                    Screen::FullScreenPreview { .. } | Screen::TemplatePreview { .. }
+                ) {
                     self.reset_scroll();
                 }
             }
@@ -4530,7 +4879,10 @@ impl StudioAppView {
                 self.preview_step = step_val;
                 self.preview_tab = 0;
                 self.preview_detail = None;
-                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                if matches!(
+                    self.screen,
+                    Screen::FullScreenPreview { .. } | Screen::TemplatePreview { .. }
+                ) {
                     self.reset_scroll();
                 }
             }
@@ -4543,6 +4895,19 @@ impl StudioAppView {
                 }
             }
             HitAction::ExitFullScreenToTemplates => {
+                if matches!(
+                    voice_input::snapshot(),
+                    VoiceSnapshot::Recording {
+                        target: VoiceTarget::StudioTemplateBuild { .. },
+                        ..
+                    } | VoiceSnapshot::Preparing {
+                        target: VoiceTarget::StudioTemplateBuild { .. }
+                    } | VoiceSnapshot::Transcribing {
+                        target: VoiceTarget::StudioTemplateBuild { .. }
+                    }
+                ) {
+                    voice_input::cancel(cx);
+                }
                 self.editing_idea = false;
                 cx.hide_text_ime();
                 self.preview_detail = None;
@@ -4556,7 +4921,26 @@ impl StudioAppView {
                 }
             }
             HitAction::CyclePreviewStyle => {
-                let toast_msg = if let Some(p) = self.current_project_mut() {
+                let toast_msg = if let Screen::TemplatePreview {
+                    template_id,
+                    style_variant,
+                } = self.screen.clone()
+                {
+                    let variants = templates::styles_for_template(template_id);
+                    if !variants.is_empty() {
+                        let cur_idx = style_variant
+                            .and_then(|vid| variants.iter().position(|v| v.id == vid))
+                            .unwrap_or(0);
+                        let next = &variants[(cur_idx + 1) % variants.len()];
+                        self.screen = Screen::TemplatePreview {
+                            template_id,
+                            style_variant: Some(next.id),
+                        };
+                        Some(format!("{} ({}/100)", next.title, next.judge_score))
+                    } else {
+                        None
+                    }
+                } else if let Some(p) = self.current_project_mut() {
                     let tid = p.template_id.clone().unwrap_or_else(|| "auraflow".to_string());
                     let variants = templates::styles_for_template(&tid);
                     if !variants.is_empty() {
@@ -4568,6 +4952,7 @@ impl StudioAppView {
                         let next = &variants[(cur_idx + 1) % variants.len()];
                         p.style_variant = Some(next.id.to_string());
                         p.ux_score = next.judge_score;
+                        p.updated_at = store::now_secs();
                         p.last_status = format!("Style: {} (Judge {}/100)", next.title, next.judge_score);
                         store::write_project_files_async(p.clone());
                         Some(format!("{} ({}/100)", next.title, next.judge_score))
@@ -4683,11 +5068,34 @@ impl StudioAppView {
                     }
                 }
             }
+            HitAction::SetWorkFilter(filter) => {
+                self.work_filter = filter;
+                self.pending_delete_id = None;
+                self.reset_scroll();
+            }
+            HitAction::SetWorkSort(sort) => {
+                self.work_sort = sort;
+                self.pending_delete_id = None;
+                self.reset_scroll();
+            }
+            HitAction::ArmDeleteProject(id) => {
+                self.pending_delete_id = Some(id);
+            }
+            HitAction::CancelDeleteProject => {
+                self.pending_delete_id = None;
+            }
             HitAction::DeleteProject(id) => {
+                let removed_title = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.title.clone())
+                    .unwrap_or_else(|| "Project".to_string());
+                self.pending_delete_id = None;
                 store::delete_project_async(id.clone());
                 self.projects.retain(|p| p.id != id);
                 self.invalidate_caches();
-                self.show_toast(cx, "Project removed", false);
+                self.show_toast(cx, format!("Deleted \"{removed_title}\""), false);
             }
             HitAction::DismissToast => {
                 self.toast = None;
@@ -4765,10 +5173,50 @@ impl Widget for StudioAppView {
                     self.idea_draft = text.clone();
                     if let Some(p) = self.current_project_mut() {
                         p.idea = text.clone();
+                        p.title = store::extract_title_from_template_prompt(&text, &p.title);
+                        p.updated_at = store::now_secs();
                         store::write_project_files_async(p.clone());
                     }
                     self.invalidate_caches();
                     self.show_toast(cx, format!("Heard: \"{text}\""), false);
+                    cx.redraw_area(self.area);
+                }
+                VoiceTarget::StudioTemplateBuild {
+                    template_id,
+                    style_variant,
+                } => {
+                    let mut proj = store::create_from_template_custom_fast(
+                        &template_id,
+                        style_variant.as_deref(),
+                        Some(&text),
+                    );
+                    let id = proj.id.clone();
+                    let title = proj.title.clone();
+                    self.idea_draft = proj.idea.clone();
+                    self.idea_style = proj.style;
+                    let mut started_ai = false;
+                    if crate::ai_host::can_transcribe() {
+                        let prompt = format!(
+                            "Build a new app \"{}\" from the {} template based on user request: {}",
+                            proj.title, template_id, text
+                        );
+                        if store::dispatch_ai_refinement(&mut proj, &prompt).is_ok() {
+                            started_ai = true;
+                        }
+                    }
+                    self.projects.insert(0, proj);
+                    self.screen = Screen::Workspace { project_id: id };
+                    self.preview_detail = None;
+                    self.reset_scroll();
+                    self.invalidate_caches();
+                    if started_ai {
+                        self.ensure_motion_frame(cx);
+                    }
+                    self.show_toast(
+                        cx,
+                        format!("Created \"{title}\" \u{00b7} Added to My Work"),
+                        false,
+                    );
                     cx.redraw_area(self.area);
                 }
                 VoiceTarget::StudioProjectRefine { project_id, .. } => {
@@ -5143,5 +5591,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn my_work_filters_are_mutually_exclusive_and_sorts_order_by_time_and_status() {
+        let mut p_old_idea = store::build_from_template_custom("habit_grid", None, Some("Old Idea"));
+        p_old_idea.stage = ProjectStage::Idea;
+        p_old_idea.updated_at = 1_000;
+
+        let mut p_dev = store::build_from_template_custom("wanderatlas", Some("solari"), Some("Tokyo Trip"));
+        p_dev.stage = ProjectStage::Develop;
+        p_dev.updated_at = 3_000;
+
+        let mut p_ready = store::build_from_template_custom("skypulse", Some("braun"), Some("Surf Weather"));
+        p_ready.stage = ProjectStage::Publish;
+        p_ready.updated_at = 2_000;
+
+        let mut p_pub = store::build_from_template_custom("pulsewire", Some("bloomberg"), Some("AI Wire"));
+        p_pub.stage = ProjectStage::Live;
+        p_pub.published_to_hub = true;
+        p_pub.updated_at = 1_500;
+
+        let projects = vec![p_old_idea, p_dev, p_ready, p_pub];
+
+        // Each project matches exactly one of the 4 status filter buckets
+        let bucket_sum: usize = [
+            WorkFilter::Developing,
+            WorkFilter::Published,
+            WorkFilter::Ready,
+            WorkFilter::Idea,
+        ]
+        .iter()
+        .map(|f| projects.iter().filter(|p| f.matches(p)).count())
+        .sum();
+        assert_eq!(bucket_sum, projects.len());
+        assert_eq!(projects.iter().filter(|p| WorkFilter::All.matches(p)).count(), 4);
+
+        // Newest sort: 3000, 2000, 1500, 1000
+        let mut idx: Vec<usize> = (0..projects.len()).collect();
+        WorkSort::Newest.sort_indices(&projects, &mut idx);
+        assert_eq!(idx, vec![1, 2, 3, 0]);
+
+        // Oldest sort: 1000, 1500, 2000, 3000 (surfaces old drafts for easy cleanup)
+        WorkSort::Oldest.sort_indices(&projects, &mut idx);
+        assert_eq!(idx, vec![0, 3, 2, 1]);
+
+        // Status sort: Published -> Ready -> Developing -> Idea
+        WorkSort::Status.sort_indices(&projects, &mut idx);
+        assert_eq!(idx, vec![3, 2, 1, 0]);
     }
 }

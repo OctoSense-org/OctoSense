@@ -45,6 +45,12 @@ pub enum VoiceTarget {
     StudioIdea,
     /// Speaking a refinement inside OctoSense Studio (Step 2: Developing).
     StudioProjectRefine { project_id: String, title: String },
+    /// Speaking directly on a template preview to create a new customized app
+    /// (e.g., "用这个模版做一个东京美食攻略 app" / "Make a Tokyo food trip app").
+    StudioTemplateBuild {
+        template_id: String,
+        style_variant: Option<String>,
+    },
 }
 
 /// Snapshot drawn by Assistant and the floating Studio Voice Refine bar.
@@ -316,8 +322,11 @@ pub(crate) fn asr_prompt(target: &VoiceTarget) -> String {
              Common terms: layout, hero, header, button, card, icon, gradient, spacing, typography, \
              contrast, dark mode, light mode, font size, chart, list, padding, margin, color."
         ),
-        VoiceTarget::StudioIdea | VoiceTarget::StudioProjectRefine { .. } => {
-            "OctoSense Studio mobile app creator voice input. Common terms: \
+        VoiceTarget::StudioIdea
+        | VoiceTarget::StudioProjectRefine { .. }
+        | VoiceTarget::StudioTemplateBuild { .. } => {
+            "OctoSense Studio mobile app creator voice input (English and Chinese). Common terms: \
+             用这个模版做一个, 做一个, app, template, travel, wellness, weather, Paris, tech news, \
              Hydrate, orb, shader, liquid glass, animation, tracker, timer, notes, ledger, \
              color, colorful, dark mode, icon, card, layout, Makepad, graphics."
                 .to_string()
@@ -483,7 +492,10 @@ fn begin_capture(
         return;
     };
 
-    let default_auto_send = matches!(target, VoiceTarget::StudioRefine { .. });
+    let default_auto_send = matches!(
+        target,
+        VoiceTarget::StudioRefine { .. } | VoiceTarget::StudioTemplateBuild { .. }
+    );
     let shared = Arc::new(CaptureShared::new(default_auto_send));
     let cb_shared = shared.clone();
     cx.audio_input(0, move |info, buffer| {
@@ -710,6 +722,23 @@ fn deliver_transcript(
                 let mut s = s.borrow_mut();
                 s.studio_inbox = Some((
                     VoiceTarget::StudioProjectRefine { project_id, title },
+                    text.to_string(),
+                ));
+                bump(&mut s);
+            });
+            None
+        }
+        VoiceTarget::StudioTemplateBuild {
+            template_id,
+            style_variant,
+        } => {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.studio_inbox = Some((
+                    VoiceTarget::StudioTemplateBuild {
+                        template_id,
+                        style_variant,
+                    },
                     text.to_string(),
                 ));
                 bump(&mut s);
