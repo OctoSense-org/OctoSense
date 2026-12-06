@@ -52,8 +52,10 @@
 | `model.budget` | `{}` | 现有调用/令牌预算，加上 `media` 资源使用量和上限 |
 
 图片尺寸为 `512x512`、`1024x1024`（默认）、`1536x1024` 和 `1024x1536`。
-OpenAI 路由会在提交前拒绝 `512x512` 和 `seed`；MiniMax 路由支持两者。
-每次请求只生成一张图片。PNG/JPEG 的实际尺寸必须匹配请求。语音输出为 MP3；应用
+OpenAI 路由会在提交前拒绝 `512x512` 和 `seed`；Gemini 路由会在提交前拒绝 `seed`；
+MiniMax 路由支持两者。每次请求只生成一张图片。OpenAI 与 MiniMax 要求 PNG/JPEG 的实际
+尺寸精确匹配请求；Gemini 按宽高比（`1:1`、`3:2`、`2:3`）生成，校验方向一致并返回实际
+解码后的像素尺寸。语音输出为 MP3；应用
 应说明声音由 AI 生成。供应商不提供时长时不返回该字段，宿主不会编造时长。
 向量必须由有限数值组成、维数一致且不超过 4096；供应商批量索引经过校验和排序。
 
@@ -68,7 +70,8 @@ H3 提供分辨率级别和宽高比，不提供精确像素尺寸、帧率或�
 
 | 已配置供应商 | 宿主选择的媒体模型 |
 | --- | --- |
-| OpenAI | 图片：`gpt-image-1-mini` / `gpt-image-1`；语音：`gpt-4o-mini-tts`；向量：`text-embedding-3-small` / `text-embedding-3-large` |
+| OpenAI | 图片：`gpt-image-2.6-flare`（`medium`）/ `gpt-image-2.6-sunburst`（`high`）；语音：`gpt-4o-mini-tts`；向量：`text-embedding-3-small` / `text-embedding-3-large` |
+| Google Gemini | 图片：`gemini-2.5-flash-image` / `gemini-3-pro-image-preview` |
 | MiniMax / MiniMax CN | 图片：`image-01`；语音：`speech-2.8-turbo` / `speech-2.8-hd`；视频：`MiniMax-H3` |
 | OpenAI-compatible / llama-server / LM Studio | 仅支持向量，且运营者必须在带凭证的 HTTPS 路由上显式配置 `text-embedding-*` 模型 |
 
@@ -153,6 +156,7 @@ MiniMax H3 需要按量计费 API 权益；仅有 M Plan/聊天账户并不足�
 真实供应商权益检查或设备渲染验收。
 
 协议来源：[OpenAI 图片](https://developers.openai.com/api/reference/resources/images/methods/generate)、
+[Gemini 图片生成](https://ai.google.dev/gemini-api/docs/image-generation)、
 [OpenAI 语音](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)、
 [OpenAI 向量](https://developers.openai.com/api/reference/resources/embeddings/methods/create)、
 [MiniMax 图片适配器](https://github.com/MiniMax-AI/cli/blob/main/src/sdk/image/index.ts)、

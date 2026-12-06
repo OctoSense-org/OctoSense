@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use makepad_widgets::log;
 
-use octos_core::{ui_protocol::TurnId, SessionKey};
+use octos_core::SessionKey;
+use octos_ui_protocol::ui_protocol::TurnId;
 
 const HEADER: &str = "You ARE the app agent and you OWN the whole flow:";
 const END: &str = "===== END REFERENCE =====";

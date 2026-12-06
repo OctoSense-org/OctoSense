@@ -4,7 +4,7 @@
     "base_revision": "d653bc4493619ab979ccff165cf48c0c63b77d19",
     "patch": "tools/runtime-patches/makepad-settings.patch",
     "sha256": "3a79cddddc89dc4d064a9f0bdd17dc8111dcab9c796a334d95f61ecb9d5011aa",
-    "tree": "835e6ddbd867b1f03ac8b398e65564fa51491def",
+    "tree": "9d9d7a7a100fb2e7d6a2bee9c2e44af3db2cbe8a",
     "product_fixes": [
       "Settings integration: Android IME synchronization, accessibility and reduced motion, GLES program-cache validation, obscured-gesture cancellation and scroll-position observation.",
       "Contained-app isolation and secret-input restrictions come from the pinned upstream runtime; the Settings overlay preserves those gates.",
@@ -64,7 +64,14 @@
       "YouTube search can retry an exhausted request using the original query, without replacing a pending or successful fetch.",
       "macOS look, second part: later Mac appearance and interaction changes in the native apps (Sheets, Browser, Terminal, Task, Files, PDF, Image, Notes, Reminders, Clock, Weather, Calculator, Finance, Route and AI) and shared widgets (context and pop-up menus, map overlays, image quarter turns, text input), with the app-module menu rows that carry their own commands.",
       "A native worker can observe a Splash storage scope expiring when its isolate, app identity, jail root or quota changes.",
-      "Engine output and Splash file mutations coordinate publication into the same storage quota while native work runs off the UI thread."
+      "Engine output and Splash file mutations coordinate publication into the same storage quota while native work runs off the UI thread.",
+      "OpenHarmony registers the ability's files directory before shell startup so linked apps save state inside their sandbox.",
+      "OpenHarmony checks the application's current camera or microphone grant through the NDK without opening the OS permission dialog.",
+      "OpenHarmony scopes native approval to finger input from an enumerated, local, nonvirtual built-in touchscreen.",
+      "The OpenHarmony approval path checks the device ID on the original ArkUI touch event. Native XComponent motion updates remain on their existing path.",
+      "OpenHarmony performance: 120Hz XComponent/NativeVSync expected frame rate + DVSync pacing, HarmonyOS KernelEnhanceKit QoS thread boost, touch-move coalescing, post-paint VM GC, PerfMonitor channels, and TBDR depth/stencil glInvalidateFramebuffer.",
+      "OpenHarmony/Android GLES texture readback: resolve core eglGetCurrentContext from libEGL before falling back to eglGetProcAddress, matching poll_texture_fences.",
+      "OpenHarmony microphone capture: implement CxMediaApi audio input via dynamic libohaudio.so (OH_AudioCapturer) with API 20+ and API 10 callback support."
     ],
     "stacked": [
       {
@@ -270,6 +277,34 @@
       {
         "patch": "tools/runtime-patches/makepad-storage-commits.patch",
         "sha256": "4ccb667fcc7ca853517e4ad67839bad4aa2f72db41a2a10af5ae347b032b4a84"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-app-storage.patch",
+        "sha256": "8bfd36713993046a9bc3ce4911553552a6816205eb2eb208a4ff88d3e0c70693"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-permission-check.patch",
+        "sha256": "04588d2ab1c161a5aa1c17d1b872e978a48770686363edd89333d36f930b6814"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-physical-touch.patch",
+        "sha256": "bde47b1bf6cccec97c1c6b5db97e7097668ec98f8b350634c570390af0e7258c"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-original-touch-device.patch",
+        "sha256": "9f8ab3b78077ca048d37688f17a95d4bbcff03d72239260144e4d7f295831438"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-perf.patch",
+        "sha256": "02c9ee857a73d11ccc2e895d62ed3ead27b1ed821c5d603a189f583cae6da35c"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-readback-egl.patch",
+        "sha256": "214353393cf7945a6ca38a7d7cdfb3d5a32d3fc7471775eabfea6462d6e0fef9"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-audio-input.patch",
+        "sha256": "86df8dde141499520219660a66abed4b4298704505f0b6e9e1d030458e09c689"
       }
     ]
   }

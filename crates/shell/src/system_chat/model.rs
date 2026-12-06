@@ -639,14 +639,28 @@ impl ChatModel {
                 _ => {}
             }
         }
-        // Keep what history cannot know: notices and a question or approval
-        // still open.
+        // Keep what history cannot know: notices, a question or approval still
+        // open, and live items of an in-flight turn whose pre-turn hydrate
+        // reply arrived right after `turn/start`.
+        let running_turn = self.phase.running_turn().map(str::to_string);
         for item in std::mem::take(&mut self.items) {
-            let keep = match &item {
-                Item::Question { answered: None, .. } => true,
-                Item::Approval { state: ApprovalState::Waiting | ApprovalState::External, .. } => true,
-                _ => false,
+            let item_turn = match &item {
+                Item::Message { turn, .. } | Item::Tool { turn, .. } => turn.as_deref(),
+                _ => None,
             };
+            let in_running = running_turn.is_some()
+                && item_turn == running_turn.as_deref()
+                && !items.iter().any(|existing| match (existing, &item) {
+                    (Item::Message { role: r1, turn: t1, .. }, Item::Message { role: r2, turn: t2, .. }) => r1 == r2 && t1 == t2,
+                    (Item::Tool { call_id: c1, .. }, Item::Tool { call_id: c2, .. }) => !c1.is_empty() && c1 == c2,
+                    _ => false,
+                });
+            let keep = in_running
+                || match &item {
+                    Item::Question { answered: None, .. } => true,
+                    Item::Approval { state: ApprovalState::Waiting | ApprovalState::External, .. } => true,
+                    _ => false,
+                };
             if keep {
                 items.push(item);
             }

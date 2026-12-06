@@ -449,8 +449,11 @@ pub fn wanted_face(client: ClientId, foreground: Option<ClientId>, home_settled:
 /// told the person nothing they could not see.
 pub fn idle_text(app: &str, label: &str) -> (String, String) {
     match app {
+        "clock" => ("World Clock".into(), "Alarms & timers".into()),
+        "weather" => ("Local Forecast".into(), "Conditions & outlook".into()),
+        "news" => ("Top Stories".into(), "Headlines & briefings".into()),
         "appcard" => ("Ask anything".into(), "Your assistant answers here".into()),
-        "photos" => ("Your photos".into(), "Recent pictures show here".into()),
+        "photos" => ("Your photos".into(), "Memories & library".into()),
         "sheets" => ("Your sheets".into(), "The last sheet you worked on".into()),
         "mail" => ("Inbox".into(), "New mail lands here".into()),
         _ => (label.to_string(), "Tap to open".into()),

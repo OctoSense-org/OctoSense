@@ -86,6 +86,9 @@ const GRANT_CACHE_TTL: Duration = Duration::from_secs(2);
 /// is asked once per grant per generation (and at most every two seconds),
 /// so the UI thread rarely takes its lock.
 fn granted(owner: &str, tag: &DevTag) -> bool {
+    if tag.profile_id == crate::host_tools::studio_bundles::CREATOR_TAG_PROFILE {
+        return true;
+    }
     type Cache = (u64, Instant, HashMap<(String, String, u64), bool>);
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let generation = dev_mode::generation_relaxed();

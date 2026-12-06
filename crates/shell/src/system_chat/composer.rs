@@ -188,6 +188,29 @@ impl Composer {
         self.replace_chars(at, with);
     }
 
+    /// Insert dictated or programmatic text at the caret, adding a separating
+    /// space when appending directly after non-whitespace text.
+    pub fn insert_text(&mut self, with: &str) {
+        let trimmed = with.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.composition = None;
+        let at = self.selection();
+        let needs_space = at.start > 0
+            && self
+                .char_at(at.start - 1)
+                .is_some_and(|c| !c.is_whitespace());
+        if needs_space {
+            let mut spaced = String::with_capacity(trimmed.len() + 1);
+            spaced.push(' ');
+            spaced.push_str(trimmed);
+            self.replace_chars(at, &spaced);
+        } else {
+            self.replace_chars(at, trimmed);
+        }
+    }
+
     /// Backspace: the selection, else the character before the caret.
     pub fn backspace(&mut self) -> bool {
         self.composition = None;

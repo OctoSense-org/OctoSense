@@ -19,16 +19,17 @@ use octos_app_transport::{
     kernel, ws, Capabilities, ConnectionState, LifecycleResult, OutboundCommand, TransportConfig,
     TransportEvent,
 };
-use octos_core::app_ui::{
+use octos_ui_protocol::app_ui::{
     AppUiBackendEvent as UiNotification, AppUiInputItem as InputItem,
     AppUiInterruptTurn as TurnInterruptParams, AppUiOpenSession as SessionOpenParams,
     AppUiSubmitPrompt as TurnStartParams,
 };
-use octos_core::ui_protocol::{
+use octos_ui_protocol::ui_protocol::{
     ApprovalDecision, ApprovalId, ApprovalRespondParams, PayloadV2, ReasoningEffortLevel,
     TaskOutputReadParams, UiCursor,
 };
-use octos_core::{ui_protocol::TurnId, SessionKey};
+use octos_core::SessionKey;
+use octos_ui_protocol::ui_protocol::TurnId;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -362,7 +363,7 @@ impl OctosUiAgent {
     /// with no assistant text (an empty reply; a decode failure) completes
     /// the turn on what streamed, so it never hangs on a bad reply.
     fn complete_from_hydrate(&mut self, turn: &TurnId, result: serde_json::Value) -> Vec<AgentEvent> {
-        let text = match serde_json::from_value::<octos_core::ui_protocol::SessionHydrateResult>(result) {
+        let text = match serde_json::from_value::<octos_ui_protocol::ui_protocol::SessionHydrateResult>(result) {
             Ok(r) => {
                 let rows = r.messages.unwrap_or_default();
                 let tagged = rows
@@ -576,7 +577,7 @@ impl OctosUiAgent {
                     return Vec::new();
                 };
                 match serde_json::from_value::<
-                    octos_core::ui_protocol::SessionHydrateResult,
+                    octos_ui_protocol::ui_protocol::SessionHydrateResult,
                 >(result)
                 {
                     Ok(r) => {
@@ -692,7 +693,7 @@ impl OctosUiAgent {
                 let turn = self.prompt_ids.keys()
                     .find(|turn| turn.0.to_string() == ev.envelope.turn_id).cloned();
                 if let Some(turn) = turn {
-                    let success = matches!(outcome, octos_core::ui_protocol::TurnTerminalOutcome::Completed);
+                    let success = matches!(outcome, octos_ui_protocol::ui_protocol::TurnTerminalOutcome::Completed);
                     // The legacy `turn/completed` may already have reached
                     // this turn and be holding it for its durable text; its
                     // metrics were recorded then. Record them once.
@@ -1276,7 +1277,7 @@ impl ApprovalHandle {
 #[cfg(test)]
 mod generation_terminal_tests {
     use super::*;
-    use octos_core::ui_protocol::{EnvelopeV2, EnvelopeV2Notification, TurnTerminalOutcome, TurnCompletedEvent};
+    use octos_ui_protocol::ui_protocol::{EnvelopeV2, EnvelopeV2Notification, TurnTerminalOutcome, TurnCompletedEvent};
 
     fn agent() -> OctosUiAgent {
         let (cmd_tx, _) = tokio::sync::mpsc::channel(1);
@@ -1316,7 +1317,7 @@ mod generation_terminal_tests {
                 payload: PayloadV2::AssistantPersisted {
                     text: text.into(),
                     assistant_segment_id: format!("{}:assistant:iteration:1", turn.0),
-                    meta: octos_core::ui_protocol::MessageMeta {
+                    meta: octos_ui_protocol::ui_protocol::MessageMeta {
                         message_id: "row-1".into(),
                         persisted_at: chrono::Utc::now(),
                         media: Vec::new(),

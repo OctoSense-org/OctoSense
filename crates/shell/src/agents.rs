@@ -376,15 +376,28 @@ pub fn system_note() -> Option<String> {
     Some(format!("[OctoSense: apps with an agent: {}. peer_send_input takes a peer slug from peer_list, never an app id; never guess a peer that peer_list does not show.]", parts.join("; ")))
 }
 
-/// Strip [`system_note`] from a message's text (the transcript keeps it; the
-/// person does not need to see it).
+/// Strip shell-prepended notes ([`system_note`] and voice-refinement context
+/// headers) from a message's text (the transcript keeps them; the person does
+/// not need to see them).
 pub fn strip_note(text: &str) -> &str {
-    match text.strip_prefix("[OctoSense: apps with an agent:") {
-        Some(rest) => match rest.find("]\n") {
-            Some(end) => rest[end + 2..].trim_start(),
-            None => text,
-        },
-        None => text,
+    let mut cur = text;
+    loop {
+        if let Some(rest) = cur.strip_prefix("[OctoSense: apps with an agent:") {
+            if let Some(end) = rest.find("]\n") {
+                cur = rest[end + 2..].trim_start();
+                continue;
+            }
+        }
+        if let Some(rest) = cur.strip_prefix("[Voice refinement for open Studio app ") {
+            if let Some(end) = rest.find('\n') {
+                let after = rest[end + 1..].trim_start();
+                if !after.is_empty() {
+                    cur = after;
+                    continue;
+                }
+            }
+        }
+        return cur;
     }
 }
 

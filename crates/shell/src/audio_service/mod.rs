@@ -26,7 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-mod codec;
+pub(crate) mod codec;
 #[cfg(test)]
 mod tests;
 

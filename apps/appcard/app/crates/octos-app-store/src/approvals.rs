@@ -11,7 +11,7 @@
 
 // see octos-core ui_protocol.rs:85 (ApprovalId), :566 (ApprovalDecision),
 // :1480 (ApprovalRequestedEvent)
-use octos_core::ui_protocol::{ApprovalDecision, ApprovalId, ApprovalRequestedEvent};
+use octos_ui_protocol::ui_protocol::{ApprovalDecision, ApprovalId, ApprovalRequestedEvent};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl ApprovalsSlice {
 mod tests {
     use super::*;
     use octos_core::SessionKey;
-    use octos_core::ui_protocol::TurnId;
+    use octos_ui_protocol::ui_protocol::TurnId;
     use uuid::Uuid;
 
     fn ev(id: &ApprovalId) -> ApprovalRequestedEvent {

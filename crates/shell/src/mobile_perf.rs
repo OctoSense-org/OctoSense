@@ -288,12 +288,12 @@ pub fn saw_event(event: &Event) {
 /// without a presentation boundary need the scene-draw fallback.
 pub fn frame_boundary(cx: &mut Cx) {
     if !enabled() { return; }
-    #[cfg(not(any(target_os = "macos", target_os = "android")))]
+    #[cfg(not(any(target_os = "macos", target_os = "android", target_env = "ohos")))]
     {
         let time = cx.seconds_since_app_start();
         cx.perf_monitor.frame_boundary(time);
     }
-    #[cfg(any(target_os = "macos", target_os = "android"))]
+    #[cfg(any(target_os = "macos", target_os = "android", target_env = "ohos"))]
     let _ = &cx;
     COLLECTOR.with(|c| {
         let mut c = c.borrow_mut();

@@ -206,11 +206,23 @@ pub fn managed() -> Option<Vec<ManagedSkill>> {
 // ---- where they go ----------------------------------------------------------
 
 /// The skills dir octos reads for the system agent's profile:
-/// `<core dir>/profiles/_main/data/skills`, or `<data_dir>/skills` when the
-/// `_main` profile names its own absolute `data_dir` (octos's
-/// `ProfileStore::resolve_data_dir`). A profile that cannot be read leaves
-/// the default; a `data_dir` that is not absolute is refused.
+/// - On OpenHarmony (`target_env = "ohos"`), the embedded in-process core
+///   (`octos_cli::embedded::serve_io` -> `local_oup::bootstrap`) uses
+///   `core_dir` (`<home>/.octos`) directly as `profile_data_dir`, so its
+///   skills and `skill_read_zone` live at `<core dir>/skills`.
+/// - Elsewhere (`octos serve --stdio` / `--host-managed`),
+///   `ProfileStore::resolve_data_dir` uses `<core dir>/profiles/_main/data/skills`,
+///   or `<data_dir>/skills` when `_main.json` names an absolute `data_dir`.
+///   A profile that cannot be read leaves the default; a `data_dir` that is
+///   not absolute is refused.
 pub fn skills_dir(core_dir: &Path) -> Result<PathBuf, String> {
+    skills_dir_for(core_dir, cfg!(target_env = "ohos"))
+}
+
+fn skills_dir_for(core_dir: &Path, embedded_in_process: bool) -> Result<PathBuf, String> {
+    if embedded_in_process {
+        return Ok(core_dir.join("skills"));
+    }
     let profile = crate::dirs::profile_path(core_dir);
     let named = std::fs::read(&profile)
         .ok()
@@ -470,6 +482,8 @@ mod tests {
         // A relative one is not followed.
         std::fs::write(core.join("profiles/_main.json"), r#"{"id":"_main","data_dir":"rel"}"#).unwrap();
         assert!(skills_dir(&core).is_err());
+        // The embedded in-process core (OpenHarmony) uses `<core_dir>/skills`.
+        assert_eq!(skills_dir_for(&core, true).unwrap(), core.join("skills"));
         let _ = std::fs::remove_dir_all(core);
     }
 

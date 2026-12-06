@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use octos_core::ui_protocol::{
+use octos_ui_protocol::ui_protocol::{
     JSON_RPC_VERSION, RpcError, RpcErrorResponse, RpcNotification, RpcRequest, RpcResponse,
 };
 use serde::{Deserialize, Serialize};

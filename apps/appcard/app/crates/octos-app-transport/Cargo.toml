@@ -18,6 +18,7 @@ url               = { workspace = true }
 reqwest           = { workspace = true }
 log               = { workspace = true }
 octos-core        = { workspace = true }
+octos-ui-protocol = { workspace = true }
 # The shell's octos kernel: started, shared and restarted by the core; this
 # crate only speaks UI Protocol frames over a connection to it.
 octosense-kernel = { workspace = true }

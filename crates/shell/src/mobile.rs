@@ -548,8 +548,11 @@ pub struct ScenePlan {
 impl PhoneState {
     pub fn scene_plan(&self, ios: bool) -> ScenePlan {
         let app_settled = self.screen == PhoneScreen::App && self.openness >= 0.999 && self.overview <= 0.001;
-        let glass = (ios && self.openness < 0.999)
-            || self.overview > 0.001
+        // The iOS home dock samples only the static wallpaper and uses the
+        // cached wallpaper blur (desk/phone.rs PhoneWallpaperCache), so Home
+        // page swipes, Glance, App Library and app open/close no longer need
+        // the full-screen BackdropCompositor every frame.
+        let glass = self.overview > 0.001
             || self.groups.window_visible()
             || self.shade.open > 0.001
             || (ios && self.keyboard > 0.5);
@@ -880,8 +883,8 @@ mod tests {
         let mut phone = PhoneState::default();
         // An idle Android home page: nothing frosted, straight to the window.
         assert_eq!(phone.scene_plan(false), ScenePlan { compose: false, wallpaper: true, home: true });
-        // iOS's dock is glass: the home page composes.
-        assert_eq!(phone.scene_plan(true), ScenePlan { compose: true, wallpaper: true, home: true });
+        // iOS's dock samples the cached static wallpaper blur, so Home draws straight to the window.
+        assert_eq!(phone.scene_plan(true), ScenePlan { compose: false, wallpaper: true, home: true });
         // The shade over the home page samples the scene.
         phone.shade.open = 0.5;
         assert!(phone.scene_plan(false).compose);

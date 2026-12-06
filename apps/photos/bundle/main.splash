@@ -12,23 +12,27 @@ let ui_desk = try { theme.ui_pointer == true } catch { false }
 // edge, its toolbar is 52 points tall, and the lights sit over the leading 84 points
 // of the toolbar, or over the top of a sidebar. Other desktops keep a title bar.
 let ui_unified = ui_desk && try { theme.ui_unified == true } catch { false }
+// Both macOS desktop and iOS phone share Apple HIG semantic colors and visual
+// polish; `ui_desk` still governs pointer vs touch metrics and layouts.
+let ui_apple = try { theme.ui_apple == true } catch { false }
 fn ui_by(touch, desk){ if ui_desk { desk } else { touch } }
 let ui_ink = theme.color_text
 let ui_page = theme.color_bg_app
 let ui_light = dot(ui_ink, #x36b61200) < 0.5
-let ui_surface = if ui_light { #xffffff } else { mix(ui_page, ui_ink, ui_by(0.06, 0.07)) }
-let ui_field = if ui_desk && ui_light { #xffffff } else { mix(ui_page, ui_ink, ui_by(0.075, 0.07)) }
+let ui_surface = if ui_light { #xffffff } else if ui_apple && !ui_desk { #x1c1c1e } else { mix(ui_page, ui_ink, ui_by(0.06, 0.07)) }
+let ui_field = if (ui_desk || ui_apple) && ui_light { #xffffff } else if ui_apple && !ui_desk { #x2c2c2e } else { mix(ui_page, ui_ink, ui_by(0.075, 0.07)) }
 let ui_hover = mix(ui_page, ui_ink, ui_by(0.12, 0.07))
-let ui_border = mix(ui_page, ui_ink, ui_by(0.22, 0.14))
-let ui_muted = mix(ui_ink, ui_page, ui_by(0.24, 0.26))
+let ui_border = if ui_apple && !ui_desk { if ui_light { #xd1d1d6 } else { #x38383a } } else { mix(ui_page, ui_ink, ui_by(0.22, 0.14)) }
+let ui_muted = if ui_apple && !ui_desk { if ui_light { #x6c6c70 } else { #x98989f } } else { mix(ui_ink, ui_page, ui_by(0.24, 0.26)) }
 // The Mac's system colours where the page is a Mac's, near white or near black;
-// a retro style's mid-gray page keeps text that is mostly ink.
+// a retro style's mid-gray page keeps text that is mostly ink. iOS phone shares
+// the Apple HIG semantic palette while keeping touch metrics.
 let ui_lum = dot(ui_page, #x36b61200)
 let ui_mac = ui_desk && (ui_lum > 0.86 || ui_lum < 0.25)
-let ui_link = if ui_mac { if ui_light { #x0060c0 } else { #x6cb8ff } } else { mix(ui_ink, #x356bce, 0.25) }
-let ui_primary = ui_by(#x285cd6, #x0071e3)
-let ui_success = if ui_mac { if ui_light { #x1a7030 } else { #x30d158 } } else { mix(ui_ink, #x28a55b, 0.20) }
-let ui_danger = if ui_mac { if ui_light { #xc70012 } else { #xffa097 } } else { mix(ui_ink, #xe13b53, 0.20) }
+let ui_link = if ui_mac { if ui_light { #x0060c0 } else { #x6cb8ff } } else if ui_apple { if ui_light { #x007aff } else { #x0a84ff } } else { mix(ui_ink, #x356bce, 0.25) }
+let ui_primary = if ui_desk { #x0071e3 } else if ui_apple { if ui_light { #x007aff } else { #x0a84ff } } else { #x285cd6 }
+let ui_success = if ui_mac { if ui_light { #x1a7030 } else { #x30d158 } } else if ui_apple { if ui_light { #x248a3d } else { #x30d158 } } else { mix(ui_ink, #x28a55b, 0.20) }
+let ui_danger = if ui_mac { if ui_light { #xc70012 } else { #xffa097 } } else if ui_apple { if ui_light { #xd70015 } else { #xff453a } } else { mix(ui_ink, #xe13b53, 0.20) }
 // The Mac's surfaces: a sidebar and a toolbar a shade off the page, a selection
 // in the sidebar's own gray, a push button's face.
 let ui_sidebar = mix(ui_page, ui_ink, 0.03)
@@ -74,7 +78,10 @@ let UiButton = ButtonFlat{height: ui_by(44, 28) margin: 0 padding: Inset{left: u
     draw_icon +: {color: ui_ink}
 }
 let UiPrimary = UiButton{
-    draw_bg +: {border_size: 0.0 color: ui_primary color_hover: ui_by(#x3468df, #x006edb) color_down: ui_by(#x204cb8, #x0060c0) color_focus: ui_by(#x204cb8, ui_primary)}
+    draw_bg +: {border_size: 0.0 color: ui_primary
+        color_hover: if ui_desk || ui_apple { #x006edb } else { #x3468df }
+        color_down: if ui_desk || ui_apple { #x005ecb } else { #x204cb8 }
+        color_focus: if ui_desk || ui_apple { ui_primary } else { #x204cb8 }}
     draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff}
     draw_icon +: {color: #xffffff}
 }
@@ -85,10 +92,12 @@ let UiField = TextInput{width: Fill height: ui_by(48, 28) margin: 0 padding: Ins
     draw_bg +: {color: ui_field color_hover: ui_field color_focus: ui_field color_empty: ui_field
         border_color: ui_border border_color_hover: ui_by(ui_link, ui_border) border_color_focus: ui_link border_color_empty: ui_border border_radius: ui_by(12.0, 3.0)}
     draw_text +: {color: ui_ink color_hover: ui_ink color_focus: ui_ink color_empty: ui_muted color_empty_hover: ui_muted color_empty_focus: ui_muted text_style: theme.font_regular{font_size: ui_by(15, 9.75)}}
-    draw_selection.color: #x557dcc55
+    draw_selection.color: if ui_apple { #x007aff44 } else { #x557dcc55 }
 }
 let UiCard = RoundedView{width: Fill height: Fit flow: Down spacing: ui_by(12, 8) padding: ui_by(20, 14)
-    show_bg: true draw_bg +: {color: ui_surface border_radius: ui_by(16.0, 5.0) border_size: ui_by(0.0, 1.0) border_color: ui_by(#x00000000, ui_border)}}
+    show_bg: true draw_bg +: {color: ui_surface border_radius: ui_by(16.0, 5.0)
+        border_size: if ui_desk { 1.0 } else if ui_apple { 0.75 } else { 0.0 }
+        border_color: if ui_desk || ui_apple { ui_border } else { #x00000000 }}}
 let UiCaption = Label{padding: 0 flow: Flow.Right{wrap: true} width: Fill draw_text +: {color: ui_muted text_style: theme.font_regular{font_size: ui_by(13, 8.25) line_spacing: 1.4}}}
 let UiTitle = Label{padding: 0 flow: Flow.Right{wrap: true} width: Fill draw_text +: {color: ui_ink text_style: theme.font_bold{font_size: ui_by(28, 16.5) line_spacing: 1.2}}}
 // The Mac's parts. They are drawn on a desktop only; a phone keeps its pages.
@@ -161,7 +170,7 @@ let UiEmpty = View{width: Fill height: Fill flow: Down align: Align{x: 0.5 y: 0.
 // crates/shell/src/connected_review.rs; `app` is the bundle's id, "os.writer"); a host
 // without the shell has none, and the alert keeps its words alone.
 let UiAlertIcon = try { mod.widgets.ReviewAppIcon } catch { nil }
-let ui_alert_icon = ui_mac && UiAlertIcon != nil
+let ui_alert_icon = (ui_mac || ui_apple) && UiAlertIcon != nil
 // A Mac's alert as macOS has drawn it since 11 (Files' Empty Trash): 260 points
 // wide, the app's 64-point icon on top, the title and its words centred under it,
 // then the buttons. Two sit side by side, each as wide as the other, the default
@@ -924,10 +933,18 @@ let MediaButton = UiButton{
     draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff}
     draw_bg +: {color_hover: #xffffff22 color_down: #xffffff33 color_focus: #xffffff22}
 }
-let Segment = UiPill{width: Fill padding: 6 draw_bg +: {color: #x00000000 color_hover: ui_hover color_down: ui_hover color_focus: ui_hover}}
+let Segment = UiPill{width: Fill height: 44 padding: Inset{left: 4 right: 4 top: 6 bottom: 6} spacing: 4
+    icon_walk: Walk{width: 14 height: 14}
+    draw_icon +: {color: secondary color_hover: ink color_down: ink}
+    draw_bg +: {border_radius: 18.0 color: #x00000000 color_hover: ui_hover color_down: ui_hover color_focus: ui_hover}
+    draw_text +: {color: secondary color_hover: ink color_down: ink text_style: theme.font_regular{font_size: 11.5}}
+}
 let SegmentOn = Segment{
-    draw_bg +: {color: ui_surface color_hover: ui_surface color_down: ui_hover}
-    draw_text +: {color: accent color_hover: accent color_down: accent}
+    draw_icon +: {color: accent color_hover: accent color_down: accent}
+    draw_bg +: {color: if ui_apple { if ui_light { #x007aff18 } else { #x0a84ff28 } } else { ui_surface }
+        color_hover: if ui_apple { if ui_light { #x007aff22 } else { #x0a84ff34 } } else { ui_surface }
+        color_down: ui_hover}
+    draw_text +: {color: accent color_hover: accent color_down: accent text_style: theme.font_bold{font_size: 11.5}}
 }
 let Heading = View{width: Fill height: Fit flow: Right align: Align{y: 1.0} padding: Inset{top: 20 bottom: 8}
     name := Label{width: Fill padding: 0 text: "" draw_text.color: theme.color_text draw_text.text_style: theme.font_bold{font_size: 20}}
@@ -936,26 +953,79 @@ let Heading = View{width: Fill height: Fit flow: Right align: Align{y: 1.0} padd
 let Cell = GestureView{width: Fill height: Fit
     pic := Image{width: Fill height: 132 fit: ImageFit.CropToFill}
 }
+let RoundedCell = GestureView{width: Fill height: Fit
+    pic := Image{width: Fill height: 96 fit: ImageFit.CropToFill
+        draw_bg +: {
+            empty_color: uniform(ui_selected)
+            pixel: fn(){
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 5.0)
+                let c = mix(self.get_color(), self.empty_color, self.async_load)
+                return sdf.fill(vec4(mix(self.empty_color.rgb, c.rgb, c.a), self.opacity))
+            }
+        }
+    }
+}
 let SelectCell = GestureView{width: Fill height: Fit flow: Overlay
     pic := Image{width: Fill height: 132 fit: ImageFit.CropToFill}
     mark := Label{text: "" margin: 6 draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 18}}
 }
 let AlbumCard = GestureView{width: Fill height: Fit flow: Down spacing: 6
-    cover := Image{width: Fill height: 164 fit: ImageFit.CropToFill}
-    name := Label{text: "" draw_text.color: theme.color_text draw_text.text_style: theme.font_bold{font_size: 14}}
-    count := Label{text: "" draw_text.color: secondary draw_text.text_style.font_size: 13}
+    cover := Image{width: Fill height: 164 fit: ImageFit.CropToFill
+        draw_bg +: {
+            empty_color: uniform(ui_selected)
+            corner_radius: uniform(if ui_apple { 7.0 } else { 4.0 })
+            pixel: fn(){
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.corner_radius)
+                let c = mix(self.get_color(), self.empty_color, self.async_load)
+                return sdf.fill(vec4(mix(self.empty_color.rgb, c.rgb, c.a), self.opacity))
+            }
+        }
+    }
+    name := Label{padding: 0 text: "" draw_text.color: theme.color_text draw_text.text_style: theme.font_bold{font_size: 14}}
+    count := Label{padding: 0 text: "" draw_text.color: secondary draw_text.text_style.font_size: 12}
 }
 let PersonChip = GestureView{width: 84 height: Fit flow: Down spacing: 6 align: Align{x: 0.5}
-    face := Image{width: 72 height: 72 fit: ImageFit.CropToFill}
-    name := Label{text: "" draw_text.color: theme.color_text draw_text.text_style.font_size: 13}
+    face := Image{width: 72 height: 72 fit: ImageFit.CropToFill
+        draw_bg +: {
+            empty_color: uniform(ui_selected)
+            pixel: fn(){
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.circle(self.rect_size.x * 0.5, self.rect_size.y * 0.5, min(self.rect_size.x, self.rect_size.y) * 0.5)
+                let c = mix(self.get_color(), self.empty_color, self.async_load)
+                return sdf.fill(vec4(mix(self.empty_color.rgb, c.rgb, c.a), self.opacity))
+            }
+        }
+    }
+    name := Label{padding: 0 text: "" draw_text.color: theme.color_text draw_text.text_style.font_size: 13}
 }
 let MemoryCard = GestureView{width: Fill height: 240 flow: Overlay
-    cover := Image{width: Fill height: 240 fit: ImageFit.CropToFill}
-    caption := SolidView{width: Fill height: Fill flow: Down align: Align{y: 1.0} padding: 20 spacing: 6
-        draw_bg +: {pixel: fn(){ return vec4(0.0, 0.0, 0.0, 0.22 + 0.66 * self.pos.y) }}
-        kicker := Label{text: "MEMORY" draw_text.color: #xffffffcc draw_text.text_style.font_size: 13}
-        name := Label{width: Fill text: "" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 24}}
-        detail := Label{text: "" draw_text.color: #xffffffdd draw_text.text_style.font_size: 13}
+    cover := Image{width: Fill height: 240 fit: ImageFit.CropToFill
+        draw_bg +: {
+            empty_color: uniform(ui_selected)
+            corner_radius: uniform(if ui_apple { 10.0 } else { 6.0 })
+            pixel: fn(){
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.corner_radius)
+                let c = mix(self.get_color(), self.empty_color, self.async_load)
+                return sdf.fill(vec4(mix(self.empty_color.rgb, c.rgb, c.a), self.opacity))
+            }
+        }
+    }
+    caption := SolidView{width: Fill height: Fill flow: Down align: Align{y: 1.0} padding: 20 spacing: 5
+        draw_bg +: {
+            corner_radius: uniform(if ui_apple { 10.0 } else { 6.0 })
+            pixel: fn(){
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.corner_radius)
+                let scrim = 0.14 + 0.72 * self.pos.y * self.pos.y
+                return sdf.fill(vec4(0.0, 0.0, 0.0, scrim))
+            }
+        }
+        kicker := Label{padding: 0 text: "MEMORY" draw_text.color: #xffffffcc draw_text.text_style: theme.font_bold{font_size: 11}}
+        name := Label{padding: 0 width: Fill text: "" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 24}}
+        detail := Label{padding: 0 text: "" draw_text.color: #xffffffdd draw_text.text_style.font_size: 13}
     }
 }
 
@@ -1030,9 +1100,9 @@ let TouchFull =
                                 }
                             }
                             Heading{name.text: "Favorites" detail.text: "" + store.favorites.len() + " photos"}
-                            View{width: Fill height: Fit flow: Right spacing: 4
+                            View{width: Fill height: Fit flow: Right spacing: 6
                                 for id in first_n(favorite_ids(), 4) {
-                                    Cell{on_tap: |x, y| go_to("favorites", "") pic.src: http_resource(thumb_url(id)) pic.height: 96}
+                                    RoundedCell{on_tap: |x, y| go_to("favorites", "") pic.src: http_resource(thumb_url(id))}
                                 }
                             }
                         }
@@ -1097,13 +1167,17 @@ let TouchFull =
                     }
                 }
             }
-            tabs := View{width: Fill height: Fit align: Align{x: 0.5} padding: Inset{left: 12 right: 12 bottom: 14 top: 6}
+            tabs := View{width: Fill height: Fit align: Align{x: 0.5} padding: Inset{left: 16 right: 16 bottom: 12 top: 6}
                 on_render: || {
-                    RoundedView{width: Fill max_width: 420 height: Fit flow: Right padding: 3 spacing: 2 new_batch: true show_bg: true
-                        draw_bg.color: ui_field draw_bg.border_radius: 20.0
-                        if route == "library" { SegmentOn{text: "Library"} } else { Segment{text: "Library" on_click: || go_to("library", "")} }
-                        if route == "collections" { SegmentOn{text: "Collections"} } else { Segment{text: "Collections" on_click: || go_to("collections", "")} }
-                        if route == "memories" { SegmentOn{text: "Memories"} } else { Segment{text: "Memories" on_click: || go_to("memories", "")} }
+                    RoundedView{width: Fill max_width: 420 height: Fit flow: Right padding: 4 spacing: 3 new_batch: true show_bg: true
+                        draw_bg +: {color: if ui_apple { ui_surface } else { ui_field } border_radius: 22.0
+                            border_size: if ui_apple { 0.75 } else { 0.0 } border_color: ui_border}
+                        if route == "library" { SegmentOn{text: "Library" draw_icon.svg: ui_icon("photo")} }
+                        else { Segment{text: "Library" draw_icon.svg: ui_icon("photo") on_click: || go_to("library", "")} }
+                        if route == "collections" { SegmentOn{text: "Collections" draw_icon.svg: ui_icon("album")} }
+                        else { Segment{text: "Collections" draw_icon.svg: ui_icon("album") on_click: || go_to("collections", "")} }
+                        if route == "memories" { SegmentOn{text: "Memories" draw_icon.svg: ui_icon("sparkles")} }
+                        else { Segment{text: "Memories" draw_icon.svg: ui_icon("sparkles") on_click: || go_to("memories", "")} }
                     }
                 }
             }

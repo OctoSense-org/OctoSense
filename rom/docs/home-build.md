@@ -256,6 +256,8 @@ python3 rom/scripts/build-home-ohos.py \
   --bundle-id dev.makepad.octosense
 ```
 
+For the OnePlus 8T running OpenHarmony 7, add `--portable-hap`. This compresses the native libraries and uses the system gallery save dialog with an ordinary device-authorized profile. The signed package and receipt are in `rom/out/home/ohos-portable/` for the normal build. The cable connection uses HDC.
+
 The bundle ID must match the signing profile. The Mate 70 development profile
 currently authorizes the existing Home prototype identity
 `com.example.myapplication`; device validation explicitly uses that ID. A

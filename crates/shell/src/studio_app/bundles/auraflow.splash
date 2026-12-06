@@ -1,0 +1,553 @@
+// AuraFlow — Flagship Daily Wellness, Hydration & Breath Sanctuary for OctoSense
+// 100% offline-first, persistent local storage, custom Makepad GPU shaders.
+
+let active_tab = "today"
+let water_ml = 2100
+let water_goal = 2500
+let breath_mode = "4-7-8"
+let breath_running = false
+let breath_sec = 4
+let breath_phase = "Inhale"
+let breath_cycles = 3
+let breath_timer = nil
+let mood = "Calm"
+
+let habits = [
+    {name: "Morning Sunlight", meta: "15 min outdoors", done: true},
+    {name: "10 min Mobility Stretch", meta: "Neck & shoulders", done: true},
+    {name: "Screen-Free Hour", meta: "Before sleep", done: false},
+    {name: "8h Restorative Sleep", meta: "23:00 – 07:00", done: true},
+    {name: "Mindful Afternoon Walk", meta: "No headphones", done: false}
+]
+
+let journal = [
+    {mood: "Calm", text: "Quiet morning tea by the window. Energy feels steady and clear."},
+    {mood: "Focused", text: "Two deep work blocks finished before lunch after 4-7-8 breathing."}
+]
+
+fn load_state(){
+    if fs.exists("auraflow.json") {
+        let raw = fs.read("auraflow.json").parse_json()
+        if raw != nil {
+            if raw.water_ml != nil { water_ml = raw.water_ml }
+            if raw.breath_cycles != nil { breath_cycles = raw.breath_cycles }
+            if raw.mood != nil { mood = raw.mood }
+            if raw.habits != nil && raw.habits.len() > 0 { habits = raw.habits }
+            if raw.journal != nil { journal = raw.journal }
+        }
+    }
+    render_all()
+}
+
+fn save_state(){
+    fs.write("auraflow.json", {
+        water_ml: water_ml,
+        breath_cycles: breath_cycles,
+        mood: mood,
+        habits: habits,
+        journal: journal
+    }.to_json())
+}
+
+fn daily_score(){
+    let h_pct = min(water_ml / water_goal, 1.0)
+    let done = 0
+    for hb in habits { if hb.done { done = done + 1 } }
+    let hab_pct = done / max(habits.len(), 1)
+    let br_pct = min(breath_cycles / 4.0, 1.0)
+    round((h_pct * 45.0) + (hab_pct * 35.0) + (br_pct * 20.0))
+}
+
+fn fmt_ml(v){
+    if v < 1000 { return "" + v + " ml" }
+    let rem = v % 1000
+    let tail = "" + rem
+    if rem < 10 { tail = "00" + tail }
+    else { if rem < 100 { tail = "0" + tail } }
+    "" + floor(v / 1000) + "," + tail + " ml"
+}
+
+fn add_water(delta){
+    water_ml = min(water_ml + delta, 5000)
+    save_state()
+    render_all()
+}
+
+fn reset_water(){
+    water_ml = 0
+    save_state()
+    render_all()
+}
+
+fn toggle_habit(idx){
+    if idx >= 0 && idx < habits.len() {
+        habits[idx].done = !habits[idx].done
+        save_state()
+        render_all()
+    }
+}
+
+fn add_habit(){
+    let name = ui.new_habit_input.text().trim()
+    if name == "" { return }
+    habits.push({name: name, meta: "Daily ritual", done: false})
+    ui.new_habit_input.set_text("")
+    save_state()
+    render_all()
+}
+
+fn add_journal(){
+    let text = ui.journal_input.text().trim()
+    if text == "" { return }
+    let next = [{mood: mood, text: text}]
+    for j in journal { next.push(j) }
+    journal = next
+    ui.journal_input.set_text("")
+    save_state()
+    render_all()
+}
+
+fn set_mood(m){
+    mood = m
+    save_state()
+    render_all()
+}
+
+fn step_breath(){
+    if !breath_running { return }
+    breath_sec = breath_sec - 1
+    if breath_sec <= 0 {
+        if breath_mode == "4-7-8" {
+            if breath_phase == "Inhale" { breath_phase = "Hold" breath_sec = 7 }
+            else {
+                if breath_phase == "Hold" { breath_phase = "Exhale" breath_sec = 8 }
+                else {
+                    breath_phase = "Inhale" breath_sec = 4
+                    breath_cycles = breath_cycles + 1
+                    save_state()
+                }
+            }
+        } else {
+            if breath_phase == "Inhale" { breath_phase = "Hold" breath_sec = 4 }
+            else {
+                if breath_phase == "Hold" { breath_phase = "Exhale" breath_sec = 4 }
+                else {
+                    if breath_phase == "Exhale" { breath_phase = "Rest" breath_sec = 4 }
+                    else {
+                        breath_phase = "Inhale" breath_sec = 4
+                        breath_cycles = breath_cycles + 1
+                        save_state()
+                    }
+                }
+            }
+        }
+    }
+    render_all()
+}
+
+fn toggle_breath(){
+    if breath_running {
+        breath_running = false
+        if breath_timer != nil { stop_timer(breath_timer) breath_timer = nil }
+    } else {
+        breath_running = true
+        breath_phase = "Inhale"
+        breath_sec = 4
+        breath_timer = start_interval(1.0, || step_breath())
+    }
+    render_all()
+}
+
+fn set_breath_mode(m){
+    breath_mode = m
+    breath_phase = "Inhale"
+    breath_sec = 4
+    render_all()
+}
+
+fn set_tab(t){ active_tab = t render_all() }
+fn render_all(){ ui.header.render() ui.body.render() }
+
+start_timeout(0.05, || load_state())
+
+let bg_canvas = #xf3f6fb
+let surface = #xffffff
+let ink = #x0f172a
+let muted = #x64748b
+let border = #xe2e8f0
+let sky = #x0ea5e9
+let cobalt = #x2563eb
+let soft_slate = #xf1f5f9
+let mint_bg = #xdcfce7
+let mint_fg = #x15803d
+
+let OrbStage = RoundedView{
+    width: Fill height: 224 align: Align{x: 0.5 y: 0.5}
+    show_bg: true
+    draw_bg +: {
+        border_radius: 12.0
+        pixel: fn() {
+            let p = self.pos * self.rect_size
+            let sdf = Sdf2d.viewport(p)
+            sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 12.0)
+
+            let bg = mix(#x0c132b, #x251a54, clamp(self.pos.x * 0.7 + self.pos.y * 0.5, 0.0, 1.0))
+            let center = self.rect_size * 0.5
+            let r = min(self.rect_size.x, self.rect_size.y) * 0.37
+            let delta = p - center
+            let d = length(delta)
+
+            // Nebula aura behind water orb
+            var col = bg + mix(#x4ee6ff, #x9d6bff, clamp(self.pos.y, 0.0, 1.0)) * (exp(-d / max(r * 1.4, 1.0)) * 0.44)
+
+            // Back orbital ring
+            let c1 = 0.905
+            let s1 = -0.426
+            let r1 = vec2(delta.x * c1 - delta.y * s1, (delta.x * s1 + delta.y * c1) * 2.45)
+            col = col + mix(#x4ee6ff, vec4(0.95, 0.80, 1.0, 1.0), self.pos.x) * (exp(-abs(length(r1) - r * 1.36) * 0.52) * 0.68)
+
+            // 3D Liquid Glass Sphere
+            if d < r {
+                let n = delta / max(r, 1.0)
+                let z = sqrt(max(1.0 - dot(n, n), 0.0))
+                let base = mix(#x5eead4, #x6366f1, clamp(n.y * 0.55 + 0.48, 0.0, 1.0))
+                let fresnel = pow(max(1.0 - z, 0.0001), 2.3)
+                let spec1 = exp(-length(n - vec2(-0.30, -0.34)) * 3.8) * 0.82
+                let spec2 = exp(-length(n - vec2(0.32, 0.36)) * 4.5) * 0.28
+                let inner = mix(base * (0.68 + 0.32 * z), vec4(1.0, 1.0, 1.0, 1.0), clamp(spec1 + fresnel * 0.50, 0.0, 1.0))
+                col = inner + vec4(0.84, 0.74, 1.0, 1.0) * spec2
+            }
+
+            // Front crossing orbital ring
+            let c2 = 0.961
+            let s2 = 0.276
+            let r2 = vec2(delta.x * c2 - delta.y * s2, (delta.x * s2 + delta.y * c2) * 2.60)
+            let front_mask = clamp((delta.y + r * 0.2) / max(r * 0.5, 1.0), 0.22, 1.0)
+            col = col + vec4(0.76, 0.96, 1.0, 1.0) * (exp(-abs(length(r2) - r * 1.26) * 0.60) * 0.58 * front_mask)
+
+            col = col + vec4(1.0, 1.0, 1.0, 1.0) * (exp(-p.y * 0.20) * 0.14)
+            sdf.fill(vec4(col.rgb, 1.0))
+            return sdf.result
+        }
+    }
+}
+
+let BreathRing = RoundedView{
+    width: 170 height: 170 align: Align{x: 0.5 y: 0.5}
+    show_bg: true
+    draw_bg +: {
+        pixel: fn() {
+            let s = min(self.rect_size.x, self.rect_size.y)
+            let c = self.rect_size * 0.5
+            let p = self.pos * self.rect_size
+            let sdf = Sdf2d.viewport(p)
+            sdf.circle(c.x, c.y, s * 0.44)
+            sdf.fill(vec4(0.88, 0.95, 1.0, 0.45))
+            sdf.circle(c.x, c.y, s * 0.43)
+            sdf.stroke(mix(#x38bdf8, #xa78bfa, clamp(self.pos.x, 0.0, 1.0)), 3.0)
+            sdf.circle(c.x, c.y, s * 0.34)
+            sdf.stroke(mix(#x67e8f9, #x818cf8, clamp(self.pos.y, 0.0, 1.0)), 4.0)
+            sdf.circle(c.x, c.y, s * 0.26)
+            sdf.fill(vec4(1.0, 1.0, 1.0, 0.92))
+            return sdf.result
+        }
+    }
+}
+
+let Card = RoundedView{
+    width: Fill height: Fit flow: Down padding: 16 spacing: 11
+    show_bg: true
+    draw_bg +: {color: surface border_radius: 10.0 border_size: 1.0 border_color: border}
+}
+
+let TabBtn = ButtonFlat{
+    width: Fill height: 32 margin: 0 padding: 0
+    draw_bg +: {border_radius: 7.0 border_size: 0.0 color: #x00000000 color_hover: #xe2e8f0 color_down: #xcbd5e1 color_focus: #x00000000}
+    draw_text +: {color: muted color_hover: ink color_down: ink color_focus: muted text_style: theme.font_bold{font_size: 12}}
+}
+
+let ActiveTabBtn = ButtonFlat{
+    width: Fill height: 32 margin: 0 padding: 0
+    draw_bg +: {border_radius: 7.0 border_size: 0.0 color: sky color_hover: #x0284c7 color_down: #x0369a1 color_focus: sky}
+    draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff text_style: theme.font_bold{font_size: 12}}
+}
+
+SolidView{
+    width: Fill height: Fill flow: Down draw_bg.color: bg_canvas
+
+    header := SolidView{
+        width: Fill height: Fit flow: Down padding: Inset{left: 16 right: 16 top: 14 bottom: 12} spacing: 10
+        draw_bg.color: surface
+        on_render: || {
+            View{
+                width: Fill height: 34 flow: Right spacing: 10 align: Align{y: 0.5}
+                RoundedView{
+                    width: 30 height: 30 align: Align{x: 0.5 y: 0.5}
+                    show_bg: true draw_bg +: {color: #x151e42 border_radius: 7.5}
+                    Label{padding: 0 text: "◎" draw_text.color: #x67e8f9 draw_text.text_style: theme.font_bold{font_size: 16}}
+                }
+                Label{width: Fit padding: 0 text: "AuraFlow" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 19}}
+                View{width: Fill height: 1}
+                RoundedView{
+                    width: Fit height: 28 padding: Inset{left: 11 right: 11} align: Align{y: 0.5}
+                    show_bg: true draw_bg +: {color: mint_bg border_radius: 7.0}
+                    Label{padding: 0 text: "Daily Flow · " + daily_score() draw_text.color: mint_fg draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                }
+            }
+            RoundedView{
+                width: Fill height: 38 padding: 3 flow: Right spacing: 3 align: Align{y: 0.5}
+                show_bg: true draw_bg +: {color: soft_slate border_radius: 9.0 border_size: 1.0 border_color: border}
+                if active_tab == "today" { ActiveTabBtn{text: "Today" on_click: || set_tab("today")} }
+                else { TabBtn{text: "Today" on_click: || set_tab("today")} }
+                if active_tab == "breathe" { ActiveTabBtn{text: "Breathe" on_click: || set_tab("breathe")} }
+                else { TabBtn{text: "Breathe" on_click: || set_tab("breathe")} }
+                if active_tab == "habits" { ActiveTabBtn{text: "Habits" on_click: || set_tab("habits")} }
+                else { TabBtn{text: "Habits" on_click: || set_tab("habits")} }
+                if active_tab == "journal" { ActiveTabBtn{text: "Journal" on_click: || set_tab("journal")} }
+                else { TabBtn{text: "Journal" on_click: || set_tab("journal")} }
+            }
+        }
+    }
+    SolidView{width: Fill height: 1 draw_bg.color: border}
+
+    body := ScrollYView{
+        width: Fill height: Fill flow: Down padding: 16 spacing: 14
+        on_render: || {
+            let pct = round((water_ml * 100.0) / water_goal)
+
+            if active_tab == "today" {
+                OrbStage{
+                    View{
+                        width: Fit height: Fit flow: Down align: Align{x: 0.5} spacing: 4
+                        Label{padding: 0 text: fmt_ml(water_ml) draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 28}}
+                        Label{padding: 0 text: "" + pct + "% of 2,500 ml goal" draw_text.color: #xe0f2fe draw_text.text_style: theme.font_bold{font_size: 12.5}}
+                    }
+                }
+
+                // 3 Pastel One-Tap Hydration Cards
+                View{
+                    width: Fill height: Fit flow: Right spacing: 10
+                    GestureView{
+                        width: Fill height: Fit on_tap: |x, y| add_water(250)
+                        RoundedView{
+                            width: Fill height: 86 flow: Down align: Align{x: 0.5 y: 0.5} spacing: 3
+                            show_bg: true draw_bg +: {color: #xdbeafe border_radius: 10.0 border_size: 1.0 border_color: #xbfdbfe}
+                            Label{padding: 0 text: "+250 ml" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 16}}
+                            Label{padding: 0 text: "Glass" draw_text.color: #x1e40af draw_text.text_style.font_size: 12}
+                        }
+                    }
+                    GestureView{
+                        width: Fill height: Fit on_tap: |x, y| add_water(500)
+                        RoundedView{
+                            width: Fill height: 86 flow: Down align: Align{x: 0.5 y: 0.5} spacing: 3
+                            show_bg: true draw_bg +: {color: #xccfbf1 border_radius: 10.0 border_size: 1.0 border_color: #x99f6e4}
+                            Label{padding: 0 text: "+500 ml" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 16}}
+                            Label{padding: 0 text: "Bottle" draw_text.color: #x0f766e draw_text.text_style.font_size: 12}
+                        }
+                    }
+                    GestureView{
+                        width: Fill height: Fit on_tap: |x, y| add_water(150)
+                        RoundedView{
+                            width: Fill height: 86 flow: Down align: Align{x: 0.5 y: 0.5} spacing: 3
+                            show_bg: true draw_bg +: {color: #xfde8d7 border_radius: 10.0 border_size: 1.0 border_color: #xfed7aa}
+                            Label{padding: 0 text: "+150 ml" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 16}}
+                            Label{padding: 0 text: "Herbal Tea" draw_text.color: #x9a3412 draw_text.text_style.font_size: 12}
+                        }
+                    }
+                }
+
+                // Quick Calm Breath Card
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 14 align: Align{y: 0.5}
+                        RoundedView{
+                            width: 64 height: 64 align: Align{x: 0.5 y: 0.5}
+                            show_bg: true
+                            draw_bg +: {
+                                pixel: fn() {
+                                    let s = min(self.rect_size.x, self.rect_size.y)
+                                    let c = self.rect_size * 0.5
+                                    let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                                    sdf.circle(c.x, c.y, s * 0.44)
+                                    sdf.stroke(#x818cf8, 2.5)
+                                    sdf.circle(c.x, c.y, s * 0.32)
+                                    sdf.stroke(#x38bdf8, 3.0)
+                                    sdf.circle(c.x, c.y, s * 0.16)
+                                    sdf.fill(#x0ea5e9)
+                                    return sdf.result
+                                }
+                            }
+                        }
+                        View{
+                            width: Fill height: Fit flow: Down spacing: 4
+                            Label{width: Fill padding: 0 text: "4-7-8 CALM BREATH" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11}}
+                            Label{width: Fill padding: 0 text: "" + breath_cycles + " cycles today" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 15}}
+                            Label{width: Fill padding: 0 text: "Calm exhale in 60 seconds" draw_text.color: muted draw_text.text_style.font_size: 12}
+                        }
+                        ButtonFlat{
+                            height: 34 padding: Inset{left: 12 right: 12} text: "Start" on_click: || { set_tab("breathe") if !breath_running { toggle_breath() } }
+                            draw_bg +: {color: #x6366f1 color_hover: #x4f46e5 border_radius: 8.5 border_size: 0.0}
+                            draw_text +: {color: #xffffff color_hover: #xffffff text_style: theme.font_bold{font_size: 12}}
+                        }
+                    }
+                }
+
+                // Daily Habits Snapshot + 7-Day Streak
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: "DAILY HABITS" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                        Label{width: Fit padding: 0 text: "Mood: " + mood draw_text.color: sky draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                    }
+                    for i in habits.len() {
+                        if i < 4 {
+                            let hb = habits[i]
+                            GestureView{
+                                width: Fill height: Fit on_tap: |x, y| toggle_habit(i)
+                                RoundedView{
+                                    width: Fill height: Fit flow: Right padding: Inset{left: 12 right: 12 top: 10 bottom: 10} spacing: 10 align: Align{y: 0.5}
+                                    show_bg: true draw_bg +: {color: if hb.done { #xecfdf5 } else { soft_slate } border_radius: 8.0 border_size: 1.0 border_color: if hb.done { #xa7f3d0 } else { border }}
+                                    RoundedView{
+                                        width: 20 height: 20 align: Align{x: 0.5 y: 0.5}
+                                        show_bg: true draw_bg +: {color: if hb.done { #x10b981 } else { surface } border_radius: 5.0 border_size: 1.5 border_color: if hb.done { #x10b981 } else { #xcbd5e1 }}
+                                        if hb.done { Label{padding: 0 text: "✓" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 11}} }
+                                    }
+                                    Label{width: Fill padding: 0 text: hb.name draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13.5}}
+                                    Label{width: Fit padding: 0 text: hb.meta draw_text.color: muted draw_text.text_style.font_size: 11}
+                                }
+                            }
+                        }
+                    }
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 8 align: Align{y: 0.5} padding: Inset{top: 4}
+                        Label{width: Fit padding: 0 text: "7-day streak" draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                        for d in [true, true, true, true, true, true, false] {
+                            RoundedView{width: 12 height: 12 show_bg: true draw_bg +: {color: if d { #x34d399 } else { #xe2e8f0 } border_radius: 3.0}}
+                        }
+                    }
+                }
+            }
+
+            if active_tab == "breathe" {
+                Card{
+                    align: Align{x: 0.5}
+                    spacing: 14
+                    padding: 22
+                    Label{padding: 0 text: "GUIDED BREATHING" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 8
+                        if breath_mode == "4-7-8" { ActiveTabBtn{text: "4-7-8 Calm" on_click: || set_breath_mode("4-7-8")} }
+                        else { TabBtn{text: "4-7-8 Calm" on_click: || set_breath_mode("4-7-8") draw_bg.color: soft_slate} }
+                        if breath_mode == "box" { ActiveTabBtn{text: "Box 4-4-4-4" on_click: || set_breath_mode("box")} }
+                        else { TabBtn{text: "Box 4-4-4-4" on_click: || set_breath_mode("box") draw_bg.color: soft_slate} }
+                    }
+                    BreathRing{
+                        View{
+                            width: Fit height: Fit flow: Down align: Align{x: 0.5} spacing: 2
+                            Label{padding: 0 text: breath_phase draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 20}}
+                            Label{padding: 0 text: "" + breath_sec + "s" draw_text.color: sky draw_text.text_style: theme.font_bold{font_size: 26}}
+                        }
+                    }
+                    Label{padding: 0 text: if breath_running { "Follow the calm rhythm · " + breath_cycles + " cycles" } else { "Ready · " + breath_cycles + " cycles completed today" } draw_text.color: muted draw_text.text_style.font_size: 13}
+                    ButtonFlat{
+                        width: Fill height: 44
+                        text: if breath_running { "Pause Session" } else { "Start Session" }
+                        on_click: || toggle_breath()
+                        draw_bg +: {color: if breath_running { #x334155 } else { sky } color_hover: cobalt border_radius: 11.0 border_size: 0.0}
+                        draw_text +: {color: #xffffff color_hover: #xffffff text_style: theme.font_bold{font_size: 14.5}}
+                    }
+                }
+            }
+
+            if active_tab == "habits" {
+                Card{
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: "Wellness Rituals" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        ButtonFlat{
+                            height: 28 padding: Inset{left: 10 right: 10} text: "Reset Water" on_click: || reset_water()
+                            draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 6.5 border_size: 0.0}
+                            draw_text +: {color: muted text_style: theme.font_bold{font_size: 11}}
+                        }
+                    }
+                    View{
+                        width: Fill height: 38 flow: Right spacing: 8 align: Align{y: 0.5}
+                        new_habit_input := TextInput{
+                            width: Fill height: 36 empty_text: "Add a daily ritual..."
+                            on_return: |_t| add_habit()
+                            draw_bg +: {color: soft_slate color_hover: soft_slate color_focus: surface color_empty: soft_slate border_radius: 8.0 border_size: 1.0 border_color: border border_color_focus: sky}
+                            draw_text +: {color: ink color_hover: ink color_focus: ink color_empty: muted}
+                        }
+                        ButtonFlat{
+                            height: 36 padding: Inset{left: 14 right: 14} text: "+ Add" on_click: || add_habit()
+                            draw_bg +: {color: sky color_hover: cobalt border_radius: 8.0 border_size: 0.0}
+                            draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 12.5}}
+                        }
+                    }
+                    for i in habits.len() {
+                        let hb = habits[i]
+                        GestureView{
+                            width: Fill height: Fit on_tap: |x, y| toggle_habit(i)
+                            RoundedView{
+                                width: Fill height: Fit flow: Right padding: 12 spacing: 10 align: Align{y: 0.5}
+                                show_bg: true draw_bg +: {color: if hb.done { #xecfdf5 } else { bg_canvas } border_radius: 8.0 border_size: 1.0 border_color: if hb.done { #xa7f3d0 } else { border }}
+                                RoundedView{
+                                    width: 22 height: 22 align: Align{x: 0.5 y: 0.5}
+                                    show_bg: true draw_bg +: {color: if hb.done { #x10b981 } else { surface } border_radius: 5.5 border_size: 1.5 border_color: if hb.done { #x10b981 } else { #xcbd5e1 }}
+                                    if hb.done { Label{padding: 0 text: "✓" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 11}} }
+                                }
+                                View{
+                                    width: Fill height: Fit flow: Down spacing: 2
+                                    Label{width: Fill padding: 0 text: hb.name draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 14}}
+                                    Label{width: Fill padding: 0 text: hb.meta draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if active_tab == "journal" {
+                Card{
+                    Label{padding: 0 text: "Calm Check-In" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 6
+                        for m in ["Calm", "Focused", "Energized", "Grateful"] {
+                            if mood == m {
+                                ActiveTabBtn{text: m on_click: || set_mood(m)}
+                            } else {
+                                TabBtn{text: m on_click: || set_mood(m) draw_bg.color: soft_slate}
+                            }
+                        }
+                    }
+                    View{
+                        width: Fill height: 38 flow: Right spacing: 8 align: Align{y: 0.5}
+                        journal_input := TextInput{
+                            width: Fill height: 36 empty_text: "Write a calm reflection..."
+                            on_return: |_t| add_journal()
+                            draw_bg +: {color: soft_slate color_hover: soft_slate color_focus: surface color_empty: soft_slate border_radius: 8.0 border_size: 1.0 border_color: border border_color_focus: sky}
+                            draw_text +: {color: ink color_hover: ink color_focus: ink color_empty: muted}
+                        }
+                        ButtonFlat{
+                            height: 36 padding: Inset{left: 14 right: 14} text: "Save" on_click: || add_journal()
+                            draw_bg +: {color: sky color_hover: cobalt border_radius: 8.0 border_size: 0.0}
+                            draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 12.5}}
+                        }
+                    }
+                    for entry in journal {
+                        RoundedView{
+                            width: Fill height: Fit flow: Down padding: 13 spacing: 5
+                            show_bg: true draw_bg +: {color: bg_canvas border_radius: 8.0 border_size: 1.0 border_color: border}
+                            RoundedView{
+                                width: Fit height: 20 padding: Inset{left: 8 right: 8} align: Align{y: 0.5}
+                                show_bg: true draw_bg +: {color: mint_bg border_radius: 5.0}
+                                Label{padding: 0 text: entry.mood draw_text.color: mint_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                            }
+                            Label{width: Fill padding: 0 text: entry.text draw_text.color: ink draw_text.text_style.font_size: 13.5}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,176 @@
+diff --git a/platform/src/os/linux/open_harmony/oh_callbacks.rs b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+index e59556bb8..12d4623cb 100644
+--- a/platform/src/os/linux/open_harmony/oh_callbacks.rs
++++ b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+@@ -7,6 +7,7 @@
+ use ohos_sys::xcomponent::{
+     OH_NativeXComponent, OH_NativeXComponent_Callback, OH_NativeXComponent_GetTouchEvent,
+     OH_NativeXComponent_GetXComponentSize, OH_NativeXComponent_RegisterCallback,
++    OH_NativeXComponent_GetTouchPointToolType, OH_NativeXComponent_TouchPointToolType,
+     OH_NativeXComponent_TouchEvent, OH_NativeXComponent_TouchEventType,
+ };
+ use std::cell::Cell;
+@@ -65,6 +66,15 @@ pub fn send_from_ohos_message(message: FromOhosMessage) {
+     }
+ }
+ 
++// Maintained by the trusted ArkUI surface from the OS input-device inventory.
++static LOCAL_TOUCHSCREENS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
++
++#[napi]
++pub fn set_local_touchscreens(ids: Vec<i32>) -> napi_ohos::Result<()> {
++    *LOCAL_TOUCHSCREENS.lock().unwrap() = ids;
++    Ok(())
++}
++
+ #[napi]
+ pub fn handle_insert_text_event(text: String) -> napi_ohos::Result<()> {
+     let e = TextInputEvent {
+@@ -198,6 +208,27 @@ extern "C" fn on_dispatch_touch_event_cb(component: *mut OH_NativeXComponent, wi
+     }
+     let touch_event = unsafe { touch_event.assume_init() };
+ 
++    if touch_event.numPoints == 0 || touch_event.numPoints as usize > touch_event.touchPoints.len() {
++        return;
++    }
++    // Only a finger on an OS-identified, local physical touchscreen may
++    // approve. Simulated UI and Studio events never acquire this guard.
++    let mut tool = OH_NativeXComponent_TouchPointToolType::OH_NATIVEXCOMPONENT_TOOL_TYPE_UNKNOWN;
++    let mut source = 0i32;
++    extern "C" {
++        fn OH_NativeXComponent_GetTouchEventSourceType(
++            component: *mut OH_NativeXComponent, point_id: i32, source: *mut i32,
++        ) -> i32;
++    }
++    let trusted = touch_event.numPoints == 1
++        && matches!(touch_event.type_,
++            OH_NativeXComponent_TouchEventType::OH_NATIVEXCOMPONENT_DOWN |
++            OH_NativeXComponent_TouchEventType::OH_NATIVEXCOMPONENT_UP)
++        && i32::try_from(touch_event.deviceId).ok().is_some_and(|id| LOCAL_TOUCHSCREENS.lock().unwrap().contains(&id))
++        && unsafe { OH_NativeXComponent_GetTouchEventSourceType(component, touch_event.id, &mut source) } == 0
++        && source == 2 // OH_NATIVEXCOMPONENT_SOURCE_TYPE_TOUCHSCREEN
++        && unsafe { OH_NativeXComponent_GetTouchPointToolType(component, 0, &mut tool) } == 0
++        && tool == OH_NativeXComponent_TouchPointToolType::OH_NATIVEXCOMPONENT_TOOL_TYPE_FINGER;
+     let mut touches = Vec::with_capacity(touch_event.numPoints as usize);
+     for idx in 0..touch_event.numPoints {
+         let point = &(touch_event.touchPoints[idx as usize]);
+@@ -226,7 +257,7 @@ extern "C" fn on_dispatch_touch_event_cb(component: *mut OH_NativeXComponent, wi
+             sweep_lock: Cell::new(Area::Empty),
+         })
+     }
+-    send_from_ohos_message(FromOhosMessage::Touch(touches));
++    send_from_ohos_message(FromOhosMessage::Touch(touches, trusted));
+     //crate::log!("OnDispatchTouchEventCallBack");
+ }
+ 
+@@ -341,7 +372,7 @@ pub enum FromOhosMessage {
+     /// Something happened off the main thread (a signal, a network
+     /// response, a finished task): dispatch it; paint only on a VSync.
+     Wake,
+-    Touch(Vec<TouchPoint>),
++    Touch(Vec<TouchPoint>, bool),
+     TextInput(TextInputEvent),
+     DeleteLeft(i32),
+     ResizeTextIME(bool, i32),
+diff --git a/platform/src/os/linux/open_harmony/open_harmony.rs b/platform/src/os/linux/open_harmony/open_harmony.rs
+index 68e141184..5f0c94998 100644
+--- a/platform/src/os/linux/open_harmony/open_harmony.rs
++++ b/platform/src/os/linux/open_harmony/open_harmony.rs
+@@ -361,7 +361,7 @@ fn handle_message(&mut self, msg: FromOhosMessage) {
+                     self.ohos_publish_safe_area();
+                 }
+             }
+-            FromOhosMessage::Touch(mut touches) => {
++            FromOhosMessage::Touch(mut touches, trusted) => {
+                 let time = touches[0].time;
+                 let window = &mut self.windows[CxWindowPool::id_zero()];
+                 let dpi_factor = window.dpi_override.unwrap_or(self.os.dpi_factor);
+@@ -379,7 +379,10 @@ fn handle_message(&mut self, msg: FromOhosMessage) {
+                     touches,
+                     modifiers: Default::default(),
+                 });
+-                self.call_event_handler(&e);
++                {
++                    let _input = crate::input_provenance::InputTrustGuard::enter(trusted);
++                    self.call_event_handler(&e);
++                }
+                 let e = if let Event::TouchUpdate(e) = e {
+                     e
+                 } else {
+@@ -1259,7 +1262,7 @@ fn ohos_message_name(message: &FromOhosMessage) -> &'static str {
+         FromOhosMessage::SurfaceDestroyed => "SurfaceDestroyed",
+         FromOhosMessage::VSync => "VSync",
+         FromOhosMessage::Wake => "Wake",
+-        FromOhosMessage::Touch(_) => "Touch",
++        FromOhosMessage::Touch(..) => "Touch",
+         FromOhosMessage::TextInput(_) => "TextInput",
+         FromOhosMessage::DeleteLeft(_) => "DeleteLeft",
+         FromOhosMessage::ResizeTextIME(..) => "ResizeTextIME",
+diff --git a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+index 5de5a719b..09d828d6c 100644
+--- a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
++++ b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+@@ -16,6 +16,7 @@ export interface MakepadXComponentInterface{
+   handleInsertTextEvent(text:String):void;
+   handleDeleteLeftEvent(length: number):void;
+   handleKeyboardStatus(isOpen:boolean, keyboardHeight:number):void;
++  setLocalTouchscreens(ids: number[]): void;
+   handlePermissionResult(permission: string, granted: boolean, canRetry: boolean): void;
+   handleAvoidArea(top: number, right: number, bottom: number, left: number): void;
+   takeCaptureToSave(): string;
+diff --git a/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets b/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
+index 695eac712..535cdf840 100644
+--- a/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
++++ b/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
+@@ -1,5 +1,7 @@
+ import {ArkGlue, MakepadXComponentInterface, XComponentAttrs} from '../makepad/makepad';
+ 
++import inputDevice from '@ohos.multimodalInput.inputDevice';
++
+ @Entry
+ @Component
+ struct Index {
+@@ -10,6 +12,24 @@ struct Index {
+     libraryname: 'entry',
+   }
+ 
++  private deviceGeneration: number = 0;
++  private devicesChanged = (): void => { this.refreshTouchscreens(); };
++
++  private refreshTouchscreens(): void {
++    const generation = ++this.deviceGeneration;
++    this.xComponentContext?.setLocalTouchscreens([]);
++    inputDevice.getDeviceList().then((ids: number[]) => {
++      if (generation !== this.deviceGeneration) { return; }
++      const local = ids.filter((id: number) => {
++        const dev = inputDevice.getDeviceInfoSync(id);
++        return dev.id === id && dev.isLocal === true && dev.isVirtual === false
++          && (dev.bus === 0x18 || dev.bus === 0x1c) && dev.sources.includes('touchscreen');
++      });
++      this.xComponentContext?.setLocalTouchscreens(local);
++      console.info('makepad local physical touchscreens: ' + local.length);
++    }).catch(() => { /* Unknown devices cannot authorize an approval. */ });
++  }
++
+   build() {
+     Row() {
+       Column() {
+@@ -19,8 +39,18 @@ struct Index {
+             this.xComponentContext = xComponentContext as MakepadXComponentInterface;
+             ArkGlue.getInstance().xComponentContext = this.xComponentContext;
+             ArkGlue.getInstance().pushAvoidArea();
++            try {
++              inputDevice.on('change', this.devicesChanged);
++              this.refreshTouchscreens();
++            } catch (_) { this.xComponentContext?.setLocalTouchscreens([]); }
+             //this.xComponentContext.initMakepad(ArkGlue.getInstance());
+           })
++          .onDestroy(() => {
++            ++this.deviceGeneration;
++            this.xComponentContext?.setLocalTouchscreens([]);
++            try { inputDevice.off('change', this.devicesChanged); } catch (_) {}
++            this.xComponentContext = undefined;
++          })
+       }
+       .width('100%')
+     }
