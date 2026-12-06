@@ -870,14 +870,21 @@ pub fn generate_splash_source(
 
 fn generate_habit_grid_splash(safe_title: &str) -> String {
     format!(
-        r#"// {safe_title} — 28-Day Emerald Contribution Heatmap Tracker
+        r#"// {safe_title} — Multi-Page 28-Day Emerald Contribution Heatmap Tracker
+let active_tab = "heatmap"
 let habits = [
-    {{name: "Morning Run · 20m", done: true, streak: 14}},
-    {{name: "Read 20 Pages", done: true, streak: 9}},
-    {{name: "Deep Stretch", done: false, streak: 6}},
-    {{name: "Evening Journal", done: false, streak: 11}}
+    {{name: "Morning Run · 20m", time: "07:00", done: true, streak: 14}},
+    {{name: "Read 20 Pages", time: "08:15", done: true, streak: 9}},
+    {{name: "Deep Mobility Stretch", time: "13:00", done: false, streak: 6}},
+    {{name: "Zero Sugar Afternoon", time: "15:00", done: true, streak: 11}},
+    {{name: "Evening Gratitude Log", time: "21:30", done: false, streak: 18}}
 ]
 let cells = [2,3,2,1,3,3,2, 3,2,3,3,2,1,3, 2,3,3,2,3,3,2, 3,3,2,3,3,2,1]
+let notes = [
+    {{date: "Dec 5 · 5/5 Done", text: "Best morning run pace this month (5:12/km)."}},
+    {{date: "Dec 4 · 4/5 Done", text: "Finished chapter 6 before work and slept by 22:30."}},
+    {{date: "Dec 3 · 5/5 Done", text: "Zero afternoon slump after 15m mobility stretch."}}
+]
 
 fn load() {{
     if fs.exists("habits.json") {{
@@ -893,6 +900,8 @@ fn load() {{
 fn save() {{
     fs.write("habits.json", ({{habits: habits, cells: cells}}).to_json())
 }}
+
+fn set_tab(t) {{ active_tab = t render_all() }}
 
 fn toggle_habit(idx) {{
     habits[idx].done = !habits[idx].done
@@ -931,35 +940,80 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.c
             }}
         }}
 
-        RoundedView{{width: Fill height: Fit padding: 16 flow: Down spacing: 10 show_bg: true draw_bg +: {{color: #xffffff border_radius: 16.0 border_size: 1.0 border_color: #xd1fae5}}
-            View{{width: Fill height: Fit flow: Right align: Align{{y: 0.5}}
-                Label{{width: Fill padding: 0 text: "28-DAY CONSISTENCY MATRIX" draw_text.color: #x047857 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
-                Label{{padding: 0 text: "14d streak" draw_text.color: #x059669 draw_text.text_style: theme.font_bold{{font_size: 12}}}}
+        View{{width: Fill height: Fit flow: Right spacing: 8
+            for tab in [{{id: "heatmap", lbl: "Heatmap"}}, {{id: "habits", lbl: "Habits"}}, {{id: "journal", lbl: "Journal"}}] {{
+                let tid = tab.id
+                let on = active_tab == tid
+                ButtonFlat{{width: Fill height: 34 text: tab.lbl on_click: || set_tab(tid)
+                    draw_bg +: {{color: if on {{ #x059669 }} else {{ #xffffff }} border_radius: 10.0 border_size: 1.0 border_color: if on {{ #x059669 }} else {{ #xa7f3d0 }}}}
+                    draw_text +: {{color: if on {{ #xffffff }} else {{ ink }} text_style: theme.font_bold{{font_size: 12}}}}
+                }}
             }}
-            for row in 4 {{
-                View{{width: Fill height: 28 flow: Right spacing: 6
-                    for col in 7 {{
-                        let lvl = cells[row * 7 + col]
-                        let col_bg = if lvl >= 3 {{ #x059669 }} else {{ if lvl == 2 {{ #x34d399 }} else {{ if lvl == 1 {{ #xa7f3d0 }} else {{ #xe2e8f0 }} }} }}
-                        RoundedView{{width: Fill height: Fill show_bg: true draw_bg +: {{color: col_bg border_radius: 6.0}}}}
+        }}
+
+        if active_tab == "heatmap" {{
+            RoundedView{{width: Fill height: Fit padding: 16 flow: Down spacing: 10 show_bg: true draw_bg +: {{color: #xffffff border_radius: 16.0 border_size: 1.0 border_color: #xd1fae5}}
+                View{{width: Fill height: Fit flow: Right align: Align{{y: 0.5}}
+                    Label{{width: Fill padding: 0 text: "28-DAY CONSISTENCY MATRIX" draw_text.color: #x047857 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+                    Label{{padding: 0 text: "14d streak" draw_text.color: #x059669 draw_text.text_style: theme.font_bold{{font_size: 12}}}}
+                }}
+                for row in 4 {{
+                    View{{width: Fill height: 28 flow: Right spacing: 6
+                        for col in 7 {{
+                            let lvl = cells[row * 7 + col]
+                            let col_bg = if lvl >= 3 {{ #x059669 }} else {{ if lvl == 2 {{ #x34d399 }} else {{ if lvl == 1 {{ #xa7f3d0 }} else {{ #xe2e8f0 }} }} }}
+                            RoundedView{{width: Fill height: Fill show_bg: true draw_bg +: {{color: col_bg border_radius: 6.0}}}}
+                        }}
+                    }}
+                }}
+            }}
+
+            Label{{padding: 0 text: "TODAY'S CHECK-INS" draw_text.color: muted draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+            for i in 3 {{
+                let idx = i
+                let h = habits[idx]
+                GestureView{{width: Fill height: Fit on_tap: |_x, _y| toggle_habit(idx)
+                    RoundedView{{width: Fill height: Fit padding: 14 flow: Right spacing: 12 align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: if h.done {{ #xecfdf5 }} else {{ #xffffff }} border_radius: 14.0 border_size: 1.0 border_color: if h.done {{ #x6ee7b7 }} else {{ #xe2e8f0 }}}}
+                        RoundedView{{width: 26 height: 26 align: Align{{x: 0.5 y: 0.5}} show_bg: true draw_bg +: {{color: if h.done {{ #x059669 }} else {{ #xf1f5f9 }} border_radius: 8.0}}
+                            Label{{padding: 0 text: if h.done {{ "✓" }} else {{ "" }} draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        }}
+                        View{{width: Fill height: Fit flow: Down spacing: 2
+                            Label{{width: Fill padding: 0 text: h.name draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 14.5}}}}
+                            Label{{width: Fill padding: 0 text: h.time + " · " + h.streak + "-day active streak" draw_text.color: muted draw_text.text_style.font_size: 12}}
+                        }}
                     }}
                 }}
             }}
         }}
 
-        Label{{padding: 0 text: "DAILY RITUALS" draw_text.color: muted draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
-        for i in habits.len() {{
-            let idx = i
-            let h = habits[idx]
-            GestureView{{width: Fill height: Fit on_tap: |_x, _y| toggle_habit(idx)
-                RoundedView{{width: Fill height: Fit padding: 14 flow: Right spacing: 12 align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: if h.done {{ #xecfdf5 }} else {{ #xffffff }} border_radius: 14.0 border_size: 1.0 border_color: if h.done {{ #x6ee7b7 }} else {{ #xe2e8f0 }}}}
-                    RoundedView{{width: 26 height: 26 align: Align{{x: 0.5 y: 0.5}} show_bg: true draw_bg +: {{color: if h.done {{ #x059669 }} else {{ #xf1f5f9 }} border_radius: 8.0}}
-                        Label{{padding: 0 text: if h.done {{ "✓" }} else {{ "" }} draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+        if active_tab == "habits" {{
+            Label{{padding: 0 text: "FULL DAILY SCHEDULE" draw_text.color: muted draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+            for i in habits.len() {{
+                let idx = i
+                let h = habits[idx]
+                GestureView{{width: Fill height: Fit on_tap: |_x, _y| toggle_habit(idx)
+                    RoundedView{{width: Fill height: Fit padding: 14 flow: Right spacing: 12 align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: if h.done {{ #xecfdf5 }} else {{ #xffffff }} border_radius: 14.0 border_size: 1.0 border_color: if h.done {{ #x6ee7b7 }} else {{ #xe2e8f0 }}}}
+                        RoundedView{{width: 26 height: 26 align: Align{{x: 0.5 y: 0.5}} show_bg: true draw_bg +: {{color: if h.done {{ #x059669 }} else {{ #xf1f5f9 }} border_radius: 8.0}}
+                            Label{{padding: 0 text: if h.done {{ "✓" }} else {{ "" }} draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        }}
+                        View{{width: Fill height: Fit flow: Down spacing: 2
+                            Label{{width: Fill padding: 0 text: h.name draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 14.5}}}}
+                            Label{{width: Fill padding: 0 text: h.time + " · " + h.streak + "-day streak" draw_text.color: muted draw_text.text_style.font_size: 12}}
+                        }}
                     }}
-                    View{{width: Fill height: Fit flow: Down spacing: 2
-                        Label{{width: Fill padding: 0 text: h.name draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 14.5}}}}
-                        Label{{width: Fill padding: 0 text: "" + h.streak + "-day active streak" draw_text.color: muted draw_text.text_style.font_size: 12}}
-                    }}
+                }}
+            }}
+        }}
+
+        if active_tab == "journal" {{
+            RoundedView{{width: Fill height: Fit padding: 16 flow: Down spacing: 4 show_bg: true draw_bg +: {{color: #xffffff border_radius: 16.0 border_size: 1.0 border_color: #xd1fae5}}
+                Label{{padding: 0 text: "MONTHLY CONSISTENCY" draw_text.color: #x047857 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+                Label{{padding: 0 text: "92% · 26 of 28 days" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 22}}}}
+            }}
+            for n in notes {{
+                RoundedView{{width: Fill height: Fit padding: 14 flow: Down spacing: 4 show_bg: true draw_bg +: {{color: #xffffff border_radius: 14.0 border_size: 1.0 border_color: #xe2e8f0}}
+                    Label{{padding: 0 text: n.date draw_text.color: #x059669 draw_text.text_style: theme.font_bold{{font_size: 11.5}}}}
+                    Label{{width: Fill padding: 0 text: n.text draw_text.color: ink draw_text.text_style.font_size: 13.5}}
                 }}
             }}
         }}
@@ -971,13 +1025,22 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.c
 
 fn generate_pocket_ledger_splash(safe_title: &str) -> String {
     format!(
-        r#"// {safe_title} — Obsidian Dark FinTech Spending Ledger
+        r#"// {safe_title} — Multi-Page Obsidian Dark FinTech Spending Ledger
+let active_tab = "overview"
 let budget = 1800
 let spent = 640
 let entries = [
-    {{label: "Espresso Bar", cat: "Dining", amount: 6}},
-    {{label: "Metro Pass", cat: "Transit", amount: 34}},
-    {{label: "Bistro Lunch", cat: "Dining", amount: 24}}
+    {{label: "Whole Foods Market", cat: "Groceries", date: "Today 12:14", amount: 68}},
+    {{label: "Blue Bottle Coffee", cat: "Dining", date: "Today 08:42", amount: 6}},
+    {{label: "Marufuku Ramen", cat: "Dining", date: "Yesterday", amount: 29}},
+    {{label: "Caltrain Clipper Pass", cat: "Transit", date: "Yesterday", amount: 34}},
+    {{label: "Cloud Storage Pro", cat: "Tech", date: "Dec 3", amount: 12}}
+]
+let budgets = [
+    {{name: "Groceries", used: 284, cap: 450}},
+    {{name: "Dining & Coffee", used: 168, cap: 320}},
+    {{name: "Transit & Fuel", used: 76, cap: 180}},
+    {{name: "Tech & Cloud", used: 112, cap: 200}}
 ]
 
 fn load() {{
@@ -995,9 +1058,11 @@ fn save() {{
     fs.write("ledger.json", ({{spent: spent, entries: entries}}).to_json())
 }}
 
+fn set_tab(t) {{ active_tab = t render_all() }}
+
 fn add_expense(label, cat, amt) {{
     spent = spent + amt
-    let next = [{{label: label, cat: cat, amount: amt}}]
+    let next = [{{label: label, cat: cat, date: "Just now", amount: amt}}]
     for e in entries {{ next.push(e) }}
     entries = next
     save()
@@ -1020,53 +1085,81 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.c
             }}
         }}
 
-        RoundedView{{width: Fill height: 174 padding: 18 flow: Down spacing: 8 show_bg: true
-            draw_bg +: {{
-                pixel: fn() {{
-                    let p = self.pos * self.rect_size
-                    let sdf = Sdf2d.viewport(p)
-                    sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 18.0)
-                    let bg = mix(vec4(0.06, 0.11, 0.18, 1.0), vec4(0.05, 0.22, 0.24, 1.0), self.pos.x * 0.7 + self.pos.y * 0.3)
-                    let curve = self.rect_size.y * (0.76 - self.pos.x * 0.22 + sin(self.pos.x * 7.5) * 0.06)
-                    var col = bg
-                    if p.y > curve {{
-                        col = mix(col, vec4(0.06, 0.73, 0.51, 1.0), 0.20)
-                    }}
-                    let line_d = abs(p.y - curve)
-                    col = col + vec4(0.20, 0.90, 0.70, 1.0) * exp(-line_d * 0.65) * 0.85
-                    sdf.fill(vec4(col.rgb, 1.0))
-                    return sdf.result
-                }}
-            }}
-            Label{{padding: 0 text: "MONTHLY SPEND" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
-            Label{{padding: 0 text: "$" + spent draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 36}}}}
-            Label{{padding: 0 text: "$" + rem + " remaining of $" + budget + " budget" draw_text.color: #xa7f3d0 draw_text.text_style.font_size: 13}}
-        }}
-
-        Label{{padding: 0 text: "QUICK LOG" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
         View{{width: Fill height: Fit flow: Right spacing: 8
-            ButtonFlat{{width: Fill height: 42 text: "+$6 Coffee" on_click: || add_expense("Coffee", "Dining", 6)
-                draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
-                draw_text +: {{color: #x38bdf8 text_style: theme.font_bold{{font_size: 12.5}}}}
-            }}
-            ButtonFlat{{width: Fill height: 42 text: "+$18 Lunch" on_click: || add_expense("Lunch", "Dining", 18)
-                draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
-                draw_text +: {{color: #x34d399 text_style: theme.font_bold{{font_size: 12.5}}}}
-            }}
-            ButtonFlat{{width: Fill height: 42 text: "+$42 Flight" on_click: || add_expense("Transit", "Travel", 42)
-                draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
-                draw_text +: {{color: #xfbbf24 text_style: theme.font_bold{{font_size: 12.5}}}}
+            for tab in [{{id: "overview", lbl: "Overview"}}, {{id: "activity", lbl: "Activity"}}, {{id: "budgets", lbl: "Budgets"}}] {{
+                let tid = tab.id
+                let on = active_tab == tid
+                ButtonFlat{{width: Fill height: 34 text: tab.lbl on_click: || set_tab(tid)
+                    draw_bg +: {{color: if on {{ #x10b981 }} else {{ #x111827 }} border_radius: 10.0 border_size: 1.0 border_color: if on {{ #x10b981 }} else {{ #x1f2937 }}}}
+                    draw_text +: {{color: if on {{ #x042f2e }} else {{ #xe2e8f0 }} text_style: theme.font_bold{{font_size: 12}}}}
+                }}
             }}
         }}
 
-        Label{{padding: 0 text: "RECENT ACTIVITY" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
-        for e in entries {{
-            RoundedView{{width: Fill height: Fit padding: 13 flow: Right align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: #x111827 border_radius: 12.0 border_size: 1.0 border_color: #x1f2937}}
-                View{{width: Fill height: Fit flow: Down spacing: 2
-                    Label{{padding: 0 text: e.label draw_text.color: #xf8fafc draw_text.text_style: theme.font_bold{{font_size: 14}}}}
-                    Label{{padding: 0 text: e.cat draw_text.color: #x64748b draw_text.text_style.font_size: 11.5}}
+        if active_tab == "overview" {{
+            RoundedView{{width: Fill height: 174 padding: 18 flow: Down spacing: 8 show_bg: true
+                draw_bg +: {{
+                    pixel: fn() {{
+                        let p = self.pos * self.rect_size
+                        let sdf = Sdf2d.viewport(p)
+                        sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 18.0)
+                        let bg = mix(vec4(0.06, 0.11, 0.18, 1.0), vec4(0.05, 0.22, 0.24, 1.0), self.pos.x * 0.7 + self.pos.y * 0.3)
+                        let curve = self.rect_size.y * (0.76 - self.pos.x * 0.22 + sin(self.pos.x * 7.5) * 0.06)
+                        var col = bg
+                        if p.y > curve {{
+                            col = mix(col, vec4(0.06, 0.73, 0.51, 1.0), 0.20)
+                        }}
+                        let line_d = p.y - curve
+                        col = col + vec4(0.20, 0.90, 0.70, 1.0) * (0.85 / (1.0 + line_d * line_d * 0.52))
+                        sdf.fill(vec4(col.rgb, 1.0))
+                        return sdf.result
+                    }}
                 }}
-                Label{{padding: 0 text: "-$" + e.amount draw_text.color: #xf87171 draw_text.text_style: theme.font_bold{{font_size: 14.5}}}}
+                Label{{padding: 0 text: "MONTHLY SPEND" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+                Label{{padding: 0 text: "$" + spent draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 36}}}}
+                Label{{padding: 0 text: "$" + rem + " remaining of $" + budget + " budget" draw_text.color: #xa7f3d0 draw_text.text_style.font_size: 13}}
+            }}
+
+            Label{{padding: 0 text: "QUICK LOG" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+            View{{width: Fill height: Fit flow: Right spacing: 8
+                ButtonFlat{{width: Fill height: 42 text: "+$6 Coffee" on_click: || add_expense("Coffee", "Dining", 6)
+                    draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
+                    draw_text +: {{color: #x38bdf8 text_style: theme.font_bold{{font_size: 12.5}}}}
+                }}
+                ButtonFlat{{width: Fill height: 42 text: "+$18 Lunch" on_click: || add_expense("Lunch", "Dining", 18)
+                    draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
+                    draw_text +: {{color: #x34d399 text_style: theme.font_bold{{font_size: 12.5}}}}
+                }}
+                ButtonFlat{{width: Fill height: 42 text: "+$42 Transit" on_click: || add_expense("Transit", "Travel", 42)
+                    draw_bg +: {{color: #x1e293b color_hover: #x334155 border_radius: 10.0 border_size: 1.0 border_color: #x334155}}
+                    draw_text +: {{color: #xfbbf24 text_style: theme.font_bold{{font_size: 12.5}}}}
+                }}
+            }}
+        }}
+
+        if active_tab == "overview" || active_tab == "activity" {{
+            Label{{padding: 0 text: "RECENT ACTIVITY" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+            for e in entries {{
+                RoundedView{{width: Fill height: Fit padding: 13 flow: Right align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: #x111827 border_radius: 12.0 border_size: 1.0 border_color: #x1f2937}}
+                    View{{width: Fill height: Fit flow: Down spacing: 2
+                        Label{{padding: 0 text: e.label draw_text.color: #xf8fafc draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        Label{{padding: 0 text: e.cat + " · " + e.date draw_text.color: #x64748b draw_text.text_style.font_size: 11.5}}
+                    }}
+                    Label{{padding: 0 text: "-$" + e.amount draw_text.color: #xf87171 draw_text.text_style: theme.font_bold{{font_size: 14.5}}}}
+                }}
+            }}
+        }}
+
+        if active_tab == "budgets" {{
+            Label{{padding: 0 text: "CATEGORY CAPS & SAVINGS (34.2%)" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+            for b in budgets {{
+                RoundedView{{width: Fill height: Fit padding: 14 flow: Down spacing: 6 show_bg: true draw_bg +: {{color: #x111827 border_radius: 12.0 border_size: 1.0 border_color: #x1f2937}}
+                    View{{width: Fill height: Fit flow: Right
+                        Label{{width: Fill padding: 0 text: b.name draw_text.color: #xf8fafc draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        Label{{padding: 0 text: "$" + b.used + " / $" + b.cap draw_text.color: #x34d399 draw_text.text_style: theme.font_bold{{font_size: 13}}}}
+                    }}
+                    Label{{padding: 0 text: "$" + (b.cap - b.used) + " left this month" draw_text.color: #x94a3b8 draw_text.text_style.font_size: 11.5}}
+                }}
             }}
         }}
     }}}}
@@ -1077,11 +1170,17 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.c
 
 fn generate_focus_timer_splash(safe_title: &str) -> String {
     format!(
-        r#"// {safe_title} — Braun-Inspired Warm Tactile Swiss Focus Chrono
+        r#"// {safe_title} — Multi-Page Braun-Inspired Warm Tactile Swiss Focus Chrono
+let active_tab = "chrono"
 let preset_mins = 25
 let remaining_sec = 25 * 60
 let running = false
-let sessions = 2
+let sessions = 5
+let tasks = [
+    {{title: "Ship Multi-Page App Templates", blocks: "2/3 blocks · 50m", done: false}},
+    {{title: "Profile 120Hz GPU Frame Pacing", blocks: "1 block · 25m", done: false}},
+    {{title: "Audit 25 Artistic UX Styles", blocks: "Done · 96.0 avg", done: true}}
+]
 
 fn load() {{
     if fs.exists("focus.json") {{
@@ -1093,6 +1192,13 @@ fn load() {{
 
 fn save() {{
     fs.write("focus.json", ({{sessions: sessions}}).to_json())
+}}
+
+fn set_tab(t) {{ active_tab = t render_all() }}
+
+fn toggle_task(idx) {{
+    tasks[idx].done = !tasks[idx].done
+    render_all()
 }}
 
 fn fmt_clock(sec) {{
@@ -1149,31 +1255,66 @@ SolidView{{width: Fill height: Fill flow: Down padding: 18 spacing: 16 draw_bg.c
             }}
         }}
 
-        RoundedView{{width: Fill height: 224 padding: 20 flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 8 show_bg: true
-            draw_bg +: {{
-                color: #xffffff
-                border_radius: 22.0
-                border_size: 1.0
-                border_color: #xe4e0d8
-            }}
-            Label{{padding: 0 text: if running {{ "IN DEEP FOCUS" }} else {{ "READY · SWISS CHRONO" }} draw_text.color: orange draw_text.text_style: theme.font_bold{{font_size: 11}}}}
-            Label{{padding: 0 text: fmt_clock(remaining_sec) draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 52}}}}
-            Label{{padding: 0 text: "" + preset_mins + " min uninterrupted block" draw_text.color: muted draw_text.text_style.font_size: 13}}
-        }}
-
-        View{{width: Fill height: Fit flow: Right spacing: 10
-            for m in [15, 25, 50] {{
-                let mins = m
-                ButtonFlat{{width: Fill height: 40 text: "" + mins + "m" on_click: || set_preset(mins)
-                    draw_bg +: {{color: if preset_mins == mins {{ ink }} else {{ #xffffff }} border_radius: 12.0 border_size: 1.0 border_color: #xd6d3cd}}
-                    draw_text +: {{color: if preset_mins == mins {{ #xffffff }} else {{ ink }} text_style: theme.font_bold{{font_size: 14}}}}
+        View{{width: Fill height: Fit flow: Right spacing: 8
+            for tab in [{{id: "chrono", lbl: "Chrono"}}, {{id: "tasks", lbl: "Tasks"}}, {{id: "stats", lbl: "Stats"}}] {{
+                let tid = tab.id
+                let on = active_tab == tid
+                ButtonFlat{{width: Fill height: 34 text: tab.lbl on_click: || set_tab(tid)
+                    draw_bg +: {{color: if on {{ ink }} else {{ #xffffff }} border_radius: 10.0 border_size: 1.0 border_color: #xd6d3cd}}
+                    draw_text +: {{color: if on {{ #xffffff }} else {{ ink }} text_style: theme.font_bold{{font_size: 12}}}}
                 }}
             }}
         }}
 
-        ButtonFlat{{width: Fill height: 48 text: if running {{ "Pause Session" }} else {{ "Start Focus Block" }} on_click: || toggle_run()
-            draw_bg +: {{color: if running {{ #x27272a }} else {{ orange }} border_radius: 14.0 border_size: 0.0}}
-            draw_text +: {{color: #xffffff text_style: theme.font_bold{{font_size: 15}}}}
+        if active_tab == "chrono" {{
+            RoundedView{{width: Fill height: 224 padding: 20 flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 8 show_bg: true
+                draw_bg +: {{
+                    color: #xffffff
+                    border_radius: 22.0
+                    border_size: 1.0
+                    border_color: #xe4e0d8
+                }}
+                Label{{padding: 0 text: if running {{ "IN DEEP FOCUS" }} else {{ "READY · SWISS CHRONO" }} draw_text.color: orange draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+                Label{{padding: 0 text: fmt_clock(remaining_sec) draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 52}}}}
+                Label{{padding: 0 text: "" + preset_mins + " min uninterrupted block" draw_text.color: muted draw_text.text_style.font_size: 13}}
+            }}
+
+            View{{width: Fill height: Fit flow: Right spacing: 10
+                for m in [15, 25, 50] {{
+                    let mins = m
+                    ButtonFlat{{width: Fill height: 40 text: "" + mins + "m" on_click: || set_preset(mins)
+                        draw_bg +: {{color: if preset_mins == mins {{ ink }} else {{ #xffffff }} border_radius: 12.0 border_size: 1.0 border_color: #xd6d3cd}}
+                        draw_text +: {{color: if preset_mins == mins {{ #xffffff }} else {{ ink }} text_style: theme.font_bold{{font_size: 14}}}}
+                    }}
+                }}
+            }}
+
+            ButtonFlat{{width: Fill height: 48 text: if running {{ "Pause Session" }} else {{ "Start Focus Block" }} on_click: || toggle_run()
+                draw_bg +: {{color: if running {{ #x27272a }} else {{ orange }} border_radius: 14.0 border_size: 0.0}}
+                draw_text +: {{color: #xffffff text_style: theme.font_bold{{font_size: 15}}}}
+            }}
+        }}
+
+        if active_tab == "tasks" {{
+            Label{{padding: 0 text: "DEEP-WORK QUEUE" draw_text.color: muted draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+            for i in tasks.len() {{
+                let idx = i
+                let item = tasks[idx]
+                GestureView{{width: Fill height: Fit on_tap: |_x, _y| toggle_task(idx)
+                    RoundedView{{width: Fill height: Fit padding: 14 flow: Down spacing: 4 show_bg: true draw_bg +: {{color: #xffffff border_radius: 14.0 border_size: 1.0 border_color: if item.done {{ orange }} else {{ #xe4e0d8 }}}}
+                        Label{{padding: 0 text: (if item.done {{ "✓ " }} else {{ "○ " }}) + item.title draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        Label{{padding: 0 text: item.blocks draw_text.color: muted draw_text.text_style.font_size: 12}}
+                    }}
+                }}
+            }}
+        }}
+
+        if active_tab == "stats" {{
+            RoundedView{{width: Fill height: Fit padding: 16 flow: Down spacing: 6 show_bg: true draw_bg +: {{color: #xffffff border_radius: 16.0 border_size: 1.0 border_color: #xe4e0d8}}
+                Label{{padding: 0 text: "DEEP WORK THIS WEEK" draw_text.color: orange draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+                Label{{padding: 0 text: "16.4 Hours · 38 Blocks" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 24}}}}
+                Label{{padding: 0 text: "Peak flow window: 09:30 – 11:45 AM" draw_text.color: muted draw_text.text_style.font_size: 12.5}}
+            }}
         }}
     }}}}
 }}
@@ -1183,9 +1324,16 @@ SolidView{{width: Fill height: Fill flow: Down padding: 18 spacing: 16 draw_bg.c
 
 fn generate_liquid_orb_splash(safe_title: &str) -> String {
     format!(
-        r#"let total = 0
+        r#"// {safe_title} — Multi-Page Liquid Glass Hydration & Wellness Tracker
+let active_tab = "today"
+let total = 1500
 let goal = 2500
-let entries = []
+let entries = [
+    {{label: "Morning Matcha", time: "07:30", amount: 250}},
+    {{label: "Gym Water Bottle", time: "09:15", amount: 500}},
+    {{label: "Desk Carafe", time: "11:40", amount: 500}},
+    {{label: "Afternoon Glass", time: "14:20", amount: 250}}
+]
 
 fn load() {{
     if fs.exists("state.json") {{
@@ -1196,28 +1344,21 @@ fn load() {{
             if raw.entries != nil {{ entries = raw.entries }}
         }}
     }}
-    refresh()
+    render_all()
 }}
 
 fn save() {{
     fs.write("state.json", ({{total: total, goal: goal, entries: entries}}).to_json())
 }}
 
-fn refresh() {{
-    let pct = if goal > 0 {{ ((total * 100) / goal) }} else {{ 0 }}
-    let rem = if total < goal {{ goal - total }} else {{ 0 }}
-    ui.hero_total.set_text("" + total + " ml")
-    ui.hero_pct.set_text("" + pct + "% of daily goal")
-    ui.hero_rem.set_text(if rem == 0 {{ "Goal reached" }} else {{ "" + rem + " ml remaining" }})
-    ui.live_badge.set_text("" + total + " ml live")
-    ui.log_list.render()
-}}
+fn set_tab(t) {{ active_tab = t render_all() }}
+fn render_all() {{ ui.body.render() }}
 
 fn add_entry(label, amount) {{
     total = total + amount
-    entries.push({{label: label, amount: amount}})
+    entries.push({{label: label, time: "Just now", amount: amount}})
     save()
-    refresh()
+    render_all()
 }}
 
 fn undo_entry() {{
@@ -1226,10 +1367,9 @@ fn undo_entry() {{
     let kept = []
     for i in (entries.len() - 1) {{ kept.push(entries[i]) }}
     entries = kept
-    total = total - last.amount
-    if total < 0 {{ total = 0 }}
+    total = max(0, total - last.amount)
     save()
-    refresh()
+    render_all()
 }}
 
 start_timeout(0.05, || load())
@@ -1238,79 +1378,103 @@ let ink = #x0f172a
 let muted = #x64748b
 
 SolidView{{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.color: #xf3f6fb
-    View{{width: Fill height: Fit flow: Right align: Align{{y: 0.5}}
-        Label{{width: Fill text: "{safe_title}" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 26}}}}
-        RoundedView{{width: Fit height: 32 padding: Inset{{left: 12 right: 12}} align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: #xdcfce7 border_radius: 16.0}}
-            live_badge := Label{{text: "0 ml live" draw_text.color: #x15803d draw_text.text_style: theme.font_bold{{font_size: 13}}}}
+    body := ScrollYView{{width: Fill height: Fill flow: Down spacing: 14 on_render: || {{
+        let pct = if goal > 0 {{ ((total * 100) / goal) }} else {{ 0 }}
+        let rem = max(0, goal - total)
+        View{{width: Fill height: Fit flow: Right align: Align{{y: 0.5}}
+            Label{{width: Fill text: "{safe_title}" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 26}}}}
+            RoundedView{{width: Fit height: 32 padding: Inset{{left: 12 right: 12}} align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: #xdcfce7 border_radius: 16.0}}
+                Label{{text: "" + total + " ml" draw_text.color: #x15803d draw_text.text_style: theme.font_bold{{font_size: 13}}}}
+            }}
         }}
-    }}
 
-    RoundedView{{width: Fill height: 210 padding: 20 flow: Right align: Align{{y: 0.5}} show_bg: true
-        draw_bg +: {{
-            pixel: fn() {{
-                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 24.0)
-                let bg = mix(vec4(0.05, 0.08, 0.17, 1.0), vec4(0.13, 0.11, 0.32, 1.0), self.pos.x * 0.7 + self.pos.y * 0.5)
-                let uv = self.pos * self.rect_size
-                let center = vec2(self.rect_size.x * 0.76, self.rect_size.y * 0.52)
-                let r = min(self.rect_size.x, self.rect_size.y) * 0.34
-                let d = length(uv - center)
-                let glow = exp(-d / (r * 1.15)) * 0.45
-                var col = bg + mix(vec4(0.22, 0.74, 0.97, 1.0), vec4(0.66, 0.33, 0.97, 1.0), self.pos.y) * glow
-                if d < r {{
-                    let n = (uv - center) / r
-                    let rim = pow(max(clamp(d / r, 0.0, 1.0), 0.0001), 2.2)
-                    let spec = exp(-length(n - vec2(-0.32, -0.36)) * 3.6) * 0.72
-                    let sphere = mix(vec4(0.22, 0.74, 0.97, 1.0), vec4(0.66, 0.33, 0.97, 1.0), clamp(n.y * 0.55 + 0.5, 0.0, 1.0))
-                    col = mix(sphere, vec4(1.0, 1.0, 1.0, 1.0), clamp(spec + rim * 0.25, 0.0, 1.0))
+        View{{width: Fill height: Fit flow: Right spacing: 8
+            for tab in [{{id: "today", lbl: "Today"}}, {{id: "history", lbl: "History"}}, {{id: "insights", lbl: "Insights"}}] {{
+                let tid = tab.id
+                let on = active_tab == tid
+                ButtonFlat{{width: Fill height: 34 text: tab.lbl on_click: || set_tab(tid)
+                    draw_bg +: {{color: if on {{ #x0284c7 }} else {{ #xffffff }} border_radius: 10.0 border_size: 1.0 border_color: #xe2e8f0}}
+                    draw_text +: {{color: if on {{ #xffffff }} else {{ ink }} text_style: theme.font_bold{{font_size: 12}}}}
                 }}
-                sdf.fill(vec4(col.rgb, 1.0))
-                return sdf.result
             }}
         }}
-        View{{width: Fill height: Fill flow: Down spacing: 6 align: Align{{y: 0.5}}
-            Label{{text: "DAILY LIVE PULSE" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
-            hero_total := Label{{text: "0 ml" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 36}}}}
-            hero_pct := Label{{text: "0% of daily goal" draw_text.color: #xe2e8f0 draw_text.text_style: theme.font_bold{{font_size: 15}}}}
-            hero_rem := Label{{text: "2500 ml remaining" draw_text.color: #xcbd5e1 draw_text.text_style: theme.font_regular{{font_size: 13}}}}
-        }}
-    }}
 
-    View{{width: Fill height: Fit flow: Right spacing: 10
-        GestureView{{width: Fill height: 84 on_tap: |_x, _y| add_entry("Glass", 250)
-            RoundedView{{width: Fill height: Fill flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 4 show_bg: true draw_bg +: {{color: #xe0f2fe border_radius: 16.0}}
-                Label{{text: "+250 ml" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 15}}}}
-                Label{{text: "Glass" draw_text.color: muted draw_text.text_style.font_size: 12.5}}
+        if active_tab == "today" {{
+            RoundedView{{width: Fill height: 196 padding: 20 flow: Right align: Align{{y: 0.5}} show_bg: true
+                draw_bg +: {{
+                    pixel: fn() {{
+                        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                        sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 24.0)
+                        let bg = mix(vec4(0.05, 0.08, 0.17, 1.0), vec4(0.13, 0.11, 0.32, 1.0), self.pos.x * 0.7 + self.pos.y * 0.5)
+                        let uv = self.pos * self.rect_size
+                        let center = vec2(self.rect_size.x * 0.76, self.rect_size.y * 0.52)
+                        let r = max(min(self.rect_size.x, self.rect_size.y) * 0.34, 1.0)
+                        let d = length(uv - center)
+                        let ad = d / (r * 1.15)
+                        var col = bg + mix(vec4(0.22, 0.74, 0.97, 1.0), vec4(0.66, 0.33, 0.97, 1.0), self.pos.y) * (0.45 / (1.0 + ad * ad))
+                        if d < r {{
+                            let n = (uv - center) / r
+                            let s1 = max(1.0 - length(n - vec2(-0.32, -0.36)) * 1.4, 0.0)
+                            let spec = s1 * s1 * s1 * 0.78
+                            let sphere = mix(vec4(0.22, 0.74, 0.97, 1.0), vec4(0.66, 0.33, 0.97, 1.0), clamp(n.y * 0.55 + 0.5, 0.0, 1.0))
+                            col = mix(sphere, vec4(1.0, 1.0, 1.0, 1.0), clamp(spec, 0.0, 1.0))
+                        }}
+                        sdf.fill(vec4(col.rgb, 1.0))
+                        return sdf.result
+                    }}
+                }}
+                View{{width: Fill height: Fill flow: Down spacing: 6 align: Align{{y: 0.5}}
+                    Label{{text: "DAILY LIVE PULSE" draw_text.color: #x94a3b8 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+                    Label{{text: "" + total + " ml" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{{font_size: 36}}}}
+                    Label{{text: "" + pct + "% of daily goal" draw_text.color: #xe2e8f0 draw_text.text_style: theme.font_bold{{font_size: 15}}}}
+                    Label{{text: if rem == 0 {{ "Goal reached" }} else {{ "" + rem + " ml remaining" }} draw_text.color: #xcbd5e1 draw_text.text_style.font_size: 13}}
+                }}
             }}
-        }}
-        GestureView{{width: Fill height: 84 on_tap: |_x, _y| add_entry("Bottle", 500)
-            RoundedView{{width: Fill height: Fill flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 4 show_bg: true draw_bg +: {{color: #xdcfce7 border_radius: 16.0}}
-                Label{{text: "+500 ml" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 15}}}}
-                Label{{text: "Bottle" draw_text.color: muted draw_text.text_style.font_size: 12.5}}
-            }}
-        }}
-        GestureView{{width: Fill height: 84 on_tap: |_x, _y| undo_entry()
-            RoundedView{{width: Fill height: Fill flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 4 show_bg: true draw_bg +: {{color: #xffedd5 border_radius: 16.0}}
-                Label{{text: "Undo" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 15}}}}
-                Label{{text: "Last log" draw_text.color: muted draw_text.text_style.font_size: 12.5}}
-            }}
-        }}
-    }}
 
-    RoundedView{{width: Fill height: Fill padding: 14 flow: Down show_bg: true draw_bg +: {{color: #xffffff border_radius: 18.0 border_size: 1.0 border_color: #xe2e8f0}}
-        log_list := ScrollYView{{width: Fill height: Fill flow: Down spacing: 8 on_render: || {{
-            if entries.len() == 0 {{
-                Label{{text: "Tap any action above to start." draw_text.color: muted draw_text.text_style.font_size: 13.5}}
+            View{{width: Fill height: Fit flow: Right spacing: 10
+                GestureView{{width: Fill height: 78 on_tap: |_x, _y| add_entry("Glass", 250)
+                    RoundedView{{width: Fill height: Fill flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 4 show_bg: true draw_bg +: {{color: #xe0f2fe border_radius: 16.0}}
+                        Label{{text: "+250 ml" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 15}}}}
+                        Label{{text: "Glass" draw_text.color: muted draw_text.text_style.font_size: 12}}
+                    }}
+                }}
+                GestureView{{width: Fill height: 78 on_tap: |_x, _y| add_entry("Bottle", 500)
+                    RoundedView{{width: Fill height: Fill flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 4 show_bg: true draw_bg +: {{color: #xdcfce7 border_radius: 16.0}}
+                        Label{{text: "+500 ml" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 15}}}}
+                        Label{{text: "Bottle" draw_text.color: muted draw_text.text_style.font_size: 12}}
+                    }}
+                }}
+                GestureView{{width: Fill height: 78 on_tap: |_x, _y| undo_entry()
+                    RoundedView{{width: Fill height: Fill flow: Down align: Align{{x: 0.5 y: 0.5}} spacing: 4 show_bg: true draw_bg +: {{color: #xffedd5 border_radius: 16.0}}
+                        Label{{text: "Undo" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 15}}}}
+                        Label{{text: "Last log" draw_text.color: muted draw_text.text_style.font_size: 12}}
+                    }}
+                }}
             }}
+        }}
+
+        if active_tab == "today" || active_tab == "history" {{
+            Label{{text: "TODAY'S LOG" draw_text.color: muted draw_text.text_style: theme.font_bold{{font_size: 11}}}}
             for i in entries.len() {{
                 let item = entries[entries.len() - 1 - i]
-                View{{width: Fill height: Fit flow: Right align: Align{{y: 0.5}}
-                    Label{{width: Fill text: item.label draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 14.5}}}}
+                RoundedView{{width: Fill height: Fit padding: 13 flow: Right align: Align{{y: 0.5}} show_bg: true draw_bg +: {{color: #xffffff border_radius: 14.0 border_size: 1.0 border_color: #xe2e8f0}}
+                    View{{width: Fill height: Fit flow: Down spacing: 2
+                        Label{{width: Fill text: item.label draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 14}}}}
+                        Label{{width: Fill text: item.time draw_text.color: muted draw_text.text_style.font_size: 11.5}}
+                    }}
                     Label{{text: "+" + item.amount + " ml" draw_text.color: #x0284c7 draw_text.text_style: theme.font_bold{{font_size: 14}}}}
                 }}
             }}
-        }}}}
-    }}
+        }}
+
+        if active_tab == "insights" {{
+            RoundedView{{width: Fill height: Fit padding: 16 flow: Down spacing: 6 show_bg: true draw_bg +: {{color: #xffffff border_radius: 16.0 border_size: 1.0 border_color: #xe2e8f0}}
+                Label{{text: "7-DAY AVERAGE" draw_text.color: #x0284c7 draw_text.text_style: theme.font_bold{{font_size: 11}}}}
+                Label{{text: "2,410 ml / day · 96%" draw_text.color: ink draw_text.text_style: theme.font_bold{{font_size: 22}}}}
+                Label{{text: "14-day hydration streak · Best window 09:00 – 15:00" draw_text.color: muted draw_text.text_style.font_size: 12.5}}
+            }}
+        }}
+    }}}}
 }}
 "#
     )

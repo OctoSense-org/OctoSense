@@ -4,8 +4,7 @@
 
 use super::templates::{
     find_style_variant, find_template, generate_listing, generate_manifest,
-    generate_splash_source_with_variant, slugify_app_id, styles_for_template, IconKind,
-    StylePreset, TEMPLATES,
+    generate_splash_source_with_variant, slugify_app_id, IconKind, StylePreset, TEMPLATES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -857,6 +856,7 @@ fn infer_category_from_idea(idea: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::templates::styles_for_template;
     use super::*;
 
     #[test]

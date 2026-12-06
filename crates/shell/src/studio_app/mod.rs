@@ -6,6 +6,7 @@
 //! publishing — rendered with real Makepad GPU shaders following the ≥ 95/100
 //! Liquid Glass UX specification.
 
+mod preview_pages;
 pub mod store;
 pub mod templates;
 
@@ -487,6 +488,7 @@ enum Screen {
     Home,
     MyWork,
     Workspace { project_id: String },
+    FullScreenPreview { project_id: String },
     PublishOverview,
 }
 
@@ -512,7 +514,17 @@ enum HitAction {
     RollbackVersion,
     TogglePreviewFocus,
     AddPreviewWater(u32),
+    SetPreviewTab(usize),
+    OpenPreviewDetail(usize),
+    ClosePreviewDetail,
+    TogglePreviewCheck(u32),
+    SetPreviewFilter(usize),
+    SetPreviewStep(u32),
+    SelectPreviewCity(u32),
     FullScreenPreview,
+    ExitFullScreenToTemplates,
+    ExitFullScreenToEditor,
+    CyclePreviewStyle,
     PolishChip(&'static str),
     RefineSpeak,
     RefineStopVoice,
@@ -574,6 +586,14 @@ pub struct StudioAppView {
     preview_ml: u32,
     #[rust]
     preview_step: u32,
+    #[rust]
+    preview_tab: usize,
+    #[rust]
+    preview_detail: Option<usize>,
+    #[rust]
+    preview_checked: u32,
+    #[rust]
+    preview_filter: usize,
     #[rust]
     scroll_y: f64,
     #[rust]
@@ -638,6 +658,10 @@ impl StudioAppView {
         self.preview_focus_orb = true;
         self.preview_ml = 2250;
         self.preview_step = 0;
+        self.preview_tab = 0;
+        self.preview_detail = None;
+        self.preview_checked = 0b0001_0011_0101_0111;
+        self.preview_filter = 0;
         self.idea_style = StylePreset::LiquidOrb;
         self.projects = store::load_all_projects();
         // Seed two flagship sample projects if completely empty so My Work opens balanced and rich.
@@ -757,20 +781,22 @@ impl StudioAppView {
     }
 
     fn current_project(&self) -> Option<&StudioProject> {
-        if let Screen::Workspace { project_id } = &self.screen {
-            self.projects.iter().find(|p| p.id == *project_id)
-        } else {
-            None
+        match &self.screen {
+            Screen::Workspace { project_id } | Screen::FullScreenPreview { project_id } => {
+                self.projects.iter().find(|p| p.id == *project_id)
+            }
+            _ => None,
         }
     }
 
     fn current_project_mut(&mut self) -> Option<&mut StudioProject> {
-        if let Screen::Workspace { project_id } = &self.screen {
-            let id = project_id.clone();
-            self.projects.iter_mut().find(|p| p.id == id)
-        } else {
-            None
-        }
+        let id = match &self.screen {
+            Screen::Workspace { project_id } | Screen::FullScreenPreview { project_id } => {
+                project_id.clone()
+            }
+            _ => return None,
+        };
+        self.projects.iter_mut().find(|p| p.id == id)
     }
 
     fn draw_card_box(
@@ -1046,14 +1072,27 @@ impl StudioAppView {
                     ProjectStage::Publish | ProjectStage::Live => {}
                 }
             }
+            Screen::FullScreenPreview { project_id } => {
+                let Some(project) = self.projects.iter().find(|p| p.id == project_id).cloned()
+                else {
+                    self.screen = Screen::Home;
+                    return;
+                };
+                self.draw_fullscreen_preview_screen(cx, &project, screen, safe_top, safe_bottom, t);
+            }
         }
 
-        // Transient status/error toast at top center.
+        // Transient status/error toast at top center (below return bar in FullScreenPreview).
         if let Some((text, is_error, since)) = self.toast.clone() {
             if since.elapsed().as_secs() >= 5 {
                 self.toast = None;
             } else {
-                let toast_r = rect(left + 6.0, screen.pos.y + safe_top + 4.0, content_w - 12.0, 42.0);
+                let toast_y = if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                    screen.pos.y + safe_top + 48.0
+                } else {
+                    screen.pos.y + safe_top + 4.0
+                };
+                let toast_r = rect(left + 6.0, toast_y, content_w - 12.0, 42.0);
                 let bg = if is_error {
                     alpha(rgb(0x7F, 0x1D, 0x1D), 0.95)
                 } else {
@@ -1955,7 +1994,7 @@ impl StudioAppView {
             }
         };
 
-        let prev_h = 434.0;
+        let prev_h = 478.0;
         let prev_r = rect(x + 6.0, y, w - 12.0, prev_h);
         // Subtle outer live aura ring accented by the active artistic movement
         let aura_accent = active_variant
@@ -1971,7 +2010,24 @@ impl StudioAppView {
         );
         self.draw_card_box(cx, prev_r, 26.0, frame_bg, frame_border, false);
 
-        // Full Screen ⤢ CTA inside top-right of preview frame
+        // Top-left 4-Page indicator + Top-right Full Screen ⤢ CTA inside preview frame
+        let pg_r = rect(prev_r.pos.x + 14.0, prev_r.pos.y + 10.0, 128.0, 26.0);
+        let tabs = preview_pages::preview_tabs_for(archetype);
+        let pg_lbl = if self.preview_detail.is_some() {
+            "Detail View  \u{00b7}  4 Pages".to_string()
+        } else {
+            format!("{}  \u{00b7}  Page {}/4", tabs[self.preview_tab.min(3)], self.preview_tab.min(3) + 1)
+        };
+        self.d.label_elided(
+            cx,
+            pg_r,
+            true,
+            10.5,
+            if frame_is_dark { alpha(white, 0.72) } else { muted },
+            HAlign::Left,
+            &pg_lbl,
+        );
+
         let fs_w = 106.0;
         let fs_r = rect(prev_r.pos.x + prev_r.size.x - fs_w - 12.0, prev_r.pos.y + 10.0, fs_w, 26.0);
         self.draw_card_box(
@@ -1997,16 +2053,17 @@ impl StudioAppView {
         let pw = prev_r.size.x - 30.0;
         let py = prev_r.pos.y + 42.0;
 
-        match archetype {
-            "wanderatlas" => self.draw_preview_wanderatlas(cx, project, active_variant.unwrap_or(&templates::TRAVEL_STYLES[0]), px, py, pw, t),
-            "skypulse" => self.draw_preview_skypulse(cx, project, active_variant.unwrap_or(&templates::WEATHER_STYLES[0]), px, py, pw, t),
-            "parislumiere" => self.draw_preview_parislumiere(cx, project, active_variant.unwrap_or(&templates::PARIS_STYLES[0]), px, py, pw, t),
-            "pulsewire" => self.draw_preview_pulsewire(cx, project, active_variant.unwrap_or(&templates::TECHNEWS_STYLES[0]), px, py, pw),
-            "habit_grid" => self.draw_preview_habit_grid(cx, project, px, py, pw),
-            "pocket_ledger" => self.draw_preview_pocket_ledger(cx, project, px, py, pw, t),
-            "focus_timer" => self.draw_preview_focus_timer(cx, project, px, py, pw),
-            _ => self.draw_preview_auraflow(cx, project, active_variant.unwrap_or(&templates::WELLNESS_STYLES[0]), px, py, pw, t),
-        }
+        self.draw_embedded_multipage_preview(
+            cx,
+            project,
+            archetype,
+            active_variant,
+            px,
+            py,
+            pw,
+            prev_h - 52.0,
+            t,
+        );
 
         y += prev_h + 14.0;
 
@@ -4288,15 +4345,21 @@ impl StudioAppView {
                 self.projects.insert(0, proj);
                 self.screen = Screen::Workspace { project_id: id };
                 self.preview_step = 0;
+                self.preview_tab = 0;
+                self.preview_detail = None;
+                self.preview_filter = 0;
                 self.reset_scroll();
                 self.invalidate_caches();
-                self.show_toast(cx, format!("Created {title} from template"), false);
+                self.show_toast(cx, format!("Opened {title} (4 interactive pages)"), false);
             }
             HitAction::OpenProject(id) => {
                 if let Some(p) = self.projects.iter().find(|p| p.id == id).cloned() {
                     self.idea_draft = p.idea.clone();
                     self.idea_style = p.style;
                     self.preview_step = 0;
+                    self.preview_tab = 0;
+                    self.preview_detail = None;
+                    self.preview_filter = 0;
                     self.screen = Screen::Workspace { project_id: id };
                     self.reset_scroll();
                     self.invalidate_caches();
@@ -4435,16 +4498,88 @@ impl StudioAppView {
                 }
                 self.preview_focus_orb = false;
             }
+            HitAction::SetPreviewTab(tab) => {
+                self.preview_tab = tab.min(3);
+                self.preview_detail = None;
+                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                    self.reset_scroll();
+                }
+            }
+            HitAction::OpenPreviewDetail(idx) => {
+                self.preview_detail = Some(idx);
+                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                    self.reset_scroll();
+                }
+            }
+            HitAction::ClosePreviewDetail => {
+                self.preview_detail = None;
+                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                    self.reset_scroll();
+                }
+            }
+            HitAction::TogglePreviewCheck(bit) => {
+                self.preview_checked ^= 1u32 << (bit & 31);
+            }
+            HitAction::SetPreviewFilter(idx) => {
+                self.preview_filter = idx;
+            }
+            HitAction::SetPreviewStep(step_val) => {
+                self.preview_step = step_val;
+            }
+            HitAction::SelectPreviewCity(step_val) => {
+                self.preview_step = step_val;
+                self.preview_tab = 0;
+                self.preview_detail = None;
+                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                    self.reset_scroll();
+                }
+            }
             HitAction::FullScreenPreview => {
-                let res = self.current_project_mut().map(store::install_to_home);
-                if let Some(res) = res {
-                    match res {
-                        Ok(app_id) => {
-                            self.show_toast(cx, "Opening live app fullscreen\u{2026}", false);
-                            store::request_shell_action(ShellAction::LaunchApp(app_id));
-                        }
-                        Err(e) => self.show_toast(cx, e, true),
+                if let Screen::Workspace { project_id } = self.screen.clone() {
+                    self.editing_idea = false;
+                    cx.hide_text_ime();
+                    self.screen = Screen::FullScreenPreview { project_id };
+                    self.reset_scroll();
+                }
+            }
+            HitAction::ExitFullScreenToTemplates => {
+                self.editing_idea = false;
+                cx.hide_text_ime();
+                self.preview_detail = None;
+                self.reset_scroll();
+                self.screen = Screen::Home;
+            }
+            HitAction::ExitFullScreenToEditor => {
+                if let Screen::FullScreenPreview { project_id } = self.screen.clone() {
+                    self.screen = Screen::Workspace { project_id };
+                    self.reset_scroll();
+                }
+            }
+            HitAction::CyclePreviewStyle => {
+                let toast_msg = if let Some(p) = self.current_project_mut() {
+                    let tid = p.template_id.clone().unwrap_or_else(|| "auraflow".to_string());
+                    let variants = templates::styles_for_template(&tid);
+                    if !variants.is_empty() {
+                        let cur_idx = p
+                            .style_variant
+                            .as_deref()
+                            .and_then(|vid| variants.iter().position(|v| v.id == vid))
+                            .unwrap_or(0);
+                        let next = &variants[(cur_idx + 1) % variants.len()];
+                        p.style_variant = Some(next.id.to_string());
+                        p.ux_score = next.judge_score;
+                        p.last_status = format!("Style: {} (Judge {}/100)", next.title, next.judge_score);
+                        store::write_project_files_async(p.clone());
+                        Some(format!("{} ({}/100)", next.title, next.judge_score))
+                    } else {
+                        None
                     }
+                } else {
+                    None
+                };
+                self.invalidate_caches();
+                if let Some(msg) = toast_msg {
+                    self.show_toast(cx, format!("Style: {msg}"), false);
                 }
             }
             HitAction::PolishChip(chip) => {
@@ -4966,5 +5101,47 @@ mod tests {
                 "StudioAppView must start completely idle (zero background timers/frames)"
             );
         });
+    }
+
+    #[test]
+    fn all_templates_have_four_distinct_pages_and_25_styles_have_valid_themes() {
+        for tpl in templates::TEMPLATES {
+            let tabs = preview_pages::preview_tabs_for(tpl.id);
+            let unique: std::collections::HashSet<&str> = tabs.iter().copied().collect();
+            assert_eq!(
+                unique.len(),
+                4,
+                "template {} must expose 4 distinct pages, got {:?}",
+                tpl.id,
+                tabs
+            );
+            for tab in tabs {
+                assert!(!tab.trim().is_empty());
+            }
+
+            let variants = templates::styles_for_template(tpl.id);
+            if variants.is_empty() {
+                let th = preview_pages::PreviewTheme::for_archetype(tpl.id, None);
+                let _ = (th.on_accent(), th.card_fill());
+            } else {
+                assert_eq!(variants.len(), 5, "flagship {} must expose 5 UX styles", tpl.id);
+                for v in variants {
+                    let th = preview_pages::PreviewTheme::for_archetype(tpl.id, Some(v));
+                    let on_a = th.on_accent();
+                    let cf = th.card_fill();
+                    // Verify card surface and ink always have clear luminance contrast
+                    let lum_cf = 0.299 * cf.x + 0.587 * cf.y + 0.114 * cf.z;
+                    let lum_ink = 0.299 * th.ink.x + 0.587 * th.ink.y + 0.114 * th.ink.z;
+                    assert!(
+                        (lum_cf - lum_ink).abs() >= 0.25,
+                        "style {} card_fill vs ink contrast too low: {:.2} vs {:.2}",
+                        v.id,
+                        lum_cf,
+                        lum_ink
+                    );
+                    assert!(on_a.w > 0.99);
+                }
+            }
+        }
     }
 }
