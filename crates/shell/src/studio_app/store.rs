@@ -748,13 +748,52 @@ pub fn recompute_project_from_idea(project: &mut StudioProject, idea: &str, styl
     }
 }
 
-/// Rename a project cleanly, updating its manifest and generated app source asynchronously.
+/// Replace an existing project's title in-place inside `src/manifest.json` and `src/main.splash`
+/// (preserving any prior AI customizations in `main.splash`), falling back to full template
+/// generation when no `main.splash` exists yet.
+fn write_title_rename_at(root: &Path, project: &StudioProject, old_title: &str) -> Result<(), String> {
+    let src = project_src_dir(root, &project.id);
+    let splash_path = src.join("main.splash");
+    if let Ok(existing) = std::fs::read_to_string(&splash_path) {
+        if !existing.trim().is_empty() {
+            let safe_new = project.title.replace('"', "'");
+            let mut updated = existing.clone();
+            if !old_title.trim().is_empty() {
+                let safe_old = old_title.trim().replace('"', "'");
+                updated = updated.replace(&safe_old, &safe_new);
+            }
+            if let Some(tid) = project.template_id.as_deref() {
+                if let Some(tpl) = find_template(tid) {
+                    updated = updated.replace(tpl.name, &safe_new);
+                    let zh_def = localized_template_title(Some(tid), tpl.name, "zh");
+                    if !zh_def.is_empty() && zh_def != safe_new {
+                        updated = updated.replace(&zh_def, &safe_new);
+                    }
+                }
+            }
+            std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+            let manifest = generate_manifest(&project.app_id, &project.title, &project.semver);
+            std::fs::write(
+                src.join("manifest.json"),
+                serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            std::fs::write(&splash_path, updated).map_err(|e| e.to_string())?;
+            save_project_at(root, project)?;
+            return Ok(());
+        }
+    }
+    write_project_files_at(root, project)
+}
+
+/// Rename a project cleanly, updating its manifest, Splash title, and installed Home bundle.
 pub fn rename_project(project: &mut StudioProject, new_title: &str) -> bool {
     let clean: String = new_title.trim().chars().take(28).collect();
     let clean = clean.trim();
     if clean.is_empty() || clean == project.title {
         return false;
     }
+    let old_title = project.title.clone();
     project.title = clean.to_string();
     project.updated_at = now_secs();
     project.last_status = format!("Renamed to \"{}\"", project.title);
@@ -762,7 +801,13 @@ pub fn rename_project(project: &mut StudioProject, new_title: &str) -> bool {
         .recent_changes
         .insert(0, format!("Renamed app to \"{}\"", project.title));
     project.recent_changes.truncate(5);
-    write_project_files_async(project.clone());
+    flush_pending_writes();
+    let root = projects_root();
+    let _ = write_title_rename_at(&root, project, &old_title);
+    let _ = stage_project_for_agent(project);
+    if project.installed {
+        let _ = install_to_home(project);
+    }
     true
 }
 
@@ -1151,6 +1196,184 @@ pub fn infer_locale_from_text(text: &str) -> Option<&'static str> {
     None
 }
 
+fn is_non_name_descriptor(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    const EXACT_NON_NAMES: &[&str] = &[
+        "中文", "英文", "英语", "汉语", "双语", "简体", "繁体", "简体中文", "繁体中文",
+        "中文版", "英文版", "双语版", "日文", "日语", "法语", "韩语", "深色", "浅色",
+        "暗黑", "亮色", "夜间", "护眼", "彩色", "极简", "复古", "现代", "圆角", "直角",
+        "红色", "蓝色", "绿色", "黄色", "紫色", "橙色", "黑色", "白色", "粉色", "灰色",
+        "浅蓝", "浅绿", "深蓝", "深绿", "大号", "小号", "列表", "网格", "卡片",
+        "chinese", "english", "bilingual", "dark", "light", "dark mode", "light mode",
+        "colorful", "minimal", "modern", "retro", "red", "blue", "green", "yellow",
+        "purple", "orange", "black", "white", "pink", "gray", "grey", "grid", "list",
+        "bold", "bigger", "smaller", "larger",
+    ];
+    if EXACT_NON_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    const NON_NAME_FRAGMENTS: &[&str] = &[
+        "模式", "主题", "风格", "样式", "配色", "语言", "字体", "字号", "布局", "排版",
+        "颜色", "背景", "中文版", "英文版", "双语版", "dark mode", "light mode", "theme",
+        "color", "font", "layout", "language", "palette", "chinese", "english", "bilingual",
+    ];
+    if NON_NAME_FRAGMENTS.iter().any(|f| lower.contains(f)) {
+        return true;
+    }
+    if trimmed.starts_with('更') || trimmed.starts_with("一点") {
+        return true;
+    }
+    false
+}
+
+fn clean_rename_candidate(raw: &str, current_title: &str) -> Option<String> {
+    let mut s = raw.trim();
+    // Cut trailing chained clauses like "极客世界并改成中文版" or "GeekWorld and make it dark".
+    for sep in [
+        "并且", "而且", "然后", "顺便", "同时", "并把", "并将", "并改", "并换", "并加",
+        " and ", " with ", " plus ",
+    ] {
+        if let Some(idx) = s.to_lowercase().find(sep) {
+            s = s[..idx].trim();
+        }
+    }
+    let s = s.trim_matches(|c| {
+        matches!(
+            c,
+            '"' | '\'' | '“' | '”' | '‘' | '’' | '《' | '》' | '「' | '」' | '`' | '（' | '）'
+                | '(' | ')' | ' ' | '\t' | '。' | '.' | '!' | '！' | '?' | '？' | ',' | '，'
+                | ':' | '：'
+        )
+    });
+    let mut cand = s.to_string();
+    for suf in ["吧", "呀", "哦", "啊", "呢", "好了", "一下", "谢谢", " please", " plz"] {
+        if cand.len() > suf.len() + 1 && cand.ends_with(suf) {
+            cand.truncate(cand.len() - suf.len());
+            cand = cand.trim().to_string();
+        }
+    }
+    let cand = cand.trim();
+    if cand.is_empty()
+        || cand.chars().count() > 32
+        || cand.eq_ignore_ascii_case(current_title.trim())
+        || is_non_name_descriptor(cand)
+    {
+        return None;
+    }
+    Some(cand.to_string())
+}
+
+/// Extract an explicit app rename target from natural-language Chinese or English voice/text
+/// commands (e.g. `"把极客脉搏改成极客世界"`, `"改成极客世界，改成中文版。"`, `"rename PulseWire to GeekWorld"`),
+/// while ignoring style/locale/color changes like `"改成中文版"` or `"把颜色改成蓝色"`.
+pub fn extract_rename_target(instruction: &str, current_title: &str) -> Option<String> {
+    const STYLE_NOUNS: &[&str] = &[
+        "颜色", "背景", "字体", "字号", "主题", "风格", "样式", "按钮", "图标", "布局",
+        "排版", "语言", "界面", "卡片", "边框", "阴影", "间距", "圆角", "配色", "文字",
+        "内容", "大小", "color", "theme", "font", "style", "background", "layout", "language",
+    ];
+    const EXPLICIT_ZH_MARKERS: &[&str] = &[
+        "重命名为", "改名为", "改名叫", "改名成", "改名字为", "改名字叫", "改名",
+        "应用名称改成", "应用名称改为", "应用名改成", "应用名改为",
+        "名字改成", "名字改为", "名称改成", "名称改为",
+        "标题改成", "标题改为", "叫做", "叫作",
+    ];
+
+    for raw_clause in instruction.split(|c| matches!(c, '，' | ',' | '。' | '！' | '!' | '；' | ';' | '\n' | '、')) {
+        let clause = raw_clause.trim();
+        if clause.is_empty() {
+            continue;
+        }
+        // 1. Explicit Chinese rename markers (highest confidence).
+        for marker in EXPLICIT_ZH_MARKERS {
+            if let Some(pos) = clause.find(marker) {
+                let after = &clause[pos + marker.len()..];
+                if let Some(name) = clean_rename_candidate(after, current_title) {
+                    return Some(name);
+                }
+            }
+        }
+        // 2. Chinese "把<X>改成<Y>" / "将<X>改为<Y>" — reject when <X> is a UI style noun.
+        for lead in ["把", "将"] {
+            if let Some(lpos) = clause.find(lead) {
+                let rest = &clause[lpos + lead.len()..];
+                for verb in ["改成", "改为", "换成"] {
+                    if let Some(vpos) = rest.find(verb) {
+                        let target_obj = rest[..vpos].trim();
+                        let obj_lower = target_obj.to_lowercase();
+                        if STYLE_NOUNS.iter().any(|n| obj_lower.contains(n)) {
+                            continue;
+                        }
+                        let after = &rest[vpos + verb.len()..];
+                        if let Some(name) = clean_rename_candidate(after, current_title) {
+                            return Some(name);
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Bare Chinese "改成<Y>" / "改为<Y>" / "换成<Y>" (non-name filter blocks "改成中文版" etc.).
+        for verb in ["改成", "改为", "换成"] {
+            if let Some(vpos) = clause.find(verb) {
+                let before = clause[..vpos].trim();
+                let before_lower = before.to_lowercase();
+                if STYLE_NOUNS.iter().any(|n| before_lower.contains(n)) {
+                    continue;
+                }
+                let after = &clause[vpos + verb.len()..];
+                if let Some(name) = clean_rename_candidate(after, current_title) {
+                    return Some(name);
+                }
+            }
+        }
+        // 4. English rename phrasings.
+        let lower = clause.to_lowercase();
+        for prefix in [
+            "rename to ",
+            "rename it to ",
+            "rename app to ",
+            "rename the app to ",
+            "change name to ",
+            "change the name to ",
+            "change app name to ",
+            "change title to ",
+            "change the title to ",
+            "call it ",
+            "name it ",
+        ] {
+            if let Some(pos) = lower.find(prefix) {
+                let after = &clause[pos + prefix.len()..];
+                if let Some(name) = clean_rename_candidate(after, current_title) {
+                    return Some(name);
+                }
+            }
+        }
+        if let Some(rpos) = lower.find("rename ") {
+            let tail_lower = &lower[rpos + "rename ".len()..];
+            if let Some(tpos) = tail_lower.find(" to ") {
+                let after = &clause[rpos + "rename ".len() + tpos + " to ".len()..];
+                if let Some(name) = clean_rename_candidate(after, current_title) {
+                    return Some(name);
+                }
+            }
+        }
+        if !current_title.trim().is_empty() {
+            let pat = format!("change {} to ", current_title.trim().to_lowercase());
+            if let Some(pos) = lower.find(&pat) {
+                let after = &clause[pos + pat.len()..];
+                if let Some(name) = clean_rename_candidate(after, current_title) {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn is_default_template_title(project: &StudioProject) -> bool {
     let Some(tid) = project.template_id.as_deref() else {
         return false;
@@ -1161,13 +1384,21 @@ fn is_default_template_title(project: &StudioProject) -> bool {
     project.title == en || project.title == zh || project.title == bi
 }
 
-/// Apply deterministic, immediate visual/locale/style updates right inside Studio so
-/// requests like `"add Chinese"`, `"中文 / EN"`, `"Dark mode"`, or `"More colorful"`
-/// visibly update BOTH the live Studio preview and `src/main.splash` immediately.
+/// Apply deterministic, immediate visual/locale/style/rename updates right inside Studio so
+/// requests like `"把极客脉搏改成极客世界"`, `"add Chinese"`, `"中文 / EN"`, `"Dark mode"`,
+/// or `"More colorful"` visibly update BOTH the live Studio preview and `src/main.splash` immediately.
 pub fn apply_instant_refinement(project: &mut StudioProject, instruction: &str) -> Vec<String> {
     let trimmed = instruction.trim();
     let lower = trimmed.to_lowercase();
     let mut changes = Vec::new();
+    let mut renamed_explicitly = false;
+
+    // 0. Explicit app rename (runs BEFORE default-title localization so custom titles are never clobbered).
+    if let Some(new_title) = extract_rename_target(trimmed, &project.title) {
+        project.title = new_title.clone();
+        renamed_explicitly = true;
+        changes.push(format!("Renamed app to \"{}\"", new_title));
+    }
 
     // Explicit 1-tap toggle chip ("中文 / EN") cycles EN -> Bilingual -> Chinese -> EN.
     if trimmed == "中文 / EN" || lower == "toggle_locale" {
@@ -1177,7 +1408,7 @@ pub fn apply_instant_refinement(project: &mut StudioProject, instruction: &str) 
             _ => "bilingual",
         };
         project.locale = next.to_string();
-        if is_default_template_title(project) {
+        if !renamed_explicitly && is_default_template_title(project) {
             project.title = localized_template_title(
                 project.template_id.as_deref(),
                 &project.title,
@@ -1193,7 +1424,7 @@ pub fn apply_instant_refinement(project: &mut StudioProject, instruction: &str) 
     } else if let Some(loc) = infer_locale_from_text(trimmed) {
         if project.locale != loc {
             project.locale = loc.to_string();
-            if is_default_template_title(project) {
+            if !renamed_explicitly && is_default_template_title(project) {
                 project.title = localized_template_title(
                     project.template_id.as_deref(),
                     &project.title,
@@ -1285,27 +1516,159 @@ pub fn stage_project_for_agent(project: &StudioProject) -> Option<String> {
     Some(rel)
 }
 
-/// Pull any updated `main.splash` produced by the System Agent (either installed via `studio.install`
-/// or edited in `<workspace>/studio_projects/<id>/main.splash`) back into the Studio project.
+/// Sync updated `manifest.json` (`"name"`) and `main.splash` from a staged workspace directory
+/// into `root/<project.id>/src`, validating the bundle atomically before committing.
+pub fn sync_project_from_workspace_dir_at(
+    root: &Path,
+    agent_dir: &Path,
+    project: &mut StudioProject,
+) -> Option<String> {
+    if !agent_dir.is_dir() {
+        return None;
+    }
+    let src_dir = project_src_dir(root, &project.id);
+    let current_src = std::fs::read_to_string(src_dir.join("main.splash")).unwrap_or_default();
+    let agent_splash = std::fs::read_to_string(agent_dir.join("main.splash")).ok();
+    let agent_manifest_raw = std::fs::read_to_string(agent_dir.join("manifest.json")).ok();
+    let agent_manifest_json = agent_manifest_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let agent_name = agent_manifest_json
+        .as_ref()
+        .and_then(|v| v["name"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 64)
+        .map(str::to_string);
+
+    let splash_changed = agent_splash
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty() && s != current_src);
+    let title_changed = agent_name.as_deref().is_some_and(|n| n != project.title);
+    if !splash_changed && !title_changed {
+        return None;
+    }
+
+    let next_title = agent_name.unwrap_or_else(|| project.title.clone());
+    let next_splash = if splash_changed {
+        agent_splash.unwrap_or(current_src)
+    } else {
+        current_src
+    };
+    if next_splash.trim().is_empty() {
+        return None;
+    }
+
+    let mut manifest = agent_manifest_json
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| generate_manifest(&project.app_id, &next_title, &project.semver));
+    manifest["id"] = json!(project.app_id);
+    manifest["name"] = json!(next_title);
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("integrity");
+    }
+    let manifest_text = serde_json::to_string_pretty(&manifest).ok()?;
+
+    // Atomically validate the edited bundle before touching `src_dir`.
+    let check_dir = project_dir(root, &project.id).join(".sync_check");
+    let _ = std::fs::remove_dir_all(&check_dir);
+    if std::fs::create_dir_all(&check_dir).is_err() {
+        return None;
+    }
+    let staged_ok = std::fs::write(check_dir.join("manifest.json"), &manifest_text).is_ok()
+        && std::fs::write(check_dir.join("main.splash"), &next_splash).is_ok();
+    let valid = if !staged_ok {
+        false
+    } else {
+        #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+        {
+            crate::host_tools::studio_bundles::check_creator_dir(&check_dir).is_ok()
+        }
+        #[cfg(not(all(unix, any(feature = "app-hub", native_mobile))))]
+        {
+            true
+        }
+    };
+    let _ = std::fs::remove_dir_all(&check_dir);
+    if !valid {
+        return None;
+    }
+
+    let _ = std::fs::create_dir_all(&src_dir);
+    if std::fs::write(src_dir.join("manifest.json"), &manifest_text).is_err()
+        || std::fs::write(src_dir.join("main.splash"), &next_splash).is_err()
+    {
+        return None;
+    }
+
+    if title_changed {
+        project.title = next_title.clone();
+    }
+    if project.locale == "en"
+        && next_splash
+            .chars()
+            .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    {
+        project.locale = "zh".to_string();
+    }
+    project.version = project.version.saturating_add(1);
+    project.updated_at = now_secs();
+    project.last_status = format!("AI updated {} \u{2713}", project.title);
+    let change_note = if title_changed {
+        format!("AI updated app & renamed to \"{}\"", project.title)
+    } else {
+        "Synced AI updates to your app".to_string()
+    };
+    project.recent_changes.insert(0, change_note);
+    project.recent_changes.truncate(5);
+    let _ = save_project_at(root, project);
+    Some(project.last_status.clone())
+}
+
+/// Pull any updated `manifest.json` + `main.splash` produced by the System Agent (either edited in
+/// `<workspace>/studio_projects/<id>/` or installed via `studio.install`) back into the Studio
+/// project, and automatically reinstall the Creator Sandbox bundle so Home & open apps refresh.
 pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
     let root = projects_root();
     let src_dir = project_src_dir(&root, &project.id);
-    let current_src = std::fs::read_to_string(src_dir.join("main.splash")).unwrap_or_default();
 
-    // 1. Prefer an installed developer bundle matching this project's `app_id`.
+    // 1. Check the staged folder inside the System Agent's workspace first — this works
+    //    even when Developer Mode (`studio.*` tools) is OFF on device!
+    if let Some(ws) = crate::system_chat::workspace::current() {
+        let agent_dir = ws.join(agent_bundle_rel_path(project));
+        if let Some(msg) = sync_project_from_workspace_dir_at(&root, &agent_dir, project) {
+            if project.installed {
+                let _ = install_to_home(project);
+            }
+            return Some(msg);
+        }
+    }
+
+    // 2. Fallback: check an installed developer bundle matching this project's `app_id`
+    //    (e.g. if Developer Mode is ON and the agent called `studio.install` from another path).
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
     {
+        let current_src = std::fs::read_to_string(src_dir.join("main.splash")).unwrap_or_default();
         if let Some(bundle) = crate::host_tools::studio_bundles::installed_apps()
             .into_iter()
             .find(|b| b.id == project.app_id)
         {
-            if !bundle.source.trim().is_empty() && bundle.source != current_src {
+            let splash_changed = !bundle.source.trim().is_empty() && bundle.source != current_src;
+            let title_changed = !bundle.name.trim().is_empty() && bundle.name.trim() != project.title;
+            if splash_changed || title_changed {
                 let _ = std::fs::create_dir_all(&src_dir);
-                if std::fs::write(src_dir.join("main.splash"), &bundle.source).is_ok() {
+                if title_changed {
+                    project.title = bundle.name.trim().to_string();
+                }
+                let manifest = generate_manifest(&project.app_id, &project.title, &project.semver);
+                let _ = std::fs::write(
+                    src_dir.join("manifest.json"),
+                    serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+                );
+                if !splash_changed || std::fs::write(src_dir.join("main.splash"), &bundle.source).is_ok() {
                     project.installed = true;
                     project.version = project.version.saturating_add(1);
                     project.updated_at = now_secs();
-                    project.last_status = "AI installed updated app \u{2713}".to_string();
+                    project.last_status = format!("AI installed {} \u{2713}", project.title);
                     project
                         .recent_changes
                         .insert(0, "Synced AI-built bundle from installed app".to_string());
@@ -1317,27 +1680,80 @@ pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
         }
     }
 
-    // 2. Fallback: check the staged folder inside the System Agent's workspace.
-    if let Some(ws) = crate::system_chat::workspace::current() {
-        let agent_splash = ws.join(agent_bundle_rel_path(project)).join("main.splash");
-        if let Ok(updated) = std::fs::read_to_string(&agent_splash) {
-            if !updated.trim().is_empty() && updated != current_src {
-                let _ = std::fs::create_dir_all(&src_dir);
-                if std::fs::write(src_dir.join("main.splash"), &updated).is_ok() {
-                    project.version = project.version.saturating_add(1);
-                    project.updated_at = now_secs();
-                    project.last_status = "AI updated your app \u{2713}".to_string();
-                    project
-                        .recent_changes
-                        .insert(0, "Synced AI updates to your app".to_string());
-                    project.recent_changes.truncate(5);
-                    let _ = save_project_at(&root, project);
-                    return Some(project.last_status.clone());
-                }
-            }
+    None
+}
+
+/// Scan all Studio projects after a System Agent turn completes, syncing any workspace edits
+/// (`manifest.json` + `main.splash`) and reinstalling updated bundles so open Splash apps hot-reload.
+pub fn sync_all_projects_from_agent() -> Vec<(String, String)> {
+    flush_pending_writes();
+    let mut synced = Vec::new();
+    for mut project in load_all_projects() {
+        if sync_project_from_agent(&mut project).is_some() {
+            synced.push((project.app_id.clone(), project.title.clone()));
         }
     }
-    None
+    synced
+}
+
+pub struct VoiceRefineOutcome {
+    pub title: String,
+    pub instant_summary: Option<String>,
+    pub staged_rel: Option<String>,
+}
+
+/// Immediately apply any deterministic refinement (rename, Chinese/English, Dark/Colorful/Wave)
+/// when the user speaks via the floating voice bar inside an open `dev.studio.*` Splash app,
+/// reinstall the updated Creator Sandbox bundle so the live screen hot-reloads right away,
+/// and stage the project folder so the System Agent edits the exact files.
+pub fn refine_open_app_by_voice(
+    app_id: &str,
+    current_title: &str,
+    instruction: &str,
+) -> VoiceRefineOutcome {
+    flush_pending_writes();
+    let root = projects_root();
+    let mut projects = load_all_projects_at(&root);
+    let Some(project) = projects.iter_mut().find(|p| p.app_id == app_id) else {
+        return VoiceRefineOutcome {
+            title: current_title.to_string(),
+            instant_summary: None,
+            staged_rel: None,
+        };
+    };
+
+    let _ = save_snapshot_at(&root, project);
+    let old_title = project.title.clone();
+    let old_locale = project.locale.clone();
+    let old_style = project.style;
+    let old_variant = project.style_variant.clone();
+
+    let instant_changes = apply_instant_refinement(project, instruction);
+    let instant_summary = if !instant_changes.is_empty() {
+        project.version = project.version.saturating_add(1);
+        project.stage = ProjectStage::Develop;
+        project.updated_at = now_secs();
+        let rename_only = project.title != old_title
+            && project.locale == old_locale
+            && project.style == old_style
+            && project.style_variant == old_variant;
+        if rename_only {
+            let _ = write_title_rename_at(&root, project, &old_title);
+        } else {
+            let _ = write_project_files_at(&root, project);
+        }
+        let _ = install_to_home(project);
+        Some(instant_changes.join(" · "))
+    } else {
+        None
+    };
+
+    let staged_rel = stage_project_for_agent(project);
+    VoiceRefineOutcome {
+        title: project.title.clone(),
+        instant_summary,
+        staged_rel,
+    }
 }
 
 fn can_dispatch_to_system_agent() -> Result<(), String> {
@@ -1361,7 +1777,7 @@ fn can_dispatch_to_system_agent() -> Result<(), String> {
     Ok(())
 }
 
-/// Apply instant Studio updates (such as Chinese/Bilingual UI & Splash regeneration),
+/// Apply instant Studio updates (such as renaming, Chinese/Bilingual UI & Splash regeneration),
 /// stage the real template bundle in the System Agent's workspace, and dispatch a full
 /// AI build/refinement turn when an AI provider is configured.
 pub fn dispatch_ai_refinement(
@@ -1376,8 +1792,12 @@ pub fn dispatch_ai_refinement(
 
     let root = projects_root();
     let _ = save_snapshot_at(&root, project);
+    let old_title = project.title.clone();
+    let old_locale = project.locale.clone();
+    let old_style = project.style;
+    let old_variant = project.style_variant.clone();
 
-    // 1. Apply any deterministic instant refinements right away (e.g. Chinese/Bilingual, Dark mode).
+    // 1. Apply any deterministic instant refinements right away (e.g. rename, Chinese/Bilingual, Dark mode).
     let instant_changes = apply_instant_refinement(project, trimmed);
     let instant_only_toggle = matches!(
         trimmed,
@@ -1397,12 +1817,22 @@ pub fn dispatch_ai_refinement(
         project.version = project.version.saturating_add(1);
         project.stage = ProjectStage::Develop;
         project.updated_at = now_secs();
+        let rename_only = project.title != old_title
+            && project.locale == old_locale
+            && project.style == old_style
+            && project.style_variant == old_variant;
         // Rewrite `main.splash`, `manifest.json`, and `project.json` immediately on disk.
-        let _ = write_project_files_at(&root, project);
+        if rename_only {
+            let _ = write_title_rename_at(&root, project, &old_title);
+        } else {
+            let _ = write_project_files_at(&root, project);
+        }
+        if project.installed {
+            let _ = install_to_home(project);
+        }
     }
 
-    // 2. Stage the project bundle inside the System Agent's workspace so `studio.bundle_check` /
-    //    `studio.install` can read and modify the exact template files.
+    // 2. Stage the project bundle inside the System Agent's workspace so the agent can edit it directly.
     let staged_rel = stage_project_for_agent(project);
 
     // 3. Dispatch to the System Agent for deeper customization unless this was a pure local toggle.
@@ -1419,16 +1849,18 @@ pub fn dispatch_ai_refinement(
                 let bundle_hint = match &staged_rel {
                     Some(rel) => format!(
                         "The starter bundle is ALREADY staged in your workspace at `{rel}` \
-                         (containing `manifest.json` and `main.splash`). Read `{rel}/main.splash` first, \
-                         edit `{rel}/main.splash` and `{rel}/manifest.json` (keep id `{}`), \
-                         validate with `studio.bundle_check` (bundle_path: \"{rel}\"), \
-                         install with `studio.install` (bundle_path: \"{rel}\"), and inspect via `studio.open` + `studio.inspect`.",
+                         (containing `manifest.json` and `main.splash`). Read `{rel}/main.splash` and `{rel}/manifest.json` first, \
+                         apply the requested changes directly to `{rel}/main.splash` and `{rel}/manifest.json` \
+                         (keep id `{}`, and update \"name\" if renamed). \
+                         If `studio.bundle_check` / `studio.install` tools are available in this session, validate and install `{rel}`; \
+                         otherwise simply save the updated files in `{rel}` — OctoSense Studio will automatically validate, reinstall, and hot-reload the live app as soon as your turn finishes.",
                         project.app_id
                     ),
                     None => format!(
-                        "Create folder `studio_projects/{}` with `manifest.json` (id `{}`) and `main.splash`, \
-                         validate with `studio.bundle_check`, install with `studio.install`, and verify via `studio.open` + `studio.inspect`.",
-                        project.id, project.app_id
+                        "Create folder `studio_projects/{}` with `manifest.json` (id `{}`) and `main.splash`. \
+                         If `studio.bundle_check` / `studio.install` are available, validate and install it; \
+                         otherwise save the updated files in `studio_projects/{}` and OctoSense Studio will auto-sync and hot-reload the app.",
+                        project.id, project.app_id, project.id
                     ),
                 };
                 let locale_hint = if project.is_bilingual() {
@@ -1737,6 +2169,143 @@ mod tests {
                 tpl.id, rep.checks
             );
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn natural_language_rename_extraction_handles_zh_and_en_without_false_positives() {
+        assert_eq!(
+            extract_rename_target("把极客脉搏改成极客世界", "极客脉搏").as_deref(),
+            Some("极客世界")
+        );
+        assert_eq!(
+            extract_rename_target("改成极客世界，改成中文版。", "极客脉搏").as_deref(),
+            Some("极客世界")
+        );
+        assert_eq!(
+            extract_rename_target("改成中文版，把名字改成极客世界", "极客脉搏").as_deref(),
+            Some("极客世界")
+        );
+        assert_eq!(
+            extract_rename_target("把极客脉搏改成极客世界并改成中文版", "极客脉搏").as_deref(),
+            Some("极客世界")
+        );
+        assert_eq!(
+            extract_rename_target("我让他把极客脉搏改成极客世界", "极客脉搏").as_deref(),
+            Some("极客世界")
+        );
+        assert_eq!(
+            extract_rename_target("改名叫极客世界吧", "极客脉搏").as_deref(),
+            Some("极客世界")
+        );
+        assert_eq!(
+            extract_rename_target("rename PulseWire to GeekWorld", "PulseWire").as_deref(),
+            Some("GeekWorld")
+        );
+        assert_eq!(
+            extract_rename_target("change PulseWire to GeekWorld and make it dark", "PulseWire")
+                .as_deref(),
+            Some("GeekWorld")
+        );
+
+        // Non-rename refinements MUST return None.
+        for non_rename in [
+            "改成中文版",
+            "改成英文",
+            "改成深色模式",
+            "把颜色改成蓝色",
+            "把背景改成黑色",
+            "把字体改大一点",
+            "改成更简洁一点",
+            "switch to english",
+            "make it dark mode",
+            "change color to blue",
+        ] {
+            assert_eq!(
+                extract_rename_target(non_rename, "极客脉搏"),
+                None,
+                "false positive rename for `{non_rename}`"
+            );
+        }
+    }
+
+    #[test]
+    fn rename_and_agent_workspace_sync_updates_title_manifest_and_splash() {
+        let tmp = std::env::temp_dir().join(format!("octo-studio-rename-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut proj = create_from_template_at(&tmp, "pulsewire").unwrap();
+        assert_eq!(proj.title, "PulseWire");
+
+        // Combined rename + Chinese request must set custom title AND Chinese locale without clobbering.
+        let changes = apply_instant_refinement(&mut proj, "改成极客世界，改成中文版。");
+        assert_eq!(proj.title, "极客世界");
+        assert!(proj.is_chinese());
+        assert!(changes.iter().any(|c| c.contains("极客世界")));
+
+        write_project_files_at(&tmp, &proj).unwrap();
+        let src = std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("main.splash")).unwrap();
+        let manifest_raw =
+            std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("manifest.json")).unwrap();
+        assert!(src.contains("极客世界"), "main.splash must display renamed title");
+        assert!(!src.contains("PulseWire"), "all default brand occurrences must be replaced");
+        assert!(manifest_raw.contains("极客世界"), "manifest.json must carry renamed title");
+        assert!(
+            run_preflight_at(&tmp, &proj).all_passed,
+            "renamed Chinese PulseWire must pass preflight & Splash lint"
+        );
+
+        // In-place rename preserves prior AI-customized Splash content while updating title.
+        let custom_src = src.replace("离线精选", "自定义AI角标");
+        std::fs::write(project_src_dir(&tmp, &proj.id).join("main.splash"), &custom_src).unwrap();
+        let old = proj.title.clone();
+        proj.title = "星辰科技".to_string();
+        write_title_rename_at(&tmp, &proj, &old).unwrap();
+        let renamed_src =
+            std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("main.splash")).unwrap();
+        assert!(renamed_src.contains("星辰科技"));
+        assert!(
+            renamed_src.contains("自定义AI角标"),
+            "in-place rename must preserve prior AI edits"
+        );
+
+        // Agent workspace sync pulls BOTH manifest.json `name` and updated main.splash, and is idempotent.
+        let agent_dir = tmp.join("agent_ws").join(agent_bundle_rel_path(&proj));
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let ai_manifest = generate_manifest(&proj.app_id, "硅谷前沿", &proj.semver);
+        std::fs::write(
+            agent_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&ai_manifest).unwrap(),
+        )
+        .unwrap();
+        let ai_splash = renamed_src.replace("星辰科技", "硅谷前沿");
+        std::fs::write(agent_dir.join("main.splash"), &ai_splash).unwrap();
+
+        let synced = sync_project_from_workspace_dir_at(&tmp, &agent_dir, &mut proj);
+        assert!(synced.is_some(), "expected workspace sync to succeed");
+        assert_eq!(proj.title, "硅谷前沿");
+        let synced_manifest =
+            std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("manifest.json")).unwrap();
+        assert!(synced_manifest.contains("硅谷前沿"));
+
+        // Second sync with unchanged agent files must be a no-op (no endless reloads).
+        assert!(
+            sync_project_from_workspace_dir_at(&tmp, &agent_dir, &mut proj).is_none(),
+            "repeated sync on unchanged files must be idempotent"
+        );
+
+        // Invalid Splash (e.g. external URL) must be rejected atomically without overwriting src_dir.
+        std::fs::write(
+            agent_dir.join("main.splash"),
+            "SolidView{ Label{ text: \"https://bad.example\" } }",
+        )
+        .unwrap();
+        assert!(
+            sync_project_from_workspace_dir_at(&tmp, &agent_dir, &mut proj).is_none(),
+            "invalid AI splash edit must be rejected"
+        );
+        assert_eq!(proj.title, "硅谷前沿");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

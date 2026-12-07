@@ -659,6 +659,7 @@ pub struct App {
     #[rust] pub studio: StudioRenderer,
     #[rust] pub studio_clients: HashMap<String, ClientId>,
     #[rust] pub studio_registry_generation: u64,
+    #[rust] pub studio_ai_was_active: bool,
     #[rust] pub test_capture_ticket: Option<ReadbackTicket>,
     #[rust] pub test_recording: bool,
     /// `--test-action page:<n>`: the home page to jump to, once the phone
@@ -968,11 +969,47 @@ impl App {
                 }
             }
         }
+        let ai_active = system_chat::is_turn_active();
+        if self.studio_ai_was_active && !ai_active {
+            // System Agent finished a turn: pull any edited `studio_projects/<id>/`
+            // (`manifest.json` + `main.splash`), validate, and auto-reinstall so
+            // open Splash apps and Home icons refresh even without `studio.*` tools.
+            let synced = studio_app::store::sync_all_projects_from_agent();
+            if !synced.is_empty() {
+                log!("studio: auto-synced {} AI-updated app(s): {:?}", synced.len(), synced);
+            }
+        }
+        self.studio_ai_was_active = ai_active;
+
         let generation = host_tools::studio_bundles::generation();
         if generation != self.studio_registry_generation {
             self.studio_registry_generation = generation;
             shell::launcher::invalidate_apps();
+            self.hot_reload_open_studio_apps(cx);
             self.redraw_all(cx);
+        }
+    }
+
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    fn hot_reload_open_studio_apps(&mut self, cx: &mut Cx) {
+        for bundle in host_tools::studio_bundles::installed_apps() {
+            if !studio::apps::app_is_open(&bundle.id) {
+                continue;
+            }
+            if !studio::apps::running_matches(&bundle.id, &bundle.source, &bundle.name) {
+                if studio::apps::reload_installed(cx, &bundle.id, &bundle.source, &bundle.name) {
+                    log!("studio: hot-reloaded open app {} ({})", bundle.id, bundle.name);
+                }
+            }
+            if let Some(state) = self.state.as_mut() {
+                for slot in state.clients.values_mut() {
+                    if slot.app == bundle.id || slot.foreground_app().as_deref() == Some(bundle.id.as_str()) {
+                        if slot.title != bundle.name {
+                            slot.title = bundle.name.clone();
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1118,6 +1155,22 @@ impl App {
             existing.sort_unstable();
             let existing = existing.first().copied();
             if let Some(client) = existing {
+                #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+                if app.bin == "studio-app" && cfg!(dev_mode) {
+                    if let Ok(bundle) = host_tools::studio_bundles::installed(&app.id, None) {
+                        if !studio::apps::running_matches(&bundle.id, &bundle.source, &bundle.name) {
+                            let _ = studio::apps::reload_installed(
+                                cx,
+                                &bundle.id,
+                                &bundle.source,
+                                &bundle.name,
+                            );
+                        }
+                        if let Some(slot) = self.state_mut().clients.get_mut(&client) {
+                            slot.title = bundle.name.clone();
+                        }
+                    }
+                }
                 self.activate_client(cx, client);
                 return;
             }
@@ -8228,6 +8281,8 @@ impl App {
         voice_input::set_active_studio(focused_studio);
         if voice_input::handle_event(cx, event) {
             self.system_chat_changed(cx);
+            #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+            self.drain_studio(cx);
             self.redraw_all(cx);
         }
     }

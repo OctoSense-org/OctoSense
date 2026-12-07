@@ -130,6 +130,101 @@ pub fn app_is_open(app_id: &str) -> bool {
         .values()
         .any(|s| s.app_id.as_deref() == Some(app_id))
 }
+/// Whether an open instance of `app_id` is already running the exact `source` and `title`.
+pub fn running_matches(app_id: &str, source: &str, title: &str) -> bool {
+    queue()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .specs
+        .values()
+        .find(|s| s.app_id.as_deref() == Some(app_id))
+        .is_some_and(|s| s.source == source && s.title == title)
+}
+/// Hot-reload any open persistent `StudioApp` instance for `app_id` in place with
+/// newly installed Splash `source` and `title`. Rolls back cleanly if evaluation fails.
+pub fn reload_installed(cx: &mut Cx, app_id: &str, source: &str, title: &str) -> bool {
+    if source.len() > 256 * 1024
+        || source.trim().is_empty()
+        || source.contains("{{assets}}")
+        || source.contains("http_resource(")
+    {
+        return false;
+    }
+    let targets: Vec<(String, String, String)> = {
+        let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for (instance_id, spec) in q.specs.iter_mut() {
+            if spec.app_id.as_deref() == Some(app_id) {
+                if spec.source == source && spec.title == title {
+                    continue;
+                }
+                let prev_source = std::mem::replace(&mut spec.source, source.to_string());
+                let prev_title = std::mem::replace(&mut spec.title, title.to_string());
+                out.push((instance_id.clone(), prev_source, prev_title));
+            }
+        }
+        out
+    };
+    if targets.is_empty() {
+        return false;
+    }
+    let mut reloaded_any = false;
+    for (instance_id, prev_source, prev_title) in targets {
+        let root = ROOTS.with(|roots| roots.borrow().get(&instance_id).cloned());
+        let Some(root) = root else {
+            // Still queued for first creation — updated `queue().specs` will be used at `create()`.
+            reloaded_any = true;
+            continue;
+        };
+        let ok = if let Some(mut app) = root.borrow_mut::<StudioApp>() {
+            let card = app.view.splash(cx, ids!(card));
+            super::release_isolate(cx, &card);
+            card.set_text(cx, "");
+            cx.stop_timer(app.timer);
+            app.draws = 0;
+            app.input_draw_pending = false;
+            app.text_next = None;
+            if let Some(spec) = app.spec.as_mut() {
+                spec.source = source.to_string();
+                spec.title = title.to_string();
+            }
+            match app.start(cx) {
+                Ok(()) => {
+                    app.started = true;
+                    app.view.visible = true;
+                    app.view.redraw(cx);
+                    true
+                }
+                Err(err) => {
+                    error!("studio app hot-reload {app_id} failed ({err}); rolling back");
+                    let card = app.view.splash(cx, ids!(card));
+                    super::release_isolate(cx, &card);
+                    card.set_text(cx, "");
+                    if let Some(spec) = app.spec.as_mut() {
+                        spec.source = prev_source.clone();
+                        spec.title = prev_title.clone();
+                    }
+                    let _ = app.start(cx);
+                    app.view.visible = true;
+                    app.view.redraw(cx);
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if ok {
+            reloaded_any = true;
+        } else {
+            let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(spec) = q.specs.get_mut(&instance_id) {
+                spec.source = prev_source;
+                spec.title = prev_title;
+            }
+        }
+    }
+    reloaded_any
+}
 fn valid(p: &Pending) -> Result<(), String> {
     if !FOREGROUND.load(Ordering::Acquire) {
         return Err("not_foreground".into());

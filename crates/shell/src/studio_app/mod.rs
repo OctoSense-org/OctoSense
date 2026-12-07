@@ -3555,6 +3555,18 @@ impl StudioAppView {
         }
     }
 
+    fn stylized_brand_title(title: &str, uppercase_ascii: bool) -> String {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if uppercase_ascii && trimmed.is_ascii() {
+            trimmed.to_ascii_uppercase()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     // 1. WanderAtlas: 5 Judge-Certified Artistic UX Architectures (95/100 PASS)
     fn draw_preview_wanderatlas(
         &mut self,
@@ -3784,7 +3796,8 @@ impl StudioAppView {
                 let rw = pw - lw - 4.0;
                 let red_blk = rect(px, py, lw, 76.0);
                 self.d.solid(cx, red_blk, acc_a);
-                self.d.label(cx, rect(px + 10.0, py + 8.0, lw - 16.0, 15.0), true, 10.5, white, HAlign::Left, "WANDERATLAS");
+                let wa_title = Self::stylized_brand_title(&project.title, true);
+                self.d.label_elided(cx, rect(px + 10.0, py + 8.0, lw - 16.0, 15.0), true, 10.5, white, HAlign::Left, &wa_title);
                 self.d.label(cx, rect(px + 10.0, py + 24.0, lw - 16.0, 26.0), true, 22.0, white, HAlign::Left, "DAY 02");
                 self.d.label(cx, rect(px + 10.0, py + 52.0, lw - 16.0, 16.0), true, 11.5, rgb(0xFF, 0xF3, 0xD6), HAlign::Left, "KYOTO LOOP");
                 self.push_hit(red_blk, HitAction::TogglePreviewFocus);
@@ -3841,7 +3854,8 @@ impl StudioAppView {
                 // "solari": 1960s Solari Udine Split-Flap Airport Departure Board
                 let hdr = rect(px, py, pw, 36.0);
                 self.draw_card_box(cx, hdr, 4.0, rgb(0x0B, 0x0C, 0x0E), bd, false);
-                self.d.label(cx, rect(px + 10.0, py, pw - 108.0, 36.0), true, 13.0, ink, HAlign::Left, "WANDERATLAS");
+                let wa_title = Self::stylized_brand_title(&project.title, true);
+                self.d.label_elided(cx, rect(px + 10.0, py, pw - 108.0, 36.0), true, 13.0, ink, HAlign::Left, &wa_title);
                 let gate = rect(px + pw - 96.0, py + 6.0, 88.0, 24.0);
                 self.d.rounded(cx, gate, 3.0, acc_a);
                 self.d.label(cx, gate, true, 10.0, rgb(0x0B, 0x0C, 0x0E), HAlign::Center, "KYOTO 02");
@@ -4097,7 +4111,8 @@ impl StudioAppView {
             }
             "weimar_bauhaus" => {
                 // Weimar Bauhaus Constructivist Grid (Unoutlined flat primary-color geometry, 0px radius!)
-                self.d.label(cx, rect(px, py, pw - 60.0, 22.0), true, 16.0, ink, HAlign::Left, "AURAFLOW");
+                let af_title = Self::stylized_brand_title(&project.title, true);
+                self.d.label_elided(cx, rect(px, py, pw - 60.0, 22.0), true, 16.0, ink, HAlign::Left, &af_title);
                 self.d.label(cx, rect(px + pw - 60.0, py + 2.0, 60.0, 18.0), true, 11.0, acc_a, HAlign::Right, &pct_txt);
                 py += 28.0;
 
@@ -4149,7 +4164,8 @@ impl StudioAppView {
             }
             _ => {
                 // "clinical": Monochrome Clinical Bio-Telemetry with Signal-Mint Oscilloscope
-                self.d.label(cx, rect(px, py, pw - 92.0, 22.0), true, 13.5, ink, HAlign::Left, "AURAFLOW // BIO-LOG");
+                let af_title = format!("{} // BIO-LOG", Self::stylized_brand_title(&project.title, true));
+                self.d.label_elided(cx, rect(px, py, pw - 92.0, 22.0), true, 13.5, ink, HAlign::Left, &af_title);
                 self.d.rounded(cx, rect(px + pw - 86.0, py + 2.0, 86.0, 18.0), 4.0, rgb(0x0A, 0x29, 0x20));
                 self.d.label(cx, rect(px + pw - 86.0, py + 2.0, 86.0, 18.0), true, 9.5, acc_a, HAlign::Center, "\u{25cf} LIVE SYNC");
                 py += 30.0;
@@ -4567,7 +4583,7 @@ impl StudioAppView {
                 self.draw_card_box(cx, hdr, 16.0, acc_a, acc_b, false);
                 self.draw_card_box(cx, rect(px + 5.0, py + 5.0, pw - 10.0, 82.0), 12.0, acc_a, rgb(0xE8, 0xD2, 0x9B), false);
                 self.d.label(cx, rect(px + 14.0, py + 12.0, pw - 28.0, 14.0), true, 9.5, rgb(0xF6, 0xE6, 0xB8), HAlign::Center, "BELLE \u{00c9}POQUE  \u{00b7}  17\u{00b0}C");
-                self.d.label(cx, rect(px + 14.0, py + 30.0, pw - 28.0, 28.0), true, 22.0, rgb(0xFC, 0xF8, 0xEE), HAlign::Center, "Paris Lumi\u{00e8}re");
+                self.d.label_elided(cx, rect(px + 14.0, py + 30.0, pw - 28.0, 28.0), true, 22.0, rgb(0xFC, 0xF8, 0xEE), HAlign::Center, &project.title);
                 self.d.label(cx, rect(px + 14.0, py + 62.0, pw - 28.0, 16.0), false, 10.5, rgb(0xE8, 0xD2, 0x9B), HAlign::Center, "Promenades & Salons de Paris");
                 self.push_hit(hdr, HitAction::TogglePreviewFocus);
                 py += 100.0;
@@ -4604,7 +4620,8 @@ impl StudioAppView {
             }
             "vogue" => {
                 // Parisian Vogue Minimal B&W Editorial (1 single dusty-rose accent!)
-                self.d.label(cx, rect(px, py, pw, 24.0), true, 20.0, ink, HAlign::Center, "PARIS LUMI\u{00c8}RE");
+                let pl_title = Self::stylized_brand_title(&project.title, true);
+                self.d.label_elided(cx, rect(px, py, pw, 24.0), true, 20.0, ink, HAlign::Center, &pl_title);
                 self.d.label(cx, rect(px, py + 24.0, pw, 14.0), true, 9.0, muted, HAlign::Center, "\u{00c9}DITION MINIMALISTE  \u{00b7}  NO. 07");
                 self.d.solid(cx, rect(px, py + 42.0, pw, 1.0), ink);
                 py += 48.0;
@@ -4666,7 +4683,7 @@ impl StudioAppView {
                 // Watercolor Moleskine Sketchbook with Twin Side-by-Side Polaroids!
                 let hdr = rect(px, py, pw, 36.0);
                 self.d.rounded(cx, hdr, 12.0, rgb(0xF7, 0xE6, 0xE6));
-                self.d.label(cx, rect(px + 12.0, py, pw - 74.0, 36.0), true, 16.0, ink, HAlign::Left, "Mon Carnet \u{00b7} Paris");
+                self.d.label_elided(cx, rect(px + 12.0, py, pw - 74.0, 36.0), true, 16.0, ink, HAlign::Left, &project.title);
                 self.d.label(cx, rect(px + pw - 60.0, py, 48.0, 36.0), true, 11.0, acc_a, HAlign::Right, "17\u{00b0}C");
                 py += 44.0;
 
@@ -4729,9 +4746,16 @@ impl StudioAppView {
                 self.d.solid(cx, rect(px, py, tw3, 66.0), acc_a);
                 self.d.solid(cx, rect(px + tw3, py, tw3, 66.0), white);
                 self.d.solid(cx, rect(px + tw3 * 2.0, py, tw3, 66.0), acc_b);
-                self.d.label(cx, rect(px, py + 16.0, tw3, 34.0), true, 17.0, white, HAlign::Center, "PARIS");
-                self.d.label(cx, rect(px + tw3, py + 16.0, tw3, 34.0), true, 13.0, ink, HAlign::Center, "1960");
-                self.d.label(cx, rect(px + tw3 * 2.0, py + 16.0, tw3, 34.0), true, 14.0, white, HAlign::Center, "LUMI\u{00c8}RE");
+                if project.title.eq_ignore_ascii_case("Paris Lumi\u{00e8}re") || project.title.eq_ignore_ascii_case("Paris Lumiere") {
+                    self.d.label(cx, rect(px, py + 16.0, tw3, 34.0), true, 17.0, white, HAlign::Center, "PARIS");
+                    self.d.label(cx, rect(px + tw3, py + 16.0, tw3, 34.0), true, 13.0, ink, HAlign::Center, "1960");
+                    self.d.label(cx, rect(px + tw3 * 2.0, py + 16.0, tw3, 34.0), true, 14.0, white, HAlign::Center, "LUMI\u{00c8}RE");
+                } else {
+                    let ribbon = rect(px + 14.0, py + 15.0, pw - 28.0, 36.0);
+                    self.d.solid(cx, ribbon, white);
+                    let nv_title = Self::stylized_brand_title(&project.title, true);
+                    self.d.label_elided(cx, rect(ribbon.pos.x + 8.0, ribbon.pos.y, ribbon.size.x - 16.0, 36.0), true, 16.0, ink, HAlign::Center, &nv_title);
+                }
                 self.push_hit(rect(px, py, pw, 66.0), HitAction::TogglePreviewFocus);
                 py += 74.0;
 
@@ -4798,7 +4822,8 @@ impl StudioAppView {
                 self.aurora.draw_abs(cx, hero);
                 self.draw_card_box(cx, rect(px + 4.0, py + 4.0, pw - 8.0, 96.0), 4.0, alpha(white, 0.0), acc_a, false);
                 self.d.label(cx, rect(px + 12.0, py + 12.0, pw - 24.0, 14.0), true, 9.5, acc_a, HAlign::Center, "\u{263e}  17\u{00b0}C  \u{00b7}  NUIT \u{00c0} PARIS");
-                self.d.label(cx, rect(px + 12.0, py + 34.0, pw - 24.0, 28.0), true, 22.0, ink, HAlign::Center, "PARIS LUMI\u{00c8}RE");
+                let ad_title = Self::stylized_brand_title(&project.title, true);
+                self.d.label_elided(cx, rect(px + 12.0, py + 34.0, pw - 24.0, 28.0), true, 22.0, ink, HAlign::Center, &ad_title);
                 self.d.label(cx, rect(px + 12.0, py + 68.0, pw - 24.0, 16.0), false, 10.5, muted, HAlign::Center, "Midnight Jazz, Walks & Nocturnal Bars");
                 self.push_hit(hero, HitAction::TogglePreviewFocus);
                 py += 112.0;
@@ -4913,8 +4938,9 @@ impl StudioAppView {
             "ft_broadsheet" => {
                 // Financial Times Salmon Broadsheet with Drop-Cap & 2-Column Print Layout!
                 self.d.solid(cx, rect(px, py, pw, 2.0), ink);
-                self.d.label(cx, rect(px, py + 4.0, pw, 24.0), true, 18.5, ink, HAlign::Center, "THE PULSE WIRE");
-                self.d.label(cx, rect(px, py + 27.0, pw, 13.0), true, 8.5, acc_a, HAlign::Center, "EDITION 17  \u{00b7}  TECHNOLOGY BROADSHEET  \u{00b7}  LIVE");
+                let pw_title = Self::stylized_brand_title(&project.title, true);
+                self.d.label_elided(cx, rect(px, py + 4.0, pw, 24.0), true, 18.5, ink, HAlign::Center, &pw_title);
+                self.d.label(cx, rect(px, py + 27.0, pw, 13.0), true, 8.5, acc_a, HAlign::Center, if zh { "第 17 期  \u{00b7}  前沿科技日报  \u{00b7}  实时" } else { "EDITION 17  \u{00b7}  TECHNOLOGY BROADSHEET  \u{00b7}  LIVE" });
                 self.d.solid(cx, rect(px, py + 42.0, pw, 1.0), ink);
                 py += 46.0;
 
@@ -4966,7 +4992,8 @@ impl StudioAppView {
                 // Retro CRT Amber Phosphor Terminal
                 let hdr = rect(px, py, pw, 36.0);
                 self.draw_card_box(cx, hdr, 0.0, surf, acc_a, false);
-                self.d.label_elided(cx, rect(px + 8.0, py, pw - 16.0, 36.0), true, 11.5, acc_a, HAlign::Left, "$ wire --top --ai --rust  [TTY0]");
+                let crt_hdr = format!("$ {} --top --ai --rust  [TTY0]", project.title);
+                self.d.label_elided(cx, rect(px + 8.0, py, pw - 16.0, 36.0), true, 11.5, acc_a, HAlign::Left, &crt_hdr);
                 py += 42.0;
 
                 let tw = (pw - 12.0) / 4.0;
@@ -5006,7 +5033,8 @@ impl StudioAppView {
                 let hdr = rect(px, py, pw, 36.0);
                 self.d.solid(cx, rect(px + 4.0, py + 4.0, pw, 36.0), ink);
                 self.draw_card_box(cx, hdr, 2.0, surf, ink, false);
-                self.d.label(cx, rect(px + 10.0, py, pw - 84.0, 36.0), true, 15.5, ink, HAlign::Left, "PULSEWIRE!!");
+                let nb_title = format!("{}!!", Self::stylized_brand_title(&project.title, true));
+                self.d.label_elided(cx, rect(px + 10.0, py, pw - 84.0, 36.0), true, 15.5, ink, HAlign::Left, &nb_title);
                 self.d.solid(cx, rect(px + pw - 68.0, py + 6.0, 60.0, 24.0), acc_b);
                 self.d.label(cx, rect(px + pw - 68.0, py + 6.0, 60.0, 24.0), true, 10.0, white, HAlign::Center, "LIVE!");
                 py += 44.0;
@@ -5054,7 +5082,8 @@ impl StudioAppView {
                 // Bloomberg Quant Terminal (Live Ticker + 1px Rectilinear Surging Matrix)
                 let tick = rect(px, py, pw, 26.0);
                 self.draw_card_box(cx, tick, 0.0, surf, bd, false);
-                self.d.label_elided(cx, rect(px + 8.0, py, pw - 16.0, 26.0), true, 9.5, acc_b, HAlign::Left, "NVDA +4.2% \u{25b2}  \u{00b7}  TSMC 2NM  \u{00b7}  LAT 12MS");
+                let bb_hdr = format!("{}  \u{00b7}  NVDA +4.2% \u{25b2}  \u{00b7}  LAT 12MS", Self::stylized_brand_title(&project.title, true));
+                self.d.label_elided(cx, rect(px + 8.0, py, pw - 16.0, 26.0), true, 9.5, acc_b, HAlign::Left, &bb_hdr);
                 py += 30.0;
 
                 let tw = pw / 4.0;
@@ -5104,8 +5133,9 @@ impl StudioAppView {
             }
             _ => {
                 // "swiss_museum": Swiss Museum Exhibition Catalogue (Klein Blue + Oversized 01/02/03!)
-                self.d.label(cx, rect(px, py, pw - 110.0, 24.0), true, 17.0, ink, HAlign::Left, "PULSEWIRE");
-                self.d.label(cx, rect(px + pw - 110.0, py + 3.0, 110.0, 18.0), true, 9.5, acc_a, HAlign::Right, "EXHIBITION NO. 17");
+                let sm_title = Self::stylized_brand_title(&project.title, true);
+                self.d.label_elided(cx, rect(px, py, pw - 110.0, 24.0), true, 17.0, ink, HAlign::Left, &sm_title);
+                self.d.label(cx, rect(px + pw - 110.0, py + 3.0, 110.0, 18.0), true, 9.5, acc_a, HAlign::Right, if zh { "第 17 期特刊" } else { "EXHIBITION NO. 17" });
                 py += 32.0;
 
                 let tw = pw / 4.0;
@@ -7150,8 +7180,29 @@ impl Widget for StudioAppView {
         #[cfg(not(all(unix, any(feature = "app-hub", native_mobile))))]
         let bundle_gen = 0u64;
         if chat_gen != self.last_chat_gen || bundle_gen != self.last_bundle_gen {
+            let bundle_changed = bundle_gen != self.last_bundle_gen;
             self.last_chat_gen = chat_gen;
             self.last_bundle_gen = bundle_gen;
+            if bundle_changed {
+                // Refresh project metadata from disk in case the user renamed or refined an app
+                // via the floating voice bar while viewing the live Splash app outside Studio.
+                let fresh = store::load_all_projects();
+                for fp in fresh {
+                    if let Some(existing) = self.projects.iter_mut().find(|p| p.id == fp.id) {
+                        if fp.updated_at >= existing.updated_at
+                            && (fp.title != existing.title
+                                || fp.locale != existing.locale
+                                || fp.version != existing.version
+                                || fp.style_variant != existing.style_variant)
+                        {
+                            *existing = fp;
+                        }
+                    } else {
+                        self.projects.push(fp);
+                    }
+                }
+                self.invalidate_caches();
+            }
             let now_active = crate::system_chat::is_turn_active();
             if now_active {
                 if self.ai_build_started.is_none() {

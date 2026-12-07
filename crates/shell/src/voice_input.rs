@@ -340,11 +340,30 @@ pub(crate) fn asr_prompt(target: &VoiceTarget) -> String {
 }
 
 pub(crate) fn studio_refine_note(app_id: &str, title: &str) -> String {
+    studio_refine_note_with_path(app_id, title, None)
+}
+
+pub(crate) fn studio_refine_note_with_path(
+    app_id: &str,
+    title: &str,
+    staged_rel: Option<&str>,
+) -> String {
+    let files_hint = match staged_rel {
+        Some(rel) => format!(
+            "The live bundle is staged in your workspace at `{rel}` (`{rel}/manifest.json` and `{rel}/main.splash`). \
+             Read and edit `{rel}/manifest.json` (keep id `{app_id}`, update \"name\" if renamed) and `{rel}/main.splash` directly. \
+             If `studio.bundle_check` / `studio.install` / `studio.open` / `studio.inspect` tools are available, use them to verify >= 95/100 UX and install `{rel}`; \
+             otherwise simply save the edited `{rel}/manifest.json` and `{rel}/main.splash` — OctoSense Studio will automatically validate, reinstall, and hot-reload the open app on screen when your turn finishes."
+        ),
+        None => format!(
+            "Inspect the current app with `studio.inspect` (or edit its `studio_projects/` folder holding `manifest.json` with id `{app_id}` and `main.splash`), \
+             apply the requested visual, naming, language, or functional changes, verify >= 95/100 UX quality with zero layout findings, \
+             and install via `studio.install` (or save `manifest.json` and `main.splash` for automatic Studio hot-reload)."
+        ),
+    };
     format!(
         "[Voice refinement for open Studio app \"{title}\" ({app_id})] \
-         The user spoke this request while viewing the live app on screen. \
-         Inspect the current app with studio_inspect, apply the requested visual or functional changes, \
-         re-inspect and verify >= 95/100 UX quality with zero layout findings, then install/reopen the updated app."
+         The user spoke this request while viewing the live app on screen. {files_hint}"
     )
 }
 
@@ -697,17 +716,42 @@ fn deliver_transcript(
             None
         }
         VoiceTarget::StudioRefine { app_id, title } => {
+            let outcome =
+                crate::studio_app::store::refine_open_app_by_voice(&app_id, &title, text);
+            if outcome.title != title {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if let Some((active_id, active_title)) = s.active_studio.as_mut() {
+                        if active_id == &app_id {
+                            *active_title = outcome.title.clone();
+                        }
+                    }
+                });
+            }
             if crate::system_chat::is_turn_active() {
+                if let Some(summary) = outcome.instant_summary {
+                    return Some((format!("{summary} \u{2713}"), false));
+                }
                 return Some((
                     "Refinement already running \u{2014} tap View to check.".to_string(),
                     true,
                 ));
             }
-            let note = studio_refine_note(&app_id, &title);
+            let note = studio_refine_note_with_path(
+                &app_id,
+                &outcome.title,
+                outcome.staged_rel.as_deref(),
+            );
             crate::system_chat::send_with_note(text, &note);
+            if let Some(summary) = outcome.instant_summary {
+                return Some((format!("{summary} \u{00b7} AI refining\u{2026}"), false));
+            }
             let preview: String = text.chars().take(48).collect();
             let ellipsis = if text.chars().count() > 48 { "\u{2026}" } else { "" };
-            Some((format!("Sent to {title}: \"{preview}{ellipsis}\""), false))
+            Some((
+                format!("Sent to {}: \"{preview}{ellipsis}\"", outcome.title),
+                false,
+            ))
         }
         VoiceTarget::StudioIdea => {
             STATE.with(|s| {
@@ -1027,9 +1071,17 @@ mod tests {
         assert!(prompt.contains("Hydrate"));
         assert!(prompt.contains("dev.studio.hydrate"));
         let note = studio_refine_note("dev.studio.hydrate", "Hydrate");
-        assert!(note.contains("studio_inspect"));
+        assert!(note.contains("studio.inspect"));
         assert!(note.contains("95/100"));
         assert!(note.contains("dev.studio.hydrate"));
+        let staged_note = studio_refine_note_with_path(
+            "dev.studio.pulsewire-1719",
+            "极客世界",
+            Some("studio_projects/pulsewire-1719"),
+        );
+        assert!(staged_note.contains("studio_projects/pulsewire-1719/manifest.json"));
+        assert!(staged_note.contains("hot-reload"));
+        assert!(!staged_note.contains('\n'));
     }
 
     #[test]
