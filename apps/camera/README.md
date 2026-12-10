@@ -13,9 +13,7 @@ The manifest requires `host-api-v1` and `camera.capture_intent@1`; older
 hosts refuse this bundle instead of ignoring capture options. The read-only
 `camera.capture_intent` method reports the defaults and supported options.
 The app requests host/OS camera permission before opening the preview and
-microphone permission before recording with audio. The shell's unified device
-permission adapter currently supports Android and macOS; other targets report
-unsupported rather than bypassing consent.
+microphone permission before recording with audio. On Android, macOS and OpenHarmony the shell asks for per-app consent and then checks the system grant. On an OpenHarmony phone, tap the approval on its built-in touchscreen.
 
 ## Capture intent
 

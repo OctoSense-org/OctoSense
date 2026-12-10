@@ -1,0 +1,1209 @@
+diff --git a/apps/notes/src/ui.rs b/apps/notes/src/ui.rs
+index f2a7933c9..d12adb2f5 100644
+--- a/apps/notes/src/ui.rs
++++ b/apps/notes/src/ui.rs
+@@ -10,6 +10,7 @@
+     // draws what it always drew. The `try` matters: a missing property ends a
+     // `script_mod!` evaluation.
+     let desk = try { theme.ui_pointer == true } catch { false }
++    let ios_touch = !desk && try { theme.ui_apple == true } catch { false }
+     fn by(touch, pointer){ if desk { pointer } else { touch } }
+     let d_ink = theme.color_text
+     let d_page = theme.color_bg_app
+@@ -44,6 +45,7 @@ fn by(touch, pointer){ if desk { pointer } else { touch } }
+     let d_dim = if d_light { #x00000024 } else { #x00000052 }
+     let d_link = if d_light { #x0060c0 } else { #x6cb8ff }
+     let d_primary = #x0071e3
++    let ios_notes_accent = if ios_touch { if d_light { #xd49600 } else { #xffd60a } } else { theme.color_focus }
+     let Plain = View{width: Fill height: Fill padding: 0 spacing: 0 show_bg: false}
+     let Paper = Plain{show_bg: true draw_bg.color: theme.color_bg_app clip_x: true clip_y: true}
+     // A pointer's columns and bars paint their own surface (a plain View's
+@@ -55,11 +57,11 @@ fn by(touch, pointer){ if desk { pointer } else { touch } }
+     let Ink = Label{padding: 0 clip_y: by(true, false) max_lines: 1 text_overflow: TextOverflow.Ellipsis draw_text +: {color: theme.color_text text_style: theme.font_regular{font_size: by(10.5, 9.75)}}}
+     let Meta = NotesMeta{}
+     let Tap = NotesTap{reset_hover_on_click: desk}
+-    let IconTap = Tap{glyph := Icon{width: by(20, 16) height: by(20, 16) icon_walk: Walk{width: by(20, 16) height: by(20, 16)} draw_icon.color: by(theme.color_focus, d_ink)}}
+-    let TextTap = Tap{width: Fit{min: by(44, 28)} flow: Right padding: Inset{left: 8 right: 8} caption := Ink{draw_text.color: by(theme.color_focus, d_ink) draw_text.text_style: by(theme.font_bold{font_size: 10.5}, theme.font_regular{font_size: 9.75})}}
++    let IconTap = Tap{glyph := Icon{width: by(20, 16) height: by(20, 16) icon_walk: Walk{width: by(20, 16) height: by(20, 16)} draw_icon.color: by(ios_notes_accent, d_ink)}}
++    let TextTap = Tap{width: Fit{min: by(44, 28)} flow: Right padding: Inset{left: 8 right: 8} caption := Ink{draw_text.color: by(ios_notes_accent, d_ink) draw_text.text_style: by(theme.font_bold{font_size: 10.5}, theme.font_regular{font_size: 9.75})}}
+     let Back = Tap{width: Fit flow: Right padding: Inset{left: 8 right: 8} spacing: 4 nav_name: "Back"
+-        glyph := Icon{width: 16 height: 20 draw_icon +: {color: theme.color_focus svg: crate_resource("self:resources/icons/back.svg")}}
+-        caption := Ink{draw_text +: {color: theme.color_focus text_style: theme.font_bold{font_size: 10.5}}}
++        glyph := Icon{width: 16 height: 20 draw_icon +: {color: ios_notes_accent svg: crate_resource("self:resources/icons/back.svg")}}
++        caption := Ink{draw_text +: {color: ios_notes_accent text_style: theme.font_bold{font_size: 10.5}}}
+     }
+     // The Mac's push button, where the touch design has a text link. Its face
+     // is the tap's own background: the feedback quad is drawn before the walk,
+@@ -210,7 +212,7 @@ fn by(touch, pointer){ if desk { pointer } else { touch } }
+         tap := Tap{
+             list_row: unified
+             width: Fill height: Fill flow: Right margin: Inset{left: by(0, 8) right: by(0, 8)} padding: Inset{left: by(20, 8) right: by(20, 8)} spacing: by(10, 7)
+-            icon := Icon{width: by(18, 16) height: by(18, 16) icon_walk: Walk{width: by(18, 16) height: by(18, 16)} draw_icon +: {color: theme.color_focus svg: by(crate_resource("self:resources/icons/folder.svg"), crate_resource("self:resources/icons/mac_folder.svg"))}}
++            icon := Icon{width: by(18, 16) height: by(18, 16) icon_walk: Walk{width: by(18, 16) height: by(18, 16)} draw_icon +: {color: ios_notes_accent svg: by(crate_resource("self:resources/icons/folder.svg"), crate_resource("self:resources/icons/mac_folder.svg"))}}
+             name := Ink{width: Fill}
+             count := Meta{width: Fit draw_text.text_style.font_size: by(9.75, 8.25) paper: by(theme.color_bg_container, d_sidebar)}
+             chevron := Plain{visible: false width: 12 height: 12 glyph := Icon{width: 12 height: 12 icon_walk: Walk{width: 12 height: 12} draw_icon +: {color: theme.color_text_meta svg: crate_resource("self:resources/icons/chevron.svg")}}}
+diff --git a/apps/reminders/src/view.rs b/apps/reminders/src/view.rs
+index 741bc991e..a5099c2e2 100644
+--- a/apps/reminders/src/view.rs
++++ b/apps/reminders/src/view.rs
+@@ -340,10 +340,13 @@ fn by(touch, pointer){ if desk { pointer } else { touch } }
+     }
+ 
+     let Composer = View{
+-        width: Fill height: 44 flow: Right spacing: 8
+-        plus := Icon{width: 22 height: 22 icon_walk: Walk{width: 18 height: 18} draw_icon +: {svg: crate_resource("self:resources/icons/plus.svg") color: mod.reminders.ink_secondary}}
+-        title := TextInputFlat{width: Fill height: 44 empty_text: "New Reminder" margin: 0}
+-        add := ButtonFlat{width: 60 height: 44 margin: 0 text: "Add"}
++        width: Fill height: 48 flow: Right spacing: 8 align: Align{y: 0.5}
++        plus := Icon{width: 22 height: 22 icon_walk: Walk{width: 18 height: 18} draw_icon +: {svg: crate_resource("self:resources/icons/plus.svg") color: theme.color_focus}}
++        title := TextInputFlat{width: Fill height: 44 empty_text: "New Reminder" margin: 0
++            draw_bg +: {border_radius: 14.0 color: mod.reminders.card color_empty: mod.reminders.card color_hover: mod.reminders.card color_focus: mod.reminders.card border_size: 0.75}}
++        add := ButtonFlat{width: 60 height: 44 margin: 0 text: "Add"
++            draw_bg +: {color: #0000 color_hover: #0000 color_down: #0000 color_focus: #0000 border_size: 0.0}
++            draw_text +: {color: theme.color_focus color_hover: theme.color_focus color_down: theme.color_focus text_style: theme.font_bold{font_size: 16}}}
+     }
+ 
+     let HomeContents = ScrollYView{
+@@ -420,21 +423,26 @@ fn by(touch, pointer){ if desk { pointer } else { touch } }
+         width: Fill height: Fill flow: Down
+         draw_bg +: {color: theme.color_bg_app}
+         toolbar := View{
+-            width: Fill height: 56 flow: Right padding: Inset{left: 8 right: 32} align: Align{y: 0.5}
++            width: Fill height: 52 flow: Right padding: Inset{left: 8 right: 16} align: Align{y: 0.5}
+             back := ButtonFlat{
+-                height: 44 width: 72 margin: 0 text: "Back"
++                height: 44 width: Fit margin: 0 padding: Inset{left: 6 right: 10} text: "Lists"
+                 icon_walk: Walk{width: 16 height: 16}
++                draw_bg +: {color: #0000 color_hover: #0000 color_down: #0000 color_focus: #0000 border_size: 0.0}
+                 draw_icon +: {svg: crate_resource("self:resources/icons/back.svg") color: theme.color_focus}
+-                draw_text +: {color: theme.color_focus}
++                draw_text +: {color: theme.color_focus color_hover: theme.color_focus color_down: theme.color_focus text_style: theme.font_regular{font_size: 16}}
+             }
+-            short_title := Label{visible: false width: Fill max_lines: 1 text_overflow: Ellipsis draw_text +: {color: mod.reminders.ink text_style: theme.font_bold{font_size: 24}}}
++            short_title := Label{visible: false width: Fill max_lines: 1 text_overflow: Ellipsis draw_text +: {color: mod.reminders.ink text_style: theme.font_bold{font_size: 20}}}
+             spacer := View{width: Fill}
+-            new := glass.GlassButton{height: 44 text: "New Reminder" draw_text +: {color: theme.color_focus}}
++            new := ButtonFlat{
++                height: 44 width: Fit margin: 0 padding: Inset{left: 10 right: 6} text: "+ New"
++                draw_bg +: {color: #0000 color_hover: #0000 color_down: #0000 color_focus: #0000 border_size: 0.0}
++                draw_text +: {color: theme.color_focus color_hover: theme.color_focus color_down: theme.color_focus text_style: theme.font_bold{font_size: 16}}
++            }
+         }
+         heading := View{
+-            width: Fill height: 40 flow: Right padding: Inset{left: 32 right: 32}
++            width: Fill height: 44 flow: Right align: Align{y: 0.5} padding: Inset{left: 20 right: 20}
+             title := Label{width: Fill clip_y: false draw_text +: {color: mod.reminders.ink text_style: theme.font_bold{font_size: 32}}}
+-            count := Label{padding: 0 draw_text +: {color: mod.reminders.ink_secondary text_style: theme.font_regular{font_size: 15}}}
++            count := Label{padding: 0 draw_text +: {color: mod.reminders.ink_secondary text_style: theme.font_regular{font_size: 26}}}
+         }
+         completed_summary := ButtonFlat{
+             height: 44 margin: Inset{left: 32 right: 32} text: "0 completed · Show"
+diff --git a/draw/src/text/system_fonts.rs b/draw/src/text/system_fonts.rs
+index 8cbe900d7..583c15ff9 100644
+--- a/draw/src/text/system_fonts.rs
++++ b/draw/src/text/system_fonts.rs
+@@ -482,7 +482,28 @@ pub fn ui_faces() -> Option<&'static UiFaces> {
+     static FACES: OnceLock<Option<UiFaces>> = OnceLock::new();
+     FACES
+         .get_or_init(|| {
+-            if !fallback_enabled() || !cfg!(any(target_os = "macos", target_os = "ios")) {
++            if !fallback_enabled() {
++                return None;
++            }
++            if cfg!(target_env = "ohos") {
++                let oh = |file: &str, id, weight| {
++                    let path = PathBuf::from("/system/fonts").join(file);
++                    let face = read_faces(&path)?.into_iter().next()?;
++                    ui_face(&face, id, weight, 0.0)
++                };
++                // HarmonyOS Sans (334 KB variable sans) leads Latin/numeral text on
++                // OpenHarmony phones; HarmonyOS_Sans_SC stays in the lazy fallback
++                // chain so CJK renders natively without eagerly mapping 20 MB on boot.
++                let faces = UiFaces {
++                    regular: oh("HarmonyOS_Sans.ttf", "system_ui_regular", 400.0).into_iter().collect(),
++                    semibold: oh("HarmonyOS_Sans.ttf", "system_ui_semibold", 600.0).into_iter().collect(),
++                    italic: oh("HarmonyOS_Sans_Italic.ttf", "system_ui_italic", 400.0).into_iter().collect(),
++                    semibold_italic: oh("HarmonyOS_Sans_Italic.ttf", "system_ui_semibold_italic", 600.0).into_iter().collect(),
++                    monospace: Vec::new(),
++                };
++                return (!faces.regular.is_empty()).then_some(faces);
++            }
++            if !cfg!(any(target_os = "macos", target_os = "ios")) {
+                 return None;
+             }
+             let sf = |file: &str, id, weight, opsz| {
+@@ -576,6 +597,7 @@ fn fallback_candidates() -> Vec<(PathBuf, &'static [&'static str])> {
+         let dir = Path::new("/system/fonts");
+         for name in [
+             "HarmonyOS_Sans_SC.ttf",
++            "HMOSColorEmojiCompat.ttf",
+             "NotoSansCJK-Regular.ttc",
+             "NotoSansSC-Regular.otf",
+             "DroidSansFallback.ttf",
+diff --git a/platform/src/cx_api.rs b/platform/src/cx_api.rs
+index 2ab8791ab..661daeaf7 100644
+--- a/platform/src/cx_api.rs
++++ b/platform/src/cx_api.rs
+@@ -1138,7 +1138,46 @@ fn pthread_get_qos_class_np(
+                 PriorityStatus::Failed
+             }
+         }
+-        #[cfg(any(target_os = "linux", target_os = "android"))]
++        #[cfg(target_env = "ohos")]
++        {
++            use crate::module_loader::ModuleLoader;
++            type SetQoS = unsafe extern "C" fn(i32) -> i32;
++            static SET_QOS: std::sync::OnceLock<Option<SetQoS>> = std::sync::OnceLock::new();
++            let set_qos = *SET_QOS.get_or_init(|| {
++                let module = ModuleLoader::load("libqos.so").ok()?;
++                let f = module.get_symbol::<SetQoS>("OH_QoS_SetThreadQoS").ok()?;
++                std::mem::forget(module);
++                Some(f)
++            });
++            // HarmonyOS KernelEnhanceKit QoS_Level:
++            // 0=BACKGROUND, 1=UTILITY, 2=DEFAULT, 3=USER_INITIATED, 4=DEADLINE_REQUEST, 5=USER_INTERACTIVE
++            let qos_level = match priority {
++                CxThreadPriority::UserInteractive => 5,
++                CxThreadPriority::UserInitiated => 3,
++                CxThreadPriority::Normal => 2,
++                CxThreadPriority::Utility => 1,
++                CxThreadPriority::Background | CxThreadPriority::Idle => 0,
++            };
++            let qos_ok = set_qos.is_some_and(|f| unsafe { f(qos_level) == 0 });
++            unsafe extern "C" {
++                fn setpriority(which: i32, who: u32, priority: i32) -> i32;
++            }
++            let nice = match priority {
++                CxThreadPriority::UserInteractive => -10,
++                CxThreadPriority::Normal => 0,
++                CxThreadPriority::UserInitiated => 1,
++                CxThreadPriority::Utility => 5,
++                CxThreadPriority::Background => 10,
++                CxThreadPriority::Idle => 15,
++            };
++            let nice_ok = unsafe { setpriority(0, 0, nice) == 0 };
++            if qos_ok || nice_ok {
++                PriorityStatus::Applied
++            } else {
++                PriorityStatus::Failed
++            }
++        }
++        #[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "android"))]
+         {
+             unsafe extern "C" {
+                 fn setpriority(which: i32, who: u32, priority: i32) -> i32;
+diff --git a/platform/src/os/linux/open_harmony/oh_callbacks.rs b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+index 8d23cb10a..8949905c6 100644
+--- a/platform/src/os/linux/open_harmony/oh_callbacks.rs
++++ b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+@@ -33,13 +33,64 @@ struct VSyncHandle {
+ unsafe impl Send for VSyncHandle {}
+ static VSYNC_HANDLE: Mutex<Option<VSyncHandle>> = Mutex::new(None);
+ static VSYNC_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++static XCOMP_IDLE_TICKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++static XCOMP_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++type XCompOnFrameFn = extern "C" fn(*mut OH_NativeXComponent, u64, u64);
++type XCompRegisterOnFrame =
++    unsafe extern "C" fn(*mut OH_NativeXComponent, XCompOnFrameFn) -> i32;
++type XCompUnregisterOnFrame = unsafe extern "C" fn(*mut OH_NativeXComponent) -> i32;
++type XCompSetExpectedRange =
++    unsafe extern "C" fn(*mut OH_NativeXComponent, *mut OhosExpectedRateRange) -> i32;
++
++struct XComponentPacing {
++    _module: crate::module_loader::ModuleLoader,
++    component: *mut OH_NativeXComponent,
++    register_cb: XCompRegisterOnFrame,
++    unregister_cb: XCompUnregisterOnFrame,
++    set_range_cb: Option<XCompSetExpectedRange>,
++    registered: bool,
++}
++unsafe impl Send for XComponentPacing {}
++static XCOMP_PACING: Mutex<Option<XComponentPacing>> = Mutex::new(None);
+ 
+ /// Ask the display for one more beat, unless one is already on its way.
++/// Prefers XComponent's `RegisterOnFrameCallback` (which activates ArkUI's
++/// 120 Hz LTPO HGM expected-frame-rate range) and unregisters automatically
++/// once idle so stationary frames stay at 0 Hz.
+ pub fn request_vsync() {
+     use std::sync::atomic::Ordering;
++    XCOMP_IDLE_TICKS.store(0, Ordering::Release);
+     if VSYNC_ARMED.swap(true, Ordering::AcqRel) {
+         return;
+     }
++    if let Ok(mut pacing) = XCOMP_PACING.lock() {
++        if let Some(p) = pacing.as_mut() {
++            if p.registered {
++                return;
++            }
++            if let Some(set_range) = p.set_range_cb {
++                let mut range = OhosExpectedRateRange {
++                    min: 60,
++                    max: 120,
++                    expected: 120,
++                };
++                unsafe {
++                    let _ = set_range(p.component, &mut range);
++                }
++            }
++            let res = unsafe { (p.register_cb)(p.component, on_frame_cb) };
++            if !XCOMP_LOGGED.swap(true, Ordering::AcqRel) {
++                crate::log!("ohos: XComponent RegisterOnFrameCallback (120Hz LTPO) -> {res}");
++            } else if res != 0 {
++                crate::error!("ohos: XComponent RegisterOnFrameCallback failed: {res}");
++            }
++            if res == 0 {
++                p.registered = true;
++                return;
++            }
++        }
++    }
+     let Ok(handle) = VSYNC_HANDLE.lock() else {
+         VSYNC_ARMED.store(false, Ordering::Release);
+         return;
+@@ -55,6 +106,17 @@ pub fn request_vsync() {
+     }
+ }
+ 
++fn stop_xcomponent_frame_pacing() {
++    if let Ok(mut pacing) = XCOMP_PACING.lock() {
++        if let Some(p) = pacing.as_mut() {
++            if p.registered {
++                let _ = unsafe { (p.unregister_cb)(p.component) };
++                p.registered = false;
++            }
++        }
++    }
++}
++
+ static OHOS_MSG_TX: Mutex<Option<mpsc::Sender<FromOhosMessage>>> = Mutex::new(None);
+ 
+ pub fn send_from_ohos_message(message: FromOhosMessage) {
+@@ -234,6 +296,7 @@ extern "C" fn on_surface_changed_cb(xcomponent: *mut OH_NativeXComponent, window
+ 
+ #[no_mangle]
+ extern "C" fn on_surface_destroyed_cb(_component: *mut OH_NativeXComponent, _window: *mut c_void) {
++    stop_xcomponent_frame_pacing();
+     crate::log!("OnSurcefaceDestroyCallBack");
+     send_from_ohos_message(FromOhosMessage::SurfaceDestroyed);
+ }
+@@ -306,17 +369,106 @@ extern "C" fn on_vsync_cb(_timestamp: ::core::ffi::c_longlong, data: *mut c_void
+ 
+ #[no_mangle]
+ extern "C" fn on_frame_cb(
+-    _component: *mut OH_NativeXComponent,
+-    _timestamp: u64,
+-    _target_timestamp: u64,
++    component: *mut OH_NativeXComponent,
++    timestamp: u64,
++    target_timestamp: u64,
+ ) {
+-    send_from_ohos_message(FromOhosMessage::VSync);
++    use std::sync::atomic::{AtomicBool, Ordering};
++    static PERIOD_LOGGED: AtomicBool = AtomicBool::new(false);
++    if target_timestamp > timestamp && !PERIOD_LOGGED.swap(true, Ordering::Relaxed) {
++        let beat_ms = (target_timestamp - timestamp) as f64 / 1_000_000.0;
++        crate::log!("ohos: XComponent on_frame_cb beat_ms={beat_ms:.2}");
++    }
++    if VSYNC_ARMED.swap(false, Ordering::AcqRel) {
++        XCOMP_IDLE_TICKS.store(0, Ordering::Release);
++        send_from_ohos_message(FromOhosMessage::VSync);
++    } else if XCOMP_IDLE_TICKS.fetch_add(1, Ordering::AcqRel) >= 30 {
++        // Unregister after ~250 ms of idle beats so LTPO scales down and idle
++        // CPU/GPU stays at 0 Hz while multi-swipe bursts keep 120 Hz warm.
++        if let Ok(mut pacing) = XCOMP_PACING.lock() {
++            if let Some(p) = pacing.as_mut() {
++                if p.registered && !VSYNC_ARMED.load(Ordering::Acquire) {
++                    let _ = unsafe { (p.unregister_cb)(component) };
++                    p.registered = false;
++                }
++            }
++        }
++    }
+ }
+ 
+ pub fn init_globals(from_ohos_tx: mpsc::Sender<FromOhosMessage>) {
+     *OHOS_MSG_TX.lock().unwrap() = Some(from_ohos_tx);
+ }
+ 
++#[repr(C)]
++struct OhosExpectedRateRange {
++    min: i32,
++    max: i32,
++    expected: i32,
++}
++
++fn configure_xcomponent_frame_rate(component: *mut OH_NativeXComponent) {
++    let Ok(module) = crate::module_loader::ModuleLoader::load("libace_ndk.z.so")
++        .or_else(|_| crate::module_loader::ModuleLoader::load("libace_ndk.so"))
++    else {
++        return;
++    };
++    let set_range_cb = module
++        .get_symbol::<XCompSetExpectedRange>("OH_NativeXComponent_SetExpectedFrameRateRange")
++        .ok();
++    if let Some(set_range) = set_range_cb {
++        let mut range = OhosExpectedRateRange {
++            min: 60,
++            max: 120,
++            expected: 120,
++        };
++        let res = unsafe { set_range(component, &mut range) };
++        crate::log!("ohos: XComponent expected frame rate 60..120 (expected=120) -> {res}");
++    }
++    if let (Ok(register_cb), Ok(unregister_cb)) = (
++        module.get_symbol::<XCompRegisterOnFrame>("OH_NativeXComponent_RegisterOnFrameCallback"),
++        module.get_symbol::<XCompUnregisterOnFrame>("OH_NativeXComponent_UnregisterOnFrameCallback"),
++    ) {
++        if let Ok(mut pacing) = XCOMP_PACING.lock() {
++            *pacing = Some(XComponentPacing {
++                _module: module,
++                component,
++                register_cb,
++                unregister_cb,
++                set_range_cb,
++                registered: false,
++            });
++        }
++    }
++}
++
++fn configure_vsync_pacing(vsync: *mut OH_NativeVSync) {
++    type SetRange = unsafe extern "C" fn(*mut OH_NativeVSync, *mut OhosExpectedRateRange) -> i32;
++    type DvSyncSwitch = unsafe extern "C" fn(*mut OH_NativeVSync, bool) -> i32;
++    type GetPeriod = unsafe extern "C" fn(*mut OH_NativeVSync, *mut i64) -> i32;
++    let Ok(module) = crate::module_loader::ModuleLoader::load("libnative_vsync.so") else {
++        return;
++    };
++    if let Ok(set_range) = module.get_symbol::<SetRange>("OH_NativeVSync_SetExpectedFrameRateRange") {
++        let mut range = OhosExpectedRateRange {
++            min: 60,
++            max: 120,
++            expected: 120,
++        };
++        let res = unsafe { set_range(vsync, &mut range) };
++        crate::log!("ohos: NativeVSync expected frame rate 60..120 (expected=120) -> {res}");
++    }
++    if let Ok(dvsync) = module.get_symbol::<DvSyncSwitch>("OH_NativeVSync_DVSyncSwitch") {
++        let res = unsafe { dvsync(vsync, true) };
++        crate::log!("ohos: NativeVSync DVSyncSwitch(true) -> {res}");
++    }
++    if let Ok(get_period) = module.get_symbol::<GetPeriod>("OH_NativeVSync_GetPeriod") {
++        let mut period_ns: i64 = 0;
++        let res = unsafe { get_period(vsync, &mut period_ns) };
++        crate::log!("ohos: NativeVSync period_ns={period_ns} (res={res})");
++    }
++}
++
+ pub fn register_xcomponent_callbacks(env: &Env, xcomponent: &JsObject) {
+     crate::log!("reginter xcomponent callbacks");
+     let raw = unsafe { xcomponent.raw() };
+@@ -331,6 +483,7 @@ pub fn register_xcomponent_callbacks(env: &Env, xcomponent: &JsObject) {
+         assert!(res == 0);
+     }
+     crate::log!("Got native_xcomponent!");
++    configure_xcomponent_frame_rate(native_xcomponent);
+     let cbs = Box::new(OH_NativeXComponent_Callback {
+         OnSurfaceCreated: Some(on_surface_created_cb),
+         OnSurfaceChanged: Some(on_surface_changed_cb),
+@@ -350,6 +503,7 @@ pub fn register_xcomponent_callbacks(env: &Env, xcomponent: &JsObject) {
+ pub fn register_vsync_callback(from_ohos_tx: mpsc::Sender<FromOhosMessage>) {
+     //vsync call back
+     let vsync = unsafe { OH_NativeVSync_Create(c"makepad".as_ptr(), 7) };
++    configure_vsync_pacing(vsync);
+     let param = VSyncParams {
+         tx: from_ohos_tx,
+     };
+diff --git a/platform/src/os/linux/open_harmony/open_harmony.rs b/platform/src/os/linux/open_harmony/open_harmony.rs
+index 5f0c94998..0a7171a8d 100644
+--- a/platform/src/os/linux/open_harmony/open_harmony.rs
++++ b/platform/src/os/linux/open_harmony/open_harmony.rs
+@@ -103,6 +103,25 @@ pub fn ohos_ability_on_create(env: Env, ark_ts: JsObject) -> napi_ohos::Result<(
+     Ok(())
+ }
+ 
++fn boost_ohos_render_thread() {
++    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    let status = Cx::set_thread_priority(crate::CxThreadPriority::UserInteractive);
++    if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
++        crate::log!("ohos render thread: UserInteractive QoS boost ({status:?})");
++    }
++}
++
++fn is_pure_touch_move(msg: &FromOhosMessage) -> bool {
++    matches!(
++        msg,
++        FromOhosMessage::Touch(touches, _)
++            if !touches.is_empty()
++                && touches
++                    .iter()
++                    .all(|t| t.state == crate::event::TouchState::Move)
++    )
++}
++
+ impl Cx {
+     fn main_loop(&mut self, from_ohos_rx: mpsc::Receiver<FromOhosMessage>) {
+         crate::log!("entry main_loop");
+@@ -110,6 +129,9 @@ fn main_loop(&mut self, from_ohos_rx: mpsc::Receiver<FromOhosMessage>) {
+         self.gpu_info.performance = GpuPerformance::Tier1;
+ 
+         self.call_event_handler(&Event::Startup);
++        // After Startup (`warm_task_pool` runs during startup), promote the
++        // render thread to HarmonyOS QOS_USER_INTERACTIVE + nice -10.
++        boost_ohos_render_thread();
+         self.redraw_all();
+ 
+         while !self.os.quit {
+@@ -122,20 +144,31 @@ fn main_loop(&mut self, from_ohos_rx: mpsc::Receiver<FromOhosMessage>) {
+                 .map_or(std::time::Duration::from_secs(3600), std::time::Duration::from_secs_f64);
+             match from_ohos_rx.recv_timeout(wait) {
+                 Ok(FromOhosMessage::VSync) => {
+-                    self.handle_all_pending_messages(&from_ohos_rx);
++                    self.handle_all_pending_messages(&from_ohos_rx, None);
+                     self.handle_other_events();
+-                    // Arm the next beat before this one's paint and swap, or
+-                    // a continuous animation lands every other beat.
+-                    if self.frame_wanted() {
++                    // Only pre-arm the next beat before painting when a
++                    // continuous animation or time-driven shader is active, so
++                    // continuous motion stays locked to 120 Hz without waking
++                    // an extra idle beat after every single-frame update.
++                    if !self.new_next_frames.is_empty() || self.demo_time_repaint {
+                         super::oh_callbacks::request_vsync();
+                     }
+                     self.handle_drawing();
+                 }
+                 Ok(FromOhosMessage::Wake) => {
+-                    self.handle_all_pending_messages(&from_ohos_rx);
++                    self.handle_all_pending_messages(&from_ohos_rx, None);
+                     self.handle_other_events();
+                 }
+-                Ok(message) => self.handle_message(message),
++                Ok(message) => {
++                    let saw_vsync = self.handle_all_pending_messages(&from_ohos_rx, Some(message));
++                    self.handle_other_events();
++                    if saw_vsync {
++                        if !self.new_next_frames.is_empty() || self.demo_time_repaint {
++                            super::oh_callbacks::request_vsync();
++                        }
++                        self.handle_drawing();
++                    }
++                }
+                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                     self.handle_other_events();
+                 }
+@@ -164,11 +197,50 @@ fn frame_wanted(&self) -> bool {
+             || self.opengl_retirement_pending()
+     }
+ 
+-    fn handle_all_pending_messages(&mut self, from_ohos_rx: &mpsc::Receiver<FromOhosMessage>) {
+-        // Handle the messages that arrived during the last frame
++    /// Drain all queued ArkTS/XComponent messages, coalescing consecutive pure
++    /// touch-move events (matching Android) so high-rate digitizer samples do
++    /// not run duplicate hit-testing and layout passes within a single frame.
++    /// Returns true if a VSync beat was observed in the drained batch.
++    fn handle_all_pending_messages(
++        &mut self,
++        from_ohos_rx: &mpsc::Receiver<FromOhosMessage>,
++        first: Option<FromOhosMessage>,
++    ) -> bool {
++        let mut saw_vsync = false;
++        let mut pending_touch_move: Option<FromOhosMessage> = None;
++
++        let mut process = |cx: &mut Self, msg: FromOhosMessage| {
++            match msg {
++                FromOhosMessage::VSync => {
++                    saw_vsync = true;
++                    return;
++                }
++                FromOhosMessage::Wake => return,
++                _ => {}
++            }
++            if is_pure_touch_move(&msg) {
++                pending_touch_move = Some(msg);
++                return;
++            }
++            if let Some(deferred) = pending_touch_move.take() {
++                cx.handle_message(deferred);
++                cx.handle_platform_ops();
++            }
++            cx.handle_message(msg);
++            cx.handle_platform_ops();
++        };
++
++        if let Some(msg) = first {
++            process(self, msg);
++        }
+         while let Ok(msg) = from_ohos_rx.try_recv() {
+-            self.handle_message(msg);
++            process(self, msg);
+         }
++        if let Some(deferred) = pending_touch_move.take() {
++            self.handle_message(deferred);
++            self.handle_platform_ops();
++        }
++        saw_vsync
+     }
+ 
+     fn handle_other_events(&mut self) {
+@@ -237,7 +309,30 @@ fn handle_drawing(&mut self) {
+                 self.redraw_all();
+             }
+ 
++            let perf_t0 = self.perf_monitor.enabled().then(std::time::Instant::now);
++            self.os.perf_swap_us = 0;
+             self.handle_repaint();
++            if let Some(t0) = perf_t0 {
++                let us = (t0.elapsed().as_micros() as u64).saturating_sub(self.os.perf_swap_us);
++                self.perf_monitor.add(crate::perf_monitor::PERF_CHANNEL_DRAW, us);
++            }
++
++            // Reclaim script VM heap allocations at a safe point after paint,
++            // matching Android and macOS so heap memory stays bounded.
++            let gc_t0 = self.perf_monitor.enabled().then(std::time::Instant::now);
++            let mut did_gc = false;
++            self.with_vm(|vm| {
++                if vm.heap().needs_gc() {
++                    vm.gc();
++                    did_gc = true;
++                }
++            });
++            if did_gc {
++                if let Some(t0) = gc_t0 {
++                    self.perf_monitor
++                        .add(crate::perf_monitor::PERF_CHANNEL_GC, t0.elapsed().as_micros() as u64);
++                }
++            }
+         } else {
+             // Nothing to paint: retained-upload retirement debt (released GPU
+             // allocations waiting on their completion fence, freed draw
+@@ -256,6 +351,7 @@ fn handle_message(&mut self, msg: FromOhosMessage) {
+                 height: _,
+             } => unsafe {
+                 self.os.display.as_mut().unwrap().update_surface(window);
++                boost_ohos_render_thread();
+             },
+             FromOhosMessage::SurfaceDestroyed => unsafe {
+                 self.os.display.as_mut().unwrap().destroy_surface();
+@@ -592,9 +688,6 @@ fn ohos_startup<F>(startup: F)
+             assert!(!surface.is_null());
+ 
+             crate::log!("eglCreateWindowSurface success");
+-            unsafe {
+-                (libegl.eglSwapBuffers.unwrap())(egl_display, surface);
+-            }
+ 
+             if unsafe {
+                 (libegl.eglMakeCurrent.unwrap())(egl_display, surface, surface, egl_context)
+@@ -730,7 +823,26 @@ pub fn draw_pass_to_fullscreen(&mut self, draw_pass_id: DrawPassId) {
+             }
+         }
+ 
+-        unsafe { self.os.display.as_mut().unwrap().swap_buffers() };
++        // Discard default-framebuffer depth/stencil before swap so tile-based
++        // GPUs (Maleoon/Mali) skip writing unused depth tiles back to DRAM.
++        unsafe {
++            let gl = self.os.gl();
++            const GL_DEPTH: gl_sys::GLenum = 0x1801;
++            const GL_STENCIL: gl_sys::GLenum = 0x1802;
++            let attachments = [GL_DEPTH, GL_STENCIL];
++            (gl.glInvalidateFramebuffer)(gl_sys::FRAMEBUFFER, 2, attachments.as_ptr());
++        }
++
++        let perf_t0 = self.perf_monitor.enabled().then(std::time::Instant::now);
++        let swapped = unsafe { self.os.display.as_mut().unwrap().swap_buffers() };
++        if let Some(t0) = perf_t0 {
++            let us = t0.elapsed().as_micros() as u64;
++            self.os.perf_swap_us += us;
++            self.perf_monitor.add(crate::perf_monitor::PERF_CHANNEL_DRAWABLE_WAIT, us);
++        }
++        if swapped {
++            self.perf_monitor.frame_boundary(Cx::monotonic_now());
++        }
+ 
+         //unsafe {
+         //direct_app.drm.swap_buffers_and_wait(&direct_app.egl);
+@@ -761,11 +873,13 @@ pub(crate) fn handle_repaint(&mut self) {
+     }
+ 
+     fn handle_platform_ops(&mut self) -> EventFlow {
++        let mut created_geom_changes: Vec<WindowGeomChangeEvent> = Vec::new();
+         while let Some(op) = self.platform_ops.pop_front() {
+             //crate::log!("============ handle_platform_ops");
+             match op {
+                 CxOsOp::CreateWindow(window_id) => {
+                     let window = &mut self.windows[window_id];
++                    let old_geom = window.window_geom.clone();
+                     window.os_dpi_factor = Some(self.os.dpi_factor);
+                     let size = dvec2(
+                         self.os.display_size.x / self.os.dpi_factor,
+@@ -785,9 +899,15 @@ fn handle_platform_ops(&mut self) -> EventFlow {
+                         safe_area_insets,
+                         ..Default::default()
+                     };
++                    let new_geom = window.window_geom.clone();
+                     window.is_created = true;
+                     self.display_context.safe_area_insets = safe_area_insets;
+                     self.update_safe_inset_script_values(safe_area_insets);
++                    created_geom_changes.push(WindowGeomChangeEvent {
++                        window_id,
++                        new_geom,
++                        old_geom,
++                    });
+                 }
+                 CxOsOp::CreatePopupWindow {
+                     window_id,
+@@ -909,6 +1029,17 @@ fn handle_platform_ops(&mut self) -> EventFlow {
+                         VideoPlaybackResourcesReleasedEvent { video_id },
+                     ));
+                 }
++                CxOsOp::SetSystemBarDarkIcons(dark_icons) => {
++                    if let Some(arkts) = self.os.arkts_obj.as_mut() {
++                        let function = if dark_icons {
++                            "setSystemBarsDarkIcons"
++                        } else {
++                            "setSystemBarsLightIcons"
++                        };
++                        let _ = arkts.call_js_function(function, 0, std::ptr::null_mut());
++                    }
++                }
++                CxOsOp::ResizeWindow(..) | CxOsOp::AndroidIntegration { .. } => {}
+                 CxOsOp::AttachCameraNativePreview { .. }
+                 | CxOsOp::UpdateCameraNativePreview { .. }
+                 | CxOsOp::DetachCameraNativePreview { .. } => {}
+@@ -917,6 +1048,9 @@ fn handle_platform_ops(&mut self) -> EventFlow {
+                 }
+             }
+         }
++        for ev in created_geom_changes {
++            self.call_event_handler(&Event::WindowGeomChange(ev));
++        }
+         EventFlow::Poll
+     }
+ }
+@@ -967,6 +1101,7 @@ pub struct CxOs {
+     /// System bar avoid areas in physical pixels (the window is edge to edge).
+     pub(crate) native_safe_area_insets: SafeAreaInsets,
+     pub(crate) start_time: Instant,
++    pub(crate) perf_swap_us: u64,
+     pub(crate) display: Option<CxOhosDisplay>,
+ }
+ 
+@@ -1028,6 +1163,10 @@ impl Cx {
+     /// New avoid areas: republish every window's geometry so the app lays its
+     /// chrome out inside the safe area.
+     fn ohos_publish_safe_area(&mut self) {
++        let base_dpi = self.os.dpi_factor.max(1.0);
++        let base_insets = self.os.native_safe_area_insets.scale(1.0 / base_dpi);
++        self.display_context.safe_area_insets = base_insets;
++        self.update_safe_inset_script_values(base_insets);
+         let window_ids: Vec<_> = self
+             .windows
+             .id_iter()
+@@ -1156,6 +1295,7 @@ fn default() -> Self {
+             arkts_obj: None,
+             last_ime_config: None,
+             start_time: Instant::now(),
++            perf_swap_us: 0,
+             display: None,
+         }
+     }
+@@ -1200,8 +1340,8 @@ unsafe fn update_surface(&mut self, window: *mut c_void) {
+         self.make_current();
+     }
+ 
+-    unsafe fn swap_buffers(&mut self) {
+-        (self.libegl.eglSwapBuffers.unwrap())(self.egl_display, self.surface);
++    unsafe fn swap_buffers(&mut self) -> bool {
++        (self.libegl.eglSwapBuffers.unwrap())(self.egl_display, self.surface) != 0
+     }
+ 
+     pub(crate) unsafe fn make_current(&mut self) {
+diff --git a/platform/src/os/linux/opengl.rs b/platform/src/os/linux/opengl.rs
+index a5349ba94..b76a389a7 100644
+--- a/platform/src/os/linux/opengl.rs
++++ b/platform/src/os/linux/opengl.rs
+@@ -1440,6 +1440,19 @@ pub fn draw_pass_to_texture(
+         self.render_view(draw_pass_id, draw_list_id, &mut zbias, zbias_step);
+         super::gl_timer::end(self.os.gl(), timed);
+ 
++        // On mobile TBDR GPUs (Android/OpenHarmony), discard depth attachments
++        // that are cleared on every pass so tile SRAM does not write 10+ MB of
++        // unused depth back to DRAM when unbinding the off-screen FBO.
++        #[cfg(any(target_os = "android", target_env = "ohos"))]
++        if self.passes[draw_pass_id].depth_texture.is_some()
++            && matches!(self.passes[draw_pass_id].clear_depth, DrawPassClearDepth::ClearWith(_))
++        {
++            unsafe {
++                let attachment = gl_sys::DEPTH_ATTACHMENT;
++                (self.os.gl().glInvalidateFramebuffer)(gl_sys::FRAMEBUFFER, 1, &attachment);
++            }
++        }
++
+         unsafe {
+             (self.os.gl().glBindFramebuffer)(gl_sys::FRAMEBUFFER, 0);
+             //(gl.glFinish)();
+diff --git a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+index 2f19cb9f1..77854c9d6 100644
+--- a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
++++ b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+@@ -77,6 +77,8 @@ export class ArkGlue{
+   // System bar avoid areas in px, kept here so they can be pushed once the
+   // XComponent has loaded (the window reports them before that).
+   private avoidArea: number[] = [0, 0, 0, 0];
++  private statusBarHandler: ((darkIcons: boolean) => void) | undefined = undefined;
++  private pendingStatusBarDarkIcons: boolean | undefined = undefined;
+ 
+   private inputMethodController : inputMethod.InputMethodController;
+   private textConfig: inputMethod.TextConfig;
+@@ -179,6 +181,24 @@ export class ArkGlue{
+     this.xComponentContext?.handleAvoidArea(a[0], a[1], a[2], a[3]);
+   }
+ 
++  setStatusBarHandler(handler: (darkIcons: boolean) => void): void {
++    this.statusBarHandler = handler;
++    if (this.pendingStatusBarDarkIcons !== undefined) {
++      handler(this.pendingStatusBarDarkIcons);
++    }
++  }
++
++  // Called from Rust via CxOsOp::SetSystemBarDarkIcons without JS arguments.
++  setSystemBarsDarkIcons(): void {
++    this.pendingStatusBarDarkIcons = true;
++    this.statusBarHandler?.(true);
++  }
++
++  setSystemBarsLightIcons(): void {
++    this.pendingStatusBarDarkIcons = false;
++    this.statusBarHandler?.(false);
++  }
++
+   // Runtime (user_grant) permissions: Rust calls one of these without
+   // arguments (napi values cannot be built off the JS thread) and the answer
+   // goes back through handlePermissionResult with the same short name.
+diff --git a/widgets/themes/ios-dark/theme.splash b/widgets/themes/ios-dark/theme.splash
+index cacfa52a6..8b9d7d860 100644
+--- a/widgets/themes/ios-dark/theme.splash
++++ b/widgets/themes/ios-dark/theme.splash
+@@ -1,6 +1,9 @@
+-// Current iOS Liquid Glass semantic theme.
++// Current iOS Liquid Glass semantic theme (dark, aligned with Apple HIG & macOS look tokens).
+ mod.theme = mod.themes.dark
+ mod.theme.textselection_corner_radius = 3.0
++mod.theme.color_selection_hover = #ffffff00
++mod.theme.color_selection_down = #x0a84ff55
++mod.theme.color_selection_focus = #x0a84ff55
+ mod.theme.space_factor = 7.0
+ mod.theme.space_1 = 3.5
+ mod.theme.space_2 = 7.0
+@@ -12,83 +15,83 @@ mod.theme.color_text_hover = #f5f5f7
+ mod.theme.color_text_focus = #f5f5f7
+ mod.theme.color_text_active = #f5f5f7
+ mod.theme.color_text_down = #f5f5f7
+-mod.theme.color_text_disabled = #98989e
++mod.theme.color_text_disabled = #8e8e93
+ mod.theme.color_label_inner = #f5f5f7
+ mod.theme.color_label_inner_hover = #f5f5f7
+ mod.theme.color_label_inner_focus = #f5f5f7
+ mod.theme.color_label_inner_active = #f5f5f7
+ mod.theme.color_label_inner_down = #f5f5f7
+-mod.theme.color_label_inner_disabled = #98989e
++mod.theme.color_label_inner_disabled = #8e8e93
+ mod.theme.color_label_outer = #f5f5f7
+ mod.theme.color_label_outer_hover = #f5f5f7
+ mod.theme.color_label_outer_focus = #f5f5f7
+ mod.theme.color_label_outer_active = #f5f5f7
+ mod.theme.color_label_outer_down = #f5f5f7
+-mod.theme.color_label_outer_disabled = #98989e
++mod.theme.color_label_outer_disabled = #8e8e93
+ mod.theme.color_label = #f5f5f7
+ mod.theme.color_label_hover = #f5f5f7
+ mod.theme.color_label_focus = #f5f5f7
+ mod.theme.color_label_active = #f5f5f7
+ mod.theme.color_label_down = #f5f5f7
+-mod.theme.color_label_disabled = #98989e
++mod.theme.color_label_disabled = #8e8e93
+ mod.theme.color_icon = #f5f5f7
+ mod.theme.color_icon_hover = #f5f5f7
+ mod.theme.color_icon_focus = #f5f5f7
+ mod.theme.color_icon_active = #f5f5f7
+ mod.theme.color_icon_down = #f5f5f7
+-mod.theme.color_icon_disabled = #98989e
+-mod.theme.color_bevel_inset_1 = #5b5b60
+-mod.theme.color_bevel_inset_2 = #5b5b60
+-mod.theme.color_bevel_outset_1 = #5b5b60
+-mod.theme.color_bevel_outset_2 = #5b5b60
+-mod.theme.color_bevel_inset_1_hover = #5b5b60
+-mod.theme.color_bevel_inset_2_hover = #5b5b60
+-mod.theme.color_bevel_outset_1_hover = #5b5b60
+-mod.theme.color_bevel_outset_2_hover = #5b5b60
++mod.theme.color_icon_disabled = #8e8e93
++mod.theme.color_bevel_inset_1 = #38383a
++mod.theme.color_bevel_inset_2 = #38383a
++mod.theme.color_bevel_outset_1 = #38383a
++mod.theme.color_bevel_outset_2 = #38383a
++mod.theme.color_bevel_inset_1_hover = #38383a
++mod.theme.color_bevel_inset_2_hover = #38383a
++mod.theme.color_bevel_outset_1_hover = #38383a
++mod.theme.color_bevel_outset_2_hover = #38383a
+ mod.theme.color_bevel_inset_1_focus = #0a84ff
+ mod.theme.color_bevel_inset_2_focus = #0a84ff
+ mod.theme.color_bevel_outset_1_focus = #0a84ff
+ mod.theme.color_bevel_outset_2_focus = #0a84ff
+-mod.theme.color_inset_active = #353537
+-mod.theme.color_inset_1_active = #353537
+-mod.theme.color_inset_2_active = #353537
+-mod.theme.color_outset_active = #353537
+-mod.theme.color_outset_1_active = #353537
+-mod.theme.color_outset_2_active = #353537
+-mod.theme.color_bevel_inset_1_active = #5b5b60
+-mod.theme.color_bevel_inset_2_active = #5b5b60
+-mod.theme.color_bevel_outset_1_active = #5b5b60
+-mod.theme.color_bevel_outset_2_active = #5b5b60
+-mod.theme.color_bevel_inset_1_down = #5b5b60
+-mod.theme.color_bevel_inset_2_down = #5b5b60
+-mod.theme.color_bevel_outset_1_down = #5b5b60
+-mod.theme.color_bevel_outset_2_down = #5b5b60
++mod.theme.color_inset_active = #2c2c2e
++mod.theme.color_inset_1_active = #2c2c2e
++mod.theme.color_inset_2_active = #2c2c2e
++mod.theme.color_outset_active = #0a84ff
++mod.theme.color_outset_1_active = #0a84ff
++mod.theme.color_outset_2_active = #0a84ff
++mod.theme.color_bevel_inset_1_active = #38383a
++mod.theme.color_bevel_inset_2_active = #38383a
++mod.theme.color_bevel_outset_1_active = #38383a
++mod.theme.color_bevel_outset_2_active = #38383a
++mod.theme.color_bevel_inset_1_down = #38383a
++mod.theme.color_bevel_inset_2_down = #38383a
++mod.theme.color_bevel_outset_1_down = #38383a
++mod.theme.color_bevel_outset_2_down = #38383a
+ mod.theme.color_inset_disabled = #28282a
+ mod.theme.color_inset_1_disabled = #28282a
+ mod.theme.color_inset_2_disabled = #28282a
+ mod.theme.color_outset_disabled = #28282a
+ mod.theme.color_outset_1_disabled = #28282a
+ mod.theme.color_outset_2_disabled = #28282a
+-mod.theme.color_bevel_inset_1_disabled = #5b5b60
+-mod.theme.color_bevel_inset_2_disabled = #5b5b60
+-mod.theme.color_bevel_outset_1_disabled = #5b5b60
+-mod.theme.color_bevel_outset_2_disabled = #5b5b60
+-mod.theme.color_bevel_inset_1_empty = #5b5b60
+-mod.theme.color_bevel_inset_2_empty = #5b5b60
+-mod.theme.color_bevel_outset_1_empty = #5b5b60
+-mod.theme.color_bevel_outset_2_empty = #5b5b60
+-mod.theme.color_inset_drag = #353537
+-mod.theme.color_inset_1_drag = #353537
+-mod.theme.color_inset_2_drag = #353537
+-mod.theme.color_outset_drag = #353537
+-mod.theme.color_outset_1_drag = #353537
+-mod.theme.color_outset_2_drag = #353537
+-mod.theme.color_bevel_inset_1_drag = #5b5b60
+-mod.theme.color_bevel_inset_2_drag = #5b5b60
+-mod.theme.color_bevel_outset_1_drag = #5b5b60
+-mod.theme.color_bevel_outset_2_drag = #5b5b60
++mod.theme.color_bevel_inset_1_disabled = #38383a
++mod.theme.color_bevel_inset_2_disabled = #38383a
++mod.theme.color_bevel_outset_1_disabled = #38383a
++mod.theme.color_bevel_outset_2_disabled = #38383a
++mod.theme.color_bevel_inset_1_empty = #38383a
++mod.theme.color_bevel_inset_2_empty = #38383a
++mod.theme.color_bevel_outset_1_empty = #38383a
++mod.theme.color_bevel_outset_2_empty = #38383a
++mod.theme.color_inset_drag = #2c2c2e
++mod.theme.color_inset_1_drag = #2c2c2e
++mod.theme.color_inset_2_drag = #2c2c2e
++mod.theme.color_outset_drag = #2c2c2e
++mod.theme.color_outset_1_drag = #2c2c2e
++mod.theme.color_outset_2_drag = #2c2c2e
++mod.theme.color_bevel_inset_1_drag = #38383a
++mod.theme.color_bevel_inset_2_drag = #38383a
++mod.theme.color_bevel_outset_1_drag = #38383a
++mod.theme.color_bevel_outset_2_drag = #38383a
+ mod.theme.corner_radius = 14.0
+-mod.theme.container_corner_radius = 24.0
++mod.theme.container_corner_radius = 22.0
+ mod.theme.beveling = 0.0
+ mod.theme.font_size_p = 12.75
+ mod.theme.color_bg_app = #000000
+@@ -97,8 +100,8 @@ mod.theme.color_bg_container = #000000
+ mod.theme.color_focus = #0a84ff
+ mod.theme.color_ctrl_selected = #0a84ff
+ mod.theme.color_ctrl_active = #0a84ff
+-mod.theme.color_cursor = #f5f5f7
+-mod.theme.color_text_cursor = #f5f5f7
++mod.theme.color_cursor = #0a84ff
++mod.theme.color_text_cursor = #0a84ff
+ mod.theme.color_bg_highlight = #293f61
+ mod.theme.color_text_on_accent = #ffffff
+ mod.theme.color_inset = #1c1c1e
+@@ -125,9 +128,9 @@ mod.theme.color_outset_2_hover = #1c1c1e
+ mod.theme.color_outset_focus = #1c1c1e
+ mod.theme.color_outset_1_focus = #1c1c1e
+ mod.theme.color_outset_2_focus = #1c1c1e
+-mod.theme.color_outset_down = #1c1c1e
+-mod.theme.color_outset_1_down = #1c1c1e
+-mod.theme.color_outset_2_down = #1c1c1e
++mod.theme.color_outset_down = #2c2c2e
++mod.theme.color_outset_1_down = #2c2c2e
++mod.theme.color_outset_2_down = #2c2c2e
+ mod.theme.color_outset_empty = #1c1c1e
+ mod.theme.color_outset_1_empty = #1c1c1e
+ mod.theme.color_outset_2_empty = #1c1c1e
+diff --git a/widgets/themes/ios-dark/widgets.splash b/widgets/themes/ios-dark/widgets.splash
+index 5e6f03952..4dcc15e4b 100644
+--- a/widgets/themes/ios-dark/widgets.splash
++++ b/widgets/themes/ios-dark/widgets.splash
+@@ -6,5 +6,43 @@ mod.widgets.TextInput.min_height = 44.0
+ mod.widgets.TextInput.padding = mod.turtle.Inset{left: 14.0 right: 14.0 top: 10.0 bottom: 10.0}
+ mod.widgets.TextInput.draw_bg.border_radius = 14.0
+ mod.widgets.TextInput.draw_bg.border_size = 0.0
++mod.widgets.TextInput.focus_ring = 2.5
++mod.widgets.TextInput.draw_bg.focus_border = 0.0
++mod.widgets.TextInput.draw_ring.color = #x0a84ff80
++mod.widgets.TextInput.draw_text.color_empty = #x68686a
++mod.widgets.TextInput.draw_text.color_empty_hover = #x68686a
++mod.widgets.TextInput.draw_text.color_empty_focus = #x68686a
+ mod.widgets.Window.pass.clear_color = #000000
++// Apple HIG overlay scrollbars, floating menus, and 12-spoke activity indicator
++// shared with the macOS dark look-and-feel while preserving iOS touch geometry.
++mod.widgets.ScrollBar.flash_on_scroll = true
++mod.widgets.ScrollBar.draw_bg.color = #00000000
++mod.widgets.ScrollBar.draw_bg.color_hover = #ffffff59
++mod.widgets.ScrollBar.draw_bg.color_drag = #ffffff80
++mod.widgets.PopupMenuItem.draw_bg.color_hover = #x0a84ff
++mod.widgets.PopupMenuItem.draw_text.color_hover = #ffffff
++mod.widgets.PopupMenuItem.draw_text.color_active = #ffffff
++mod.widgets.PopupMenuItem.draw_bg.mark_color_highlight = #ffffff
++mod.widgets.PopupMenuItem.draw_bg.mark_color_active = #xf2f2f7
++mod.widgets.PopupMenuItem.draw_bg.border_radius = 8.0
++mod.widgets.PopupMenuItem.draw_bg.mark_check = 1.0
++mod.widgets.PopupMenuItem.padding = mod.theme.mspace_1{left: 20.0}
++mod.widgets.PopupMenuItem.draw_bg.mark_size = 4.25
++mod.widgets.PopupMenuItem.draw_bg.mark_stroke = 1.25
++mod.widgets.PopupMenuFlat.clip_x = false
++mod.widgets.PopupMenuFlat.clip_y = false
++mod.widgets.PopupMenuFlat.context_ring = true
++mod.widgets.PopupMenu.context_ring = true
++mod.widgets.PopupMenuFlat.draw_backing.color = #xffffff1f
++mod.widgets.PopupMenu.draw_backing.color = #xffffff1f
++mod.widgets.PopupMenu.clip_x = false
++mod.widgets.PopupMenu.clip_y = false
++mod.widgets.PopupMenuFlat.shadow_outset = 16.0
++mod.widgets.PopupMenu.shadow_outset = 16.0
++mod.widgets.PopupMenuFlat.draw_bg.shadow_radius = 16.0
++mod.widgets.PopupMenuFlat.draw_bg.shadow_color = #x00000080
++mod.widgets.PopupMenu.draw_bg.shadow_radius = 16.0
++mod.widgets.PopupMenu.draw_bg.shadow_color = #x00000080
++mod.widgets.LoadingSpinner.draw_bg.spokes = 12.0
++mod.widgets.LoadingSpinner.draw_bg.color = #xebebf5cc
+ true
+diff --git a/widgets/themes/ios/theme.splash b/widgets/themes/ios/theme.splash
+index b9b780fff..213e65c00 100644
+--- a/widgets/themes/ios/theme.splash
++++ b/widgets/themes/ios/theme.splash
+@@ -1,6 +1,9 @@
+-// Current iOS Liquid Glass semantic theme.
++// Current iOS Liquid Glass semantic theme (aligned with Apple HIG & macOS look tokens).
+ mod.theme = mod.themes.light
+ mod.theme.textselection_corner_radius = 3.0
++mod.theme.color_selection_hover = #ffffff00
++mod.theme.color_selection_down = #x0071ff4d
++mod.theme.color_selection_focus = #x0071ff4d
+ mod.theme.space_factor = 7.0
+ mod.theme.space_1 = 3.5
+ mod.theme.space_2 = 7.0
+@@ -12,39 +15,39 @@ mod.theme.color_text_hover = #1c1c1e
+ mod.theme.color_text_focus = #1c1c1e
+ mod.theme.color_text_active = #1c1c1e
+ mod.theme.color_text_down = #1c1c1e
+-mod.theme.color_text_disabled = #77777b
++mod.theme.color_text_disabled = #8e8e93
+ mod.theme.color_label_inner = #1c1c1e
+ mod.theme.color_label_inner_hover = #1c1c1e
+ mod.theme.color_label_inner_focus = #1c1c1e
+ mod.theme.color_label_inner_active = #1c1c1e
+ mod.theme.color_label_inner_down = #1c1c1e
+-mod.theme.color_label_inner_disabled = #77777b
++mod.theme.color_label_inner_disabled = #8e8e93
+ mod.theme.color_label_outer = #1c1c1e
+ mod.theme.color_label_outer_hover = #1c1c1e
+ mod.theme.color_label_outer_focus = #1c1c1e
+ mod.theme.color_label_outer_active = #1c1c1e
+ mod.theme.color_label_outer_down = #1c1c1e
+-mod.theme.color_label_outer_disabled = #77777b
++mod.theme.color_label_outer_disabled = #8e8e93
+ mod.theme.color_label = #1c1c1e
+ mod.theme.color_label_hover = #1c1c1e
+ mod.theme.color_label_focus = #1c1c1e
+ mod.theme.color_label_active = #1c1c1e
+ mod.theme.color_label_down = #1c1c1e
+-mod.theme.color_label_disabled = #77777b
++mod.theme.color_label_disabled = #8e8e93
+ mod.theme.color_icon = #1c1c1e
+ mod.theme.color_icon_hover = #1c1c1e
+ mod.theme.color_icon_focus = #1c1c1e
+ mod.theme.color_icon_active = #1c1c1e
+ mod.theme.color_icon_down = #1c1c1e
+-mod.theme.color_icon_disabled = #77777b
+-mod.theme.color_bevel_inset_1 = #bebebe
+-mod.theme.color_bevel_inset_2 = #bebebe
+-mod.theme.color_bevel_outset_1 = #bebebe
+-mod.theme.color_bevel_outset_2 = #bebebe
+-mod.theme.color_bevel_inset_1_hover = #bebebe
+-mod.theme.color_bevel_inset_2_hover = #bebebe
+-mod.theme.color_bevel_outset_1_hover = #bebebe
+-mod.theme.color_bevel_outset_2_hover = #bebebe
++mod.theme.color_icon_disabled = #8e8e93
++mod.theme.color_bevel_inset_1 = #d1d1d6
++mod.theme.color_bevel_inset_2 = #d1d1d6
++mod.theme.color_bevel_outset_1 = #d1d1d6
++mod.theme.color_bevel_outset_2 = #d1d1d6
++mod.theme.color_bevel_inset_1_hover = #d1d1d6
++mod.theme.color_bevel_inset_2_hover = #d1d1d6
++mod.theme.color_bevel_outset_1_hover = #d1d1d6
++mod.theme.color_bevel_outset_2_hover = #d1d1d6
+ mod.theme.color_bevel_inset_1_focus = #007aff
+ mod.theme.color_bevel_inset_2_focus = #007aff
+ mod.theme.color_bevel_outset_1_focus = #007aff
+@@ -52,43 +55,43 @@ mod.theme.color_bevel_outset_2_focus = #007aff
+ mod.theme.color_inset_active = #ffffff
+ mod.theme.color_inset_1_active = #ffffff
+ mod.theme.color_inset_2_active = #ffffff
+-mod.theme.color_outset_active = #ffffff
+-mod.theme.color_outset_1_active = #ffffff
+-mod.theme.color_outset_2_active = #ffffff
+-mod.theme.color_bevel_inset_1_active = #bebebe
+-mod.theme.color_bevel_inset_2_active = #bebebe
+-mod.theme.color_bevel_outset_1_active = #bebebe
+-mod.theme.color_bevel_outset_2_active = #bebebe
+-mod.theme.color_bevel_inset_1_down = #bebebe
+-mod.theme.color_bevel_inset_2_down = #bebebe
+-mod.theme.color_bevel_outset_1_down = #bebebe
+-mod.theme.color_bevel_outset_2_down = #bebebe
++mod.theme.color_outset_active = #007aff
++mod.theme.color_outset_1_active = #007aff
++mod.theme.color_outset_2_active = #007aff
++mod.theme.color_bevel_inset_1_active = #d1d1d6
++mod.theme.color_bevel_inset_2_active = #d1d1d6
++mod.theme.color_bevel_outset_1_active = #d1d1d6
++mod.theme.color_bevel_outset_2_active = #d1d1d6
++mod.theme.color_bevel_inset_1_down = #d1d1d6
++mod.theme.color_bevel_inset_2_down = #d1d1d6
++mod.theme.color_bevel_outset_1_down = #d1d1d6
++mod.theme.color_bevel_outset_2_down = #d1d1d6
+ mod.theme.color_inset_disabled = #ececec
+ mod.theme.color_inset_1_disabled = #ececec
+ mod.theme.color_inset_2_disabled = #ececec
+ mod.theme.color_outset_disabled = #ececec
+ mod.theme.color_outset_1_disabled = #ececec
+ mod.theme.color_outset_2_disabled = #ececec
+-mod.theme.color_bevel_inset_1_disabled = #bebebe
+-mod.theme.color_bevel_inset_2_disabled = #bebebe
+-mod.theme.color_bevel_outset_1_disabled = #bebebe
+-mod.theme.color_bevel_outset_2_disabled = #bebebe
+-mod.theme.color_bevel_inset_1_empty = #bebebe
+-mod.theme.color_bevel_inset_2_empty = #bebebe
+-mod.theme.color_bevel_outset_1_empty = #bebebe
+-mod.theme.color_bevel_outset_2_empty = #bebebe
++mod.theme.color_bevel_inset_1_disabled = #d1d1d6
++mod.theme.color_bevel_inset_2_disabled = #d1d1d6
++mod.theme.color_bevel_outset_1_disabled = #d1d1d6
++mod.theme.color_bevel_outset_2_disabled = #d1d1d6
++mod.theme.color_bevel_inset_1_empty = #d1d1d6
++mod.theme.color_bevel_inset_2_empty = #d1d1d6
++mod.theme.color_bevel_outset_1_empty = #d1d1d6
++mod.theme.color_bevel_outset_2_empty = #d1d1d6
+ mod.theme.color_inset_drag = #ffffff
+ mod.theme.color_inset_1_drag = #ffffff
+ mod.theme.color_inset_2_drag = #ffffff
+ mod.theme.color_outset_drag = #ffffff
+ mod.theme.color_outset_1_drag = #ffffff
+ mod.theme.color_outset_2_drag = #ffffff
+-mod.theme.color_bevel_inset_1_drag = #bebebe
+-mod.theme.color_bevel_inset_2_drag = #bebebe
+-mod.theme.color_bevel_outset_1_drag = #bebebe
+-mod.theme.color_bevel_outset_2_drag = #bebebe
++mod.theme.color_bevel_inset_1_drag = #d1d1d6
++mod.theme.color_bevel_inset_2_drag = #d1d1d6
++mod.theme.color_bevel_outset_1_drag = #d1d1d6
++mod.theme.color_bevel_outset_2_drag = #d1d1d6
+ mod.theme.corner_radius = 14.0
+-mod.theme.container_corner_radius = 24.0
++mod.theme.container_corner_radius = 22.0
+ mod.theme.beveling = 0.0
+ mod.theme.font_size_p = 12.75
+ mod.theme.color_bg_app = #f2f2f7
+@@ -97,8 +100,8 @@ mod.theme.color_bg_container = #f2f2f7
+ mod.theme.color_focus = #007aff
+ mod.theme.color_ctrl_selected = #007aff
+ mod.theme.color_ctrl_active = #007aff
+-mod.theme.color_cursor = #1c1c1e
+-mod.theme.color_text_cursor = #1c1c1e
++mod.theme.color_cursor = #007aff
++mod.theme.color_text_cursor = #007aff
+ mod.theme.color_bg_highlight = #d9e8fc
+ mod.theme.color_text_on_accent = #ffffff
+ mod.theme.color_inset = #ffffff
+@@ -125,9 +128,9 @@ mod.theme.color_outset_2_hover = #ffffff
+ mod.theme.color_outset_focus = #ffffff
+ mod.theme.color_outset_1_focus = #ffffff
+ mod.theme.color_outset_2_focus = #ffffff
+-mod.theme.color_outset_down = #ffffff
+-mod.theme.color_outset_1_down = #ffffff
+-mod.theme.color_outset_2_down = #ffffff
++mod.theme.color_outset_down = #e5e5ea
++mod.theme.color_outset_1_down = #e5e5ea
++mod.theme.color_outset_2_down = #e5e5ea
+ mod.theme.color_outset_empty = #ffffff
+ mod.theme.color_outset_1_empty = #ffffff
+ mod.theme.color_outset_2_empty = #ffffff
+diff --git a/widgets/themes/ios/widgets.splash b/widgets/themes/ios/widgets.splash
+index c86a597df..00ebad31c 100644
+--- a/widgets/themes/ios/widgets.splash
++++ b/widgets/themes/ios/widgets.splash
+@@ -6,5 +6,43 @@ mod.widgets.TextInput.min_height = 44.0
+ mod.widgets.TextInput.padding = mod.turtle.Inset{left: 14.0 right: 14.0 top: 10.0 bottom: 10.0}
+ mod.widgets.TextInput.draw_bg.border_radius = 14.0
+ mod.widgets.TextInput.draw_bg.border_size = 0.0
++mod.widgets.TextInput.focus_ring = 2.5
++mod.widgets.TextInput.draw_bg.focus_border = 0.0
++mod.widgets.TextInput.draw_ring.color = #x007aff66
++mod.widgets.TextInput.draw_text.color_empty = #x8e8e93
++mod.widgets.TextInput.draw_text.color_empty_hover = #x8e8e93
++mod.widgets.TextInput.draw_text.color_empty_focus = #x8e8e93
+ mod.widgets.Window.pass.clear_color = #f2f2f7
++// Apple HIG overlay scrollbars, floating menus, and 12-spoke activity indicator
++// shared with the macOS look-and-feel while preserving iOS touch geometry.
++mod.widgets.ScrollBar.flash_on_scroll = true
++mod.widgets.ScrollBar.draw_bg.color = #00000000
++mod.widgets.ScrollBar.draw_bg.color_hover = #00000059
++mod.widgets.ScrollBar.draw_bg.color_drag = #00000080
++mod.widgets.PopupMenuItem.draw_bg.color_hover = #x007aff
++mod.widgets.PopupMenuItem.draw_text.color_hover = #ffffff
++mod.widgets.PopupMenuItem.draw_text.color_active = #ffffff
++mod.widgets.PopupMenuItem.draw_bg.mark_color_highlight = #ffffff
++mod.widgets.PopupMenuItem.draw_bg.mark_color_active = #x1c1c1e
++mod.widgets.PopupMenuItem.draw_bg.border_radius = 8.0
++mod.widgets.PopupMenuItem.draw_bg.mark_check = 1.0
++mod.widgets.PopupMenuItem.padding = mod.theme.mspace_1{left: 20.0}
++mod.widgets.PopupMenuItem.draw_bg.mark_size = 4.25
++mod.widgets.PopupMenuItem.draw_bg.mark_stroke = 1.25
++mod.widgets.PopupMenuFlat.clip_x = false
++mod.widgets.PopupMenuFlat.clip_y = false
++mod.widgets.PopupMenuFlat.context_ring = true
++mod.widgets.PopupMenu.context_ring = true
++mod.widgets.PopupMenuFlat.draw_backing.color = #x00000014
++mod.widgets.PopupMenu.draw_backing.color = #x00000014
++mod.widgets.PopupMenu.clip_x = false
++mod.widgets.PopupMenu.clip_y = false
++mod.widgets.PopupMenuFlat.shadow_outset = 16.0
++mod.widgets.PopupMenu.shadow_outset = 16.0
++mod.widgets.PopupMenuFlat.draw_bg.shadow_radius = 16.0
++mod.widgets.PopupMenuFlat.draw_bg.shadow_color = #x00000040
++mod.widgets.PopupMenu.draw_bg.shadow_radius = 16.0
++mod.widgets.PopupMenu.draw_bg.shadow_color = #x00000040
++mod.widgets.LoadingSpinner.draw_bg.spokes = 12.0
++mod.widgets.LoadingSpinner.draw_bg.color = #x3c3c43cc
+ true

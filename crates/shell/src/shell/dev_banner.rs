@@ -9,11 +9,24 @@
 use makepad_widgets::*;
 
 use super::ui::{contains, rect, DrawShellFill, HAlign, ShellDraw};
-use super::{rgb, ShellTokens};
+use super::{alpha, rgb, ShellTokens};
 use crate::dev_mode;
+use crate::voice_input::{self, VoiceSnapshot, VoiceTarget};
 
 pub const HEIGHT: f64 = 30.0;
 pub const OFF_LABEL: &str = "Turn off";
+
+/// What a tap on the developer-mode banner or its floating Voice Refine pill hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BannerHit {
+    None,
+    Strip,
+    TurnOff,
+    VoiceStart { app_id: String, title: String },
+    VoiceStop,
+    VoiceCancel,
+    OpenAssistant,
+}
 
 script_mod! {
     use mod.prelude.widgets_internal.*
@@ -52,6 +65,11 @@ pub struct ShellDevBanner {
     strip: Option<Rect>,
     #[rust]
     off: Option<Rect>,
+    /// Floating Voice Refine pill hit targets drawn over open Studio apps.
+    #[rust]
+    voice_pill: Option<Rect>,
+    #[rust]
+    voice_hits: Vec<(Rect, BannerHit)>,
     /// The line last drawn, for the control surface and tests.
     #[rust]
     pub shown: Option<String>,
@@ -62,37 +80,276 @@ impl ShellDevBanner {
     pub fn off_hit(&self, p: Vec2d) -> bool {
         self.off.is_some_and(|r| contains(r, p))
     }
-    /// Whether a press at `p` is anywhere on the banner (it is the shell's).
+    /// Whether a press at `p` is anywhere on the banner or its Voice Refine pill.
     pub fn claims(&self, p: Vec2d) -> bool {
         self.strip.is_some_and(|r| contains(r, p))
+            || self.voice_pill.is_some_and(|r| contains(r, p))
+    }
+    /// Resolve which banner or Voice Refine control sits at `p`.
+    pub fn hit_at(&self, p: Vec2d) -> BannerHit {
+        if self.off_hit(p) {
+            return BannerHit::TurnOff;
+        }
+        for (r, hit) in &self.voice_hits {
+            if contains(*r, p) {
+                return hit.clone();
+            }
+        }
+        if self.voice_pill.is_some_and(|r| contains(r, p)) {
+            return BannerHit::Strip;
+        }
+        if self.strip.is_some_and(|r| contains(r, p)) {
+            return BannerHit::Strip;
+        }
+        BannerHit::None
     }
 
     fn draw_banner(&mut self, cx: &mut Cx2d, screen: Rect) {
         self.strip = None;
         self.off = None;
-        let Some((active, profile)) = dev_mode::status() else {
+        self.voice_pill = None;
+        self.voice_hits.clear();
+        let tok = self.d.tokens(self.tokens);
+        let strip = if let Some((active, profile)) = dev_mode::status() {
+            let line = dev_mode::banner_text(&active);
+            let lasts = dev_mode::lasts_text(&active, profile, dev_mode::now());
+            let strip = rect(screen.pos.x, screen.pos.y + screen.size.y - HEIGHT, screen.size.x, HEIGHT);
+            // A warning colour no theme uses for chrome, so it never blends in.
+            let ground = rgb(0xE0, 0x8A, 0x00);
+            let ink = rgb(0x1A, 0x12, 0x00);
+            self.d.solid(cx, strip, ground);
+            let px = tok.font.body;
+            let off_w = self.d.measure(cx, true, px, OFF_LABEL) + 24.0;
+            let off = rect(strip.pos.x + strip.size.x - off_w - 8.0, strip.pos.y + 4.0, off_w, HEIGHT - 8.0);
+            self.d.solid(cx, off, ink);
+            self.d.label(cx, off, true, px, ground, HAlign::Center, OFF_LABEL);
+            let text = rect(strip.pos.x + 12.0, strip.pos.y, (off.pos.x - strip.pos.x - 24.0).max(0.0), HEIGHT);
+            let full = format!("{line} · {lasts}");
+            self.d.label_elided(cx, text, true, px, ink, HAlign::Left, &full);
+            self.strip = Some(strip);
+            self.off = Some(off);
+            self.shown = Some(full);
+            strip
+        } else {
             self.shown = None;
+            rect(screen.pos.x, screen.pos.y + screen.size.y - 12.0, screen.size.x, 12.0)
+        };
+
+        self.draw_studio_voice_pill(cx, screen, strip, &tok);
+    }
+
+    fn draw_studio_voice_pill(&mut self, cx: &mut Cx2d, screen: Rect, strip: Rect, tok: &ShellTokens) {
+        if crate::system_chat::is_open() || !voice_input::supported() {
+            return;
+        }
+        let Some((app_id, title)) = voice_input::active_studio() else {
             return;
         };
-        let tok = self.d.tokens(self.tokens);
-        let line = dev_mode::banner_text(&active);
-        let lasts = dev_mode::lasts_text(&active, profile, dev_mode::now());
-        let strip = rect(screen.pos.x, screen.pos.y + screen.size.y - HEIGHT, screen.size.x, HEIGHT);
-        // A warning colour no theme uses for chrome, so it never blends in.
-        let ground = rgb(0xE0, 0x8A, 0x00);
-        let ink = rgb(0x1A, 0x12, 0x00);
-        self.d.solid(cx, strip, ground);
+        let snap = voice_input::snapshot();
+        let is_studio_voice = match &snap {
+            VoiceSnapshot::Preparing { target }
+            | VoiceSnapshot::Recording { target, .. }
+            | VoiceSnapshot::Transcribing { target }
+            | VoiceSnapshot::Feedback { target, .. } => {
+                matches!(target, VoiceTarget::StudioRefine { .. })
+            }
+            VoiceSnapshot::Idle => false,
+        };
+        let active_activity = crate::system_chat::active_turn_activity();
+
+        let dark_bg = alpha(rgb(0x0F, 0x17, 0x2A), 0.92);
+        let white = rgb(0xF8, 0xFA, 0xFC);
+        let sky = rgb(0x0E, 0xA5, 0xE9);
+        let sky_soft = rgb(0x38, 0xBD, 0xF8);
+        let red = rgb(0xEF, 0x44, 0x44);
         let px = tok.font.body;
-        let off_w = self.d.measure(cx, true, px, OFF_LABEL) + 24.0;
-        let off = rect(strip.pos.x + strip.size.x - off_w - 8.0, strip.pos.y + 4.0, off_w, HEIGHT - 8.0);
-        self.d.solid(cx, off, ink);
-        self.d.label(cx, off, true, px, ground, HAlign::Center, OFF_LABEL);
-        let text = rect(strip.pos.x + 12.0, strip.pos.y, (off.pos.x - strip.pos.x - 24.0).max(0.0), HEIGHT);
-        let full = format!("{line} · {lasts}");
-        self.d.label_elided(cx, text, true, px, ink, HAlign::Left, &full);
-        self.strip = Some(strip);
-        self.off = Some(off);
-        self.shown = Some(full);
+        let small = tok.font.body_small;
+
+        if is_studio_voice {
+            let h = 44.0;
+            let margin = 12.0;
+            let pill = rect(
+                screen.pos.x + margin,
+                strip.pos.y - h - 10.0,
+                (screen.size.x - margin * 2.0).max(160.0),
+                h,
+            );
+            self.d.rounded(cx, pill, 22.0, dark_bg);
+            self.voice_pill = Some(pill);
+
+            match snap {
+                VoiceSnapshot::Preparing { .. } => {
+                    let cancel_w = self.d.measure(cx, true, small, "Cancel") + 22.0;
+                    let cancel = rect(pill.pos.x + 7.0, pill.pos.y + 7.0, cancel_w, h - 14.0);
+                    self.d.rounded(cx, cancel, 15.0, alpha(white, 0.14));
+                    self.d.label(cx, cancel, true, small, white, HAlign::Center, "Cancel");
+                    self.voice_hits.push((cancel, BannerHit::VoiceCancel));
+                    let tx = cancel.pos.x + cancel.size.x + 12.0;
+                    self.d.label_elided(
+                        cx,
+                        rect(tx, pill.pos.y, (pill.pos.x + pill.size.x - tx - 12.0).max(0.0), h),
+                        false,
+                        px,
+                        alpha(white, 0.85),
+                        HAlign::Left,
+                        "Starting mic\u{2026}",
+                    );
+                }
+                VoiceSnapshot::Recording { elapsed_ms, level, .. } => {
+                    let cancel_w = self.d.measure(cx, true, small, "Cancel") + 22.0;
+                    let cancel = rect(pill.pos.x + 7.0, pill.pos.y + 7.0, cancel_w, h - 14.0);
+                    self.d.rounded(cx, cancel, 15.0, alpha(white, 0.14));
+                    self.d.label(cx, cancel, true, small, white, HAlign::Center, "Cancel");
+                    self.voice_hits.push((cancel, BannerHit::VoiceCancel));
+
+                    let refine_w = self.d.measure(cx, true, small, "Refine") + 26.0;
+                    let refine = rect(
+                        pill.pos.x + pill.size.x - refine_w - 7.0,
+                        pill.pos.y + 6.0,
+                        refine_w,
+                        h - 12.0,
+                    );
+                    self.d.rounded(cx, refine, 16.0, sky);
+                    self.d.label(cx, refine, true, small, white, HAlign::Center, "Refine");
+                    self.voice_hits.push((refine, BannerHit::VoiceStop));
+
+                    let mut mx = cancel.pos.x + cancel.size.x + 12.0;
+                    let pulse = ((elapsed_ms / 500) % 2) == 0;
+                    let dot = if pulse { red } else { alpha(red, 0.45) };
+                    self.d.rounded(cx, rect(mx, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, dot);
+                    mx += 15.0;
+                    let secs = elapsed_ms / 1000;
+                    let timer = format!("{}:{:02}", secs / 60, secs % 60);
+                    let tw = self.d.measure(cx, true, small, &timer).max(34.0);
+                    self.d.label(cx, rect(mx, pill.pos.y, tw + 4.0, h), true, small, white, HAlign::Left, &timer);
+                    mx += tw + 10.0;
+                    let max_x = refine.pos.x - 10.0;
+                    let weights = [0.4f32, 0.78, 1.0, 0.85, 0.62, 0.45];
+                    for (i, w_scale) in weights.iter().enumerate() {
+                        if mx + 4.0 > max_x {
+                            break;
+                        }
+                        let wobble = (elapsed_ms as f32 * 0.012 + i as f32 * 1.3).sin() * 0.25 + 0.75;
+                        let bh = (5.0 + (level * *w_scale * wobble) * 20.0).clamp(5.0, 24.0) as f64;
+                        self.d.rounded(cx, rect(mx, pill.pos.y + (h - bh) * 0.5, 3.5, bh), 1.75, sky_soft);
+                        mx += 7.0;
+                    }
+                }
+                VoiceSnapshot::Transcribing { .. } => {
+                    let cancel_w = self.d.measure(cx, true, small, "Cancel") + 22.0;
+                    let cancel = rect(pill.pos.x + 7.0, pill.pos.y + 7.0, cancel_w, h - 14.0);
+                    self.d.rounded(cx, cancel, 15.0, alpha(white, 0.14));
+                    self.d.label(cx, cancel, true, small, white, HAlign::Center, "Cancel");
+                    self.voice_hits.push((cancel, BannerHit::VoiceCancel));
+                    let tx = cancel.pos.x + cancel.size.x + 12.0;
+                    self.d.label_elided(
+                        cx,
+                        rect(tx, pill.pos.y, (pill.pos.x + pill.size.x - tx - 12.0).max(0.0), h),
+                        true,
+                        px,
+                        sky_soft,
+                        HAlign::Left,
+                        "Transcribing voice\u{2026}",
+                    );
+                }
+                VoiceSnapshot::Feedback { text, is_error, .. } => {
+                    let open_view = !is_error || active_activity.is_some();
+                    let btn_label = if open_view { "View" } else { "Dismiss" };
+                    let view_w = self.d.measure(cx, true, small, btn_label) + 24.0;
+                    let view_r = rect(
+                        pill.pos.x + pill.size.x - view_w - 7.0,
+                        pill.pos.y + 7.0,
+                        view_w,
+                        h - 14.0,
+                    );
+                    self.d.rounded(cx, view_r, 15.0, if is_error && !open_view { alpha(white, 0.16) } else { sky });
+                    self.d.label(
+                        cx,
+                        view_r,
+                        true,
+                        small,
+                        white,
+                        HAlign::Center,
+                        btn_label,
+                    );
+                    self.voice_hits.push((
+                        if open_view { pill } else { view_r },
+                        if open_view { BannerHit::OpenAssistant } else { BannerHit::VoiceCancel },
+                    ));
+                    let color = if is_error { rgb(0xFC, 0xA5, 0xA5) } else { white };
+                    self.d.label_elided(
+                        cx,
+                        rect(pill.pos.x + 14.0, pill.pos.y, (view_r.pos.x - pill.pos.x - 22.0).max(0.0), h),
+                        false,
+                        small,
+                        color,
+                        HAlign::Left,
+                        &text,
+                    );
+                }
+                VoiceSnapshot::Idle => {}
+            }
+            return;
+        }
+
+        // Live refinement status bar (full width with View CTA) while the
+        // agent is queued, connecting, or running; compact Voice Refine pill when idle.
+        if let Some(activity) = active_activity {
+            let h = 42.0;
+            let margin = 12.0;
+            let pill = rect(
+                screen.pos.x + margin,
+                strip.pos.y - h - 10.0,
+                (screen.size.x - margin * 2.0).max(160.0),
+                h,
+            );
+            self.d.rounded(cx, pill, 21.0, dark_bg);
+            let view_w = self.d.measure(cx, true, small, "View") + 24.0;
+            let view_r = rect(
+                pill.pos.x + pill.size.x - view_w - 6.0,
+                pill.pos.y + 6.0,
+                view_w,
+                h - 12.0,
+            );
+            self.d.rounded(cx, view_r, 15.0, sky);
+            self.d.label(cx, view_r, true, small, white, HAlign::Center, "View");
+            self.d.rounded(cx, rect(pill.pos.x + 14.0, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
+            let label = format!("Refining {title} \u{00b7} {activity}");
+            self.d.label_elided(
+                cx,
+                rect(pill.pos.x + 30.0, pill.pos.y, (view_r.pos.x - pill.pos.x - 38.0).max(0.0), h),
+                true,
+                small,
+                white,
+                HAlign::Left,
+                &label,
+            );
+            self.voice_pill = Some(pill);
+            self.voice_hits.push((pill, BannerHit::OpenAssistant));
+        } else {
+            let h = 38.0;
+            let label = "Voice Refine";
+            let w = self.d.measure(cx, true, small, label) + 40.0;
+            let pill = rect(
+                screen.pos.x + screen.size.x - w - 12.0,
+                strip.pos.y - h - 10.0,
+                w,
+                h,
+            );
+            self.d.rounded(cx, pill, 19.0, dark_bg);
+            self.d.rounded(cx, rect(pill.pos.x + 13.0, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
+            self.d.label(
+                cx,
+                rect(pill.pos.x + 26.0, pill.pos.y, w - 34.0, h),
+                true,
+                small,
+                white,
+                HAlign::Left,
+                label,
+            );
+            self.voice_pill = Some(pill);
+            self.voice_hits.push((pill, BannerHit::VoiceStart { app_id, title }));
+        }
     }
 }
 

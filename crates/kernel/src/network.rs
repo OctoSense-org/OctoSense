@@ -89,9 +89,46 @@ pub(crate) fn save_external_access(dir: &Path, enabled: bool) -> std::io::Result
     }
 }
 
-/// The feature set native consumers had on the stdio pipe, from octos.
+/// The feature set native consumers had on the stdio pipe (matching octos'
+/// `ConnectionUiFeatures::stdio_defaults()`).
 fn native_features() -> String {
-    octos_core::ui_protocol::UI_PROTOCOL_STDIO_DEFAULT_FEATURES.join(",")
+    use octos_ui_protocol::ui_protocol::*;
+    [
+        UI_PROTOCOL_FEATURE_APPROVAL_TYPED_V1,
+        UI_PROTOCOL_FEATURE_PANE_SNAPSHOTS_V1,
+        UI_PROTOCOL_FEATURE_SESSION_WORKSPACE_CWD_V1,
+        UI_PROTOCOL_FEATURE_SESSION_SANDBOX_V1,
+        UI_PROTOCOL_FEATURE_HARNESS_TASK_CONTROL_V1,
+        UI_PROTOCOL_FEATURE_HARNESS_TASK_ARTIFACTS_V1,
+        UI_PROTOCOL_FEATURE_SESSION_HYDRATE_V1,
+        UI_PROTOCOL_FEATURE_THREAD_GRAPH_V1,
+        UI_PROTOCOL_FEATURE_TURN_STATE_GET_V1,
+        UI_PROTOCOL_FEATURE_SPAWN_COMPLETE_V1,
+        UI_PROTOCOL_FEATURE_FILE_ATTACHED_V1,
+        UI_PROTOCOL_FEATURE_VOICE_AUDIO_V1,
+        "voice.asr_admission.v1",
+        UI_PROTOCOL_FEATURE_PLAN_TODOS_V1,
+        UI_PROTOCOL_FEATURE_BACKGROUND_ACTIVITY_V1,
+        UI_PROTOCOL_FEATURE_AUXILIARY_REST_TO_WS_V1,
+        UI_PROTOCOL_FEATURE_MEMORY_SESSION_SCOPE_V1,
+        UI_PROTOCOL_FEATURE_CODING_AUTONOMY_V1,
+        UI_PROTOCOL_FEATURE_CODING_AGENT_CONTROL_V1,
+        UI_PROTOCOL_FEATURE_CODING_GOAL_RUNTIME_V1,
+        UI_PROTOCOL_FEATURE_CODING_LOOP_RUNTIME_V1,
+        UI_PROTOCOL_FEATURE_CODING_MONITOR_RUNTIME_V1,
+        UI_PROTOCOL_FEATURE_REVIEW_START_V1,
+        UI_PROTOCOL_FEATURE_CONTEXT_LIFECYCLE_V1,
+        UI_PROTOCOL_FEATURE_USER_QUESTION_V1,
+        "skill.actions.v1",
+        "skill.action_jobs.v1",
+        "skill.reviewed_install.v1",
+        UI_PROTOCOL_FEATURE_TURN_STEER_DROPPED_V1,
+        UI_PROTOCOL_FEATURE_SESSION_FILES_READ_V1,
+        UI_PROTOCOL_FEATURE_SESSION_EXECUTION_ENVIRONMENT_V1,
+        UI_PROTOCOL_FEATURE_MCP_CONNECTOR_MANAGE_V1,
+        UI_PROTOCOL_FEATURE_MCP_OAUTH_V1,
+    ]
+    .join(",")
 }
 
 fn is_loopback_host(host: &url::Host<&str>) -> bool {
@@ -112,9 +149,10 @@ pub(crate) fn validate_origin(origin: &str) -> Result<String, String> {
     let usage = "Enter a web client origin such as https://web.example or http://localhost:4173";
     let url = url::Url::parse(origin).map_err(|_| usage.to_string())?;
     let host = url.host().ok_or_else(|| usage.to_string())?;
-    // On Android any app can serve http://localhost, so a phone trusts https
-    // origins only; a desktop also takes a local http development server.
-    let loopback_http = !cfg!(target_os = "android");
+    // On Android/iOS/OpenHarmony any app can serve http://localhost, so a
+    // phone trusts https origins only; a desktop also takes a local http
+    // development server.
+    let loopback_http = !cfg!(any(target_os = "android", target_os = "ios", target_env = "ohos"));
     let scheme_ok = match url.scheme() {
         "https" => true,
         "http" => loopback_http && is_loopback_host(&host),

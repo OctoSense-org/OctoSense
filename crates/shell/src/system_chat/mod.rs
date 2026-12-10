@@ -100,6 +100,9 @@ struct Chat {
     /// `agents.ask` calls held until the person answered the first-use
     /// sheet and the agent's peer started ([`settle_asks`]).
     asks: Vec<HeldAsk>,
+    /// Model generation captured when a background send was queued on the
+    /// worker thread; cleared once the worker publishes a newer generation.
+    pending_send_gen: Option<u64>,
 }
 
 /// An `agents.ask` call the system chat holds: the app, the call's reply,
@@ -236,6 +239,7 @@ fn with<R>(f: impl FnOnce(&mut Chat) -> R) -> R {
         told: None,
         notes: Vec::new(),
         asks: Vec::new(),
+        pending_send_gen: None,
     });
     f(chat)
 }
@@ -358,6 +362,12 @@ pub fn send_draft() {
 /// Send `text` as the person's next message; with a question open, it
 /// answers the question instead.
 pub fn send(text: &str) {
+    send_with_note(text, "");
+}
+
+/// Send `text` with an optional shell-owned context note prepended for the
+/// system agent (never shown inside the person's visible message bubble).
+pub fn send_with_note(text: &str, extra_note: &str) {
     let text = text.trim();
     if text.is_empty() {
         return;
@@ -376,10 +386,22 @@ pub fn send(text: &str) {
                 }
                 fresh
             });
-            let note = if fresh { note.unwrap_or_default() } else { String::new() };
+            let mut combined = if fresh { note.unwrap_or_default() } else { String::new() };
+            let extra = extra_note.trim();
+            if !extra.is_empty() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(extra);
+            }
             // Allowed agents get their peer before the system agent looks.
             crate::agents::prepare_allowed();
-            command(Command::SendNoted { text: text.to_string(), note });
+            with(|c| {
+                let model_gen = c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.generation;
+                c.pending_send_gen = Some(model_gen);
+                c.ui_generation += 1;
+            });
+            command(Command::SendNoted { text: text.to_string(), note: combined });
         }
     }
 }
@@ -483,6 +505,58 @@ pub fn scroll_by(dy: f64, max: f64) {
 /// One number for "redraw".
 pub fn generation() -> u64 {
     with(|c| c.ui_generation + c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.generation)
+}
+
+/// Human-friendly status label for the active tool call inside a running turn.
+pub(crate) fn tool_activity_label(tool: &str) -> String {
+    match tool {
+        "studio_inspect" => "Inspecting app\u{2026}".to_string(),
+        "view_image" => "Reviewing visual UX\u{2026}".to_string(),
+        "read_file" | "list_dir" | "search_files" | "glob" | "grep" => "Reading app code\u{2026}".to_string(),
+        "edit_file" | "write_file" => "Updating app\u{2026}".to_string(),
+        "studio_bundle_check" => "Checking build\u{2026}".to_string(),
+        "studio_open" => "Opening preview\u{2026}".to_string(),
+        "studio_input" => "Testing interactions\u{2026}".to_string(),
+        "studio_install" => "Installing update\u{2026}".to_string(),
+        "studio_close" => "Finalizing preview\u{2026}".to_string(),
+        name if name.contains("image") => "Generating artwork\u{2026}".to_string(),
+        other if !other.is_empty() => format!("Running {other}\u{2026}"),
+        _ => "Thinking\u{2026}".to_string(),
+    }
+}
+
+/// Live activity label when a system-agent turn is queued, connecting in the
+/// background, or actively running. `None` when idle/ready.
+pub fn active_turn_activity() -> Option<String> {
+    with(|c| {
+        let model = c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.clone();
+        if let Some(pending_gen) = c.pending_send_gen {
+            if model.generation == pending_gen {
+                return Some("Sending\u{2026}".to_string());
+            }
+            c.pending_send_gen = None;
+        }
+        match model.phase() {
+            model::Phase::Connecting if !c.open => Some("Connecting\u{2026}".to_string()),
+            model::Phase::Running { turn } => {
+                let active_tool = model.items.iter().rev().find_map(|item| match item {
+                    model::Item::Tool { name, status: model::ToolStatus::Running, turn: t, .. }
+                        if t.is_none() || t.as_deref() == Some(turn.as_str()) =>
+                    {
+                        Some(tool_activity_label(name))
+                    }
+                    _ => None,
+                });
+                Some(active_tool.unwrap_or_else(|| "Thinking\u{2026}".to_string()))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Whether the system agent already has a turn queued, connecting, or running.
+pub fn is_turn_active() -> bool {
+    active_turn_activity().is_some()
 }
 
 /// On the UI thread, after a signal or the approvals tick: hand the new

@@ -16,7 +16,7 @@ script_mod! {
     // 39% of the home's GPU time on a Snapdragon 685.
     set_type_default() do #(DrawPhoneRound::script_shader(vm)) {
         ..mod.draw.DrawQuad
-        radius: 0.0 color: #fff
+        radius: 0.0 color: #fff border_width: 0.0 border_color: #fff0
         pixel: fn() {
             let p=self.pos*self.rect_size
             let h=self.rect_size*0.5
@@ -24,8 +24,15 @@ script_mod! {
             let q=abs(p-h)-h+vec2(k,k)
             let d=min(max(q.x,q.y),0.0)+length(max(q,vec2(0.0,0.0)))-k
             let aa=1.0/length(vec2(length(dFdx(p)),length(dFdy(p))))
-            let f=clamp(-d*aa,0.0,1.0)*self.color.a
-            return vec4(self.color.rgb*f,f)
+            let outer=clamp(-d*aa,0.0,1.0)
+            let fill_a=outer*self.color.a
+            var out=vec4(self.color.rgb*fill_a,fill_a)
+            if self.border_width > 0.001 && self.border_color.a > 0.001 {
+                let inner=clamp((-d-self.border_width)*aa,0.0,1.0)
+                let ring=clamp(outer-inner,0.0,1.0)*self.border_color.a
+                out=vec4(self.border_color.rgb*ring,ring)+out*(1.0-ring)
+            }
+            return out
         }
     }
     set_type_default() do #(DrawNavigationSurface::script_shader(vm)) {
@@ -166,14 +173,22 @@ script_mod! {
     mod.widgets.PhoneSurface = set_type_default() do mod.widgets.PhoneSurfaceBase {
         width: Fill height: Fill
         d +: {text.text_style: theme.font_regular text_bold.text_style: theme.font_bold}
-        ios_font: theme.font_regular{font_family: FontFamily{latin := FontMember{res: crate_resource("makepad_widgets:resources/Inter.ttf") weight: 400.0 asc: 0.0 desc: 0.0}}}
-        ios_bold: theme.font_bold{font_family: FontFamily{latin := FontMember{res: crate_resource("makepad_widgets:resources/Inter.ttf") weight: 600.0 asc: 0.0 desc: 0.0}}}
+        ios_font: theme.font_regular{font_family: FontFamily{
+            latin := FontMember{res: crate_resource("makepad_widgets:resources/Inter.ttf") weight: 400.0 asc: 0.0 desc: 0.0}
+            chinese := FontMember{res: crate_resource("makepad_widgets:resources/LXGWWenKaiRegular.ttf") asc: 0.0 desc: 0.0 lazy: 1.0}
+            emoji := FontMember{res: crate_resource("makepad_widgets:resources/NotoColorEmoji.ttf") asc: 0.0 desc: 0.0 lazy: 2.0}
+        }}
+        ios_bold: theme.font_bold{font_family: FontFamily{
+            latin := FontMember{res: crate_resource("makepad_widgets:resources/Inter.ttf") weight: 600.0 asc: 0.0 desc: 0.0}
+            chinese := FontMember{res: crate_resource("makepad_widgets:resources/LXGWWenKaiBold.ttf") asc: 0.0 desc: 0.0 lazy: 1.0}
+            emoji := FontMember{res: crate_resource("makepad_widgets:resources/NotoColorEmoji.ttf") asc: 0.0 desc: 0.0 lazy: 2.0}
+        }}
         android_font: theme.font_regular{font_family: FontFamily{latin := FontMember{res: crate_resource("makepad_widgets:resources/RobotoFlex.ttf") weight: 400.0 asc: 0.0 desc: 0.0}}}
         android_bold: theme.font_bold{font_family: FontFamily{latin := FontMember{res: crate_resource("makepad_widgets:resources/RobotoFlex.ttf") weight: 600.0 asc: 0.0 desc: 0.0}}}
         navigation_font: theme.font_bold{font_family: FontFamily{
             latin := FontMember{res: crate_resource("makepad_widgets:resources/RobotoFlex.ttf") weight: 600.0 asc: 0.0 desc: 0.0}
-            chinese := FontMember{res: crate_resource("makepad_widgets:resources/LXGWWenKaiBold.ttf") asc: 0.0 desc: 0.0}
-            emoji := FontMember{res: crate_resource("makepad_widgets:resources/NotoColorEmoji.ttf") asc: 0.0 desc: 0.0}
+            chinese := FontMember{res: crate_resource("makepad_widgets:resources/LXGWWenKaiBold.ttf") asc: 0.0 desc: 0.0 lazy: 1.0}
+            emoji := FontMember{res: crate_resource("makepad_widgets:resources/NotoColorEmoji.ttf") asc: 0.0 desc: 0.0 lazy: 2.0}
         }}
         round +: {}
         navigation_surface +: {}
@@ -195,7 +210,7 @@ script_mod! {
                 draw_text +: {text_style: theme.font_regular{
                     font_size: 14.0
                     font_family: FontFamily{
-                        latin := FontMember{res: crate_resource("makepad_widgets:resources/IBMPlexSans-Text.ttf") asc: -0.1 desc: 0.0}
+                        latin := FontMember{res: crate_resource("makepad_widgets:resources/Inter.ttf") weight: 400.0 asc: 0.0 desc: 0.0}
                         chinese := FontMember{res: crate_resource("makepad_widgets:resources/LXGWWenKaiRegular.ttf") asc: 0.0 desc: 0.0 lazy: 1.0}
                         emoji := FontMember{res: crate_resource("makepad_widgets:resources/NotoColorEmoji.ttf") asc: 0.0 desc: 0.0 lazy: 2.0}
                     }
@@ -207,9 +222,9 @@ script_mod! {
         glass: GlassPanel {
             draw_bg +: {
                 blur_level: 4.0 corner_radius: 30.0
-                tint_color: #eeeeff tint_alpha: 0.22 surface_alpha: 0.88
-                lensing_strength: 0.4 specular_strength: 0.10
-                border_alpha: 0.18 border_width: 0.7
+                tint_color: #f4f6ff tint_alpha: 0.24 surface_alpha: 0.90
+                lensing_strength: 0.45 specular_strength: 0.14
+                border_alpha: 0.28 border_width: 0.8
             }
         }
         group_glass: mod.widgets.PhoneGroupGlass {
@@ -312,10 +327,10 @@ script_mod! {
 pub const PINNED: [&str; 4] = ["browser", "files", "photos", "terminal"];
 
 /// What takes a pinned app's slot on a device that does not have that app.
-/// A phone links no browser, files or terminal, and its dock was Photos
-/// alone; with these it is News, OctosMap and Photos. A desktop, which has
-/// all four pinned apps, keeps them.
-pub const DOCK_STAND_INS: [&str; 2] = ["news", "maps"];
+/// A phone links no browser, files or terminal, so News, OctosMap and Calendar
+/// (with Settings as fallback) fill all four dock slots symmetrically alongside
+/// Photos. A desktop, which has all four pinned apps, keeps them.
+pub const DOCK_STAND_INS: [&str; 4] = ["news", "maps", "calendar", "settings"];
 
 /// The dock's four slots, left to right: the saved arrangement, else the
 /// pinned app; and wherever that names an app this device does not have,
@@ -349,6 +364,8 @@ pub struct DrawPhoneRound {
     #[deref] pub draw_super: DrawQuad,
     #[live] pub radius: f32,
     #[live] pub color: Vec4f,
+    #[live] pub border_width: f32,
+    #[live] pub border_color: Vec4f,
 }
 
 #[derive(Script, ScriptHook)]
@@ -620,7 +637,29 @@ impl PhoneSurface {
     pub fn rounded(&mut self, cx: &mut Cx2d, r: Rect, radius: f32, color: Vec4f) {
         self.round.radius = radius*2.0;
         self.round.color = color;
+        self.round.border_width = 0.0;
+        self.round.border_color = vec4(0.0, 0.0, 0.0, 0.0);
         self.round.draw_abs(cx,r);
+    }
+    pub fn rounded_bordered(&mut self, cx: &mut Cx2d, r: Rect, radius: f32, color: Vec4f, border_width: f32, border_color: Vec4f) {
+        self.round.radius = radius*2.0;
+        self.round.color = color;
+        self.round.border_width = border_width;
+        self.round.border_color = border_color;
+        self.round.draw_abs(cx,r);
+    }
+    /// An Apple iOS Liquid Glass widget/card surface (22pt radius, translucent
+    /// frosted face, subtle specular white hairline rim) or the Android card.
+    pub fn draw_card_surface(&mut self, cx: &mut Cx2d, r: Rect, style: DesktopStyle, dark: bool, pressed: bool, opacity: f32) {
+        let ios = style == DesktopStyle::Ios;
+        let (face, _) = self.card_colors(style, dark);
+        if ios {
+            let fill_a = if pressed { 0.92 } else if dark { 0.72 } else { 0.78 };
+            let rim = if dark { alpha(rgb(255, 255, 255), 0.16 * opacity) } else { alpha(rgb(255, 255, 255), 0.56 * opacity) };
+            self.rounded_bordered(cx, r, 22.0, alpha(face, fill_a * opacity), 1.0, rim);
+        } else {
+            self.rounded(cx, r, TILE_RADIUS as f32, alpha(face, (if pressed { 0.95 } else { 0.82 }) * opacity));
+        }
     }
     pub fn label(&mut self, cx: &mut Cx2d, r: Rect, label: &str, size: f64, bold: bool, color: Vec4f) {
         self.d.label_elided(cx,r,bold,size,color,HAlign::Center,label);
@@ -673,7 +712,8 @@ impl PhoneSurface {
     /// Android's portrait home under the big clock.
     pub fn home_top(style: DesktopStyle, screen: Rect) -> f64 {
         let landscape=screen.size.x>screen.size.y;
-        screen.pos.y + if landscape {44.0} else if style==DesktopStyle::Ios {70.0} else {156.0}
+        let native_bars = cfg!(any(target_os = "android", target_env = "ohos"));
+        screen.pos.y + if landscape {44.0} else if style==DesktopStyle::Ios { if native_bars { 42.0 } else { 70.0 } } else {156.0}
     }
     /// The home page's regions for this screen: tiles, favorites, dock.
     pub fn home_layout(style: DesktopStyle, screen: Rect) -> HomeLayout {
@@ -704,17 +744,17 @@ impl PhoneSurface {
     pub fn theme_accent(&self, fallback: Vec4f) -> Vec4f { self.palette.map_or(fallback, |p|p.accent) }
     fn card_colors(&self, style: DesktopStyle, dark: bool) -> (Vec4f, Vec4f) {
         let ios=style==DesktopStyle::Ios;
-        let face=self.theme_face(if dark {rgb(30,32,46)} else if ios {rgb(246,247,252)} else {rgb(255,251,255)});
-        let ink=self.theme_ink(if dark {rgb(240,240,248)} else {rgb(28,27,36)});
+        let face=self.theme_face(if dark {if ios {rgb(34,36,48)} else {rgb(30,32,46)}} else if ios {rgb(252,252,255)} else {rgb(255,251,255)});
+        let ink=self.theme_ink(if dark {rgb(245,245,247)} else {rgb(28,28,30)});
         (face, ink)
     }
     /// A home tile without a live capture yet: the app's identity and what
     /// the launcher is doing for it (compiling, starting, could not start).
     pub fn draw_tile_placeholder(&mut self, cx: &mut Cx2d, slot: TileSlot, style: DesktopStyle, dark: bool, opacity: f32, headline: &str, detail: &str) {
         self.use_fonts(style==DesktopStyle::Ios);
-        let (face, ink)=self.card_colors(style, dark);
+        let (_, ink)=self.card_colors(style, dark);
         let r=slot.rect;
-        self.rounded(cx, r, TILE_RADIUS as f32, alpha(face, 0.82*opacity));
+        self.draw_card_surface(cx, r, style, dark, false, opacity);
         let wide=slot.kind==mobile_tiles::TileKind::Wide;
         let icon=if wide {(r.size.y-16.0).clamp(24.0,52.0)} else {46.0};
         let ink=alpha(ink, opacity);
@@ -743,10 +783,10 @@ impl PhoneSurface {
     /// full screen. It shows no live state, so the kept home scene stays
     /// true.
     pub fn draw_assistant_tile(&mut self, cx: &mut Cx2d, slot: TileSlot, style: DesktopStyle, dark: bool, opacity: f32) {
-        let (face, ink)=self.card_colors(style, dark);
+        let (_, ink)=self.card_colors(style, dark);
         let r=slot.rect;
         let pressed=self.pressed_hit()==Some(&PhoneHit::Assistant);
-        self.rounded(cx, r, TILE_RADIUS as f32, alpha(face, (if pressed {0.95} else {0.82})*opacity));
+        self.draw_card_surface(cx, r, style, dark, pressed, opacity);
         let icon=(r.size.y-24.0).clamp(24.0,52.0);
         let ix=r.pos.x+14.0;
         self.icons.draw(cx,crate::desktop::ASSISTANT_ICON,style,rect(ix,r.pos.y+(r.size.y-icon)*0.5,icon,icon),opacity,alpha(ink,opacity));
@@ -823,8 +863,9 @@ impl PhoneSurface {
                     self.label(cx,rect(screen.pos.x+24.0+dx,screen.pos.y+48.0,screen.size.x-48.0,58.0),&phone.clock,48.0,false,alpha(ink,opacity));
                     self.label(cx,rect(screen.pos.x+24.0+dx,screen.pos.y+110.0,screen.size.x-48.0,26.0),&strip,13.0,false,alpha(ink,opacity*0.8));
                 } else {
-                    let y=screen.pos.y+if landscape {23.0} else {44.0};
-                    self.label(cx,rect(screen.pos.x+24.0+dx,y,screen.size.x-48.0,22.0),&strip,12.0,false,alpha(ink,opacity*0.85));
+                    let native_bars = cfg!(any(target_os = "android", target_env = "ohos"));
+                    let y=screen.pos.y+if landscape {23.0} else if native_bars {12.0} else {44.0};
+                    self.label(cx,rect(screen.pos.x+24.0+dx,y,screen.size.x-48.0,22.0),&strip,13.0,true,alpha(ink,opacity*0.90));
                 }
                 // The tiles themselves are composited by the desk (their
                 // captures or placeholders); the page owns their hit regions.
@@ -969,9 +1010,12 @@ impl PhoneSurface {
         let recording = self.begin_search_snapshot(cx, state, screen);
         let p = state.phone.search_reveal.clamp(0.0, 1.0) as f32;
         self.hits.clear();
-        let ground = self.theme_ground(if state.style.dark {rgb(24,22,31)}else{rgb(249,245,255)});
-        let ink = self.theme_ink(if state.style.dark {rgb(255,255,255)}else{rgb(31,27,38)});
-        self.d.solid(cx,screen,alpha(ground,p));
+        let ios = state.style.target == DesktopStyle::Ios;
+        let ground = self.theme_ground(if state.style.dark {if ios {rgb(14,14,18)} else {rgb(24,22,31)}} else if ios {rgb(242,242,247)} else {rgb(249,245,255)});
+        let ink = self.theme_ink(if state.style.dark {rgb(255,255,255)}else if ios {rgb(28,28,30)} else {rgb(31,27,38)});
+        let i = &state.phone.insets;
+        let full_bg = rect(screen.pos.x, screen.pos.y - i.top, screen.size.x, screen.size.y + i.top + i.bottom);
+        self.d.solid(cx,full_bg,alpha(ground,p));
         let pill = self.draw_search(cx,state,screen,ink);
         if state.phone.searching() { self.draw_search_results(cx,state,screen,pill,ids,ink); }
         if !state.phone.searching() || state.phone.search_closing {
@@ -985,7 +1029,9 @@ impl PhoneSurface {
         let landscape=screen.size.x>screen.size.y;
         // A flat fill, not the SDF chrome quad: the sheet is a full-screen
         // opaque rect, and under Recents' glass every full-screen layer counts.
-        self.d.solid(cx,screen,self.theme_ground(if state.style.dark {rgb(24,22,31)}else{rgb(249,245,255)}));
+        let i = &state.phone.insets;
+        let full_bg = rect(screen.pos.x, screen.pos.y - i.top, screen.size.x, screen.size.y + i.top + i.bottom);
+        self.d.solid(cx,full_bg,self.theme_ground(if state.style.dark {rgb(24,22,31)}else{rgb(249,245,255)}));
         let ink=self.theme_ink(if state.style.dark {rgb(255,255,255)}else{rgb(31,27,38)});
         if state.phone.searching() {
             let pill=self.draw_search(cx,state,screen,ink);
@@ -1091,8 +1137,10 @@ impl PhoneSurface {
         let style=state.style.target;
         let dark=state.style.dark;
         let landscape=screen.size.x>screen.size.y;
-        // The library sits on a dimmed wallpaper; the cards are frosted.
-        self.rounded(cx,screen,0.0,alpha(self.theme_ground(if dark {rgb(8,9,16)}else{rgb(228,231,242)}),0.86));
+        // The library sits on a dimmed wallpaper extending behind system bars.
+        let i = &state.phone.insets;
+        let full_bg = rect(screen.pos.x, screen.pos.y - i.top, screen.size.x, screen.size.y + i.top + i.bottom);
+        self.rounded(cx,full_bg,0.0,alpha(self.theme_ground(if dark {rgb(8,9,16)}else{rgb(228,231,242)}),0.86));
         let ink=self.theme_ink(if dark {rgb(255,255,255)}else{rgb(26,26,32)});
         if state.phone.searching() {
             let pill=self.draw_search(cx,state,screen,ink);
@@ -1124,7 +1172,8 @@ impl PhoneSurface {
             let x=left+(index%columns)as f64*(cw+gap);
             let y=top+(index/columns)as f64*(ch+24.0);
             let card=rect(x,y,cw,ch);
-            self.rounded(cx,card,18.0,alpha(self.theme_face(rgb(255,255,255)),if self.palette.is_some() {0.95}else if dark {0.10}else{0.55}));
+            let card_rim = if dark { alpha(rgb(255,255,255), 0.14) } else { alpha(rgb(255,255,255), 0.50) };
+            self.rounded_bordered(cx,card,24.0,alpha(self.theme_face(rgb(255,255,255)),if self.palette.is_some() {0.95}else if dark {0.14}else{0.62}),1.0,card_rim);
             let pad=12.0;
             let cell=((cw-pad*2.0)/2.0).min((ch-pad*2.0)/2.0);
             let ox=card.pos.x+(cw-cell*2.0)*0.5;
@@ -1180,9 +1229,10 @@ impl PhoneSurface {
         if !state.phone.floating_navigation_visible() { return; }
         let layout=nav.layout(state.phone.navigation_rect());
         let dark=state.style.dark;
-        let face=self.theme_face(if dark {rgb(39,37,47)} else {rgb(252,251,255)});
-        let ink=self.theme_ink(if dark {rgb(239,234,250)} else {rgb(46,38,62)});
-        let accent=self.theme_accent(if dark {rgb(211,191,251)} else {rgb(103,77,152)});
+        let ios=state.style.target==DesktopStyle::Ios;
+        let face=self.theme_face(if dark {if ios {rgb(38,38,44)} else {rgb(39,37,47)}} else if ios {rgb(248,248,252)} else {rgb(252,251,255)});
+        let ink=self.theme_ink(if dark {if ios {rgb(242,242,247)} else {rgb(239,234,250)}} else if ios {rgb(28,28,30)} else {rgb(46,38,62)});
+        let accent=self.theme_accent(if ios {if dark {rgb(10,132,255)} else {rgb(0,122,255)}} else if dark {rgb(211,191,251)} else {rgb(103,77,152)});
         let amount=nav.reveal as f32;
         if amount>0.001 {
             let previous_font=self.d.text_bold.text_style.clone();
@@ -1239,13 +1289,26 @@ impl PhoneSurface {
         let ios=state.style.target==DesktopStyle::Ios;
         let ink=self.theme_ink(if (phone.screen==PhoneScreen::App || phone.screen==PhoneScreen::Drawer || !ios) && !state.style.dark {rgb(25,25,30)}else{rgb(255,255,255)});
         let status_h=if screen.size.x>screen.size.y {24.0}else{42.0};
-        // On Android the system's own status bar sits in the top inset, over
-        // the wallpaper: the shell draws no second clock, signal or battery
-        // under it, and an open app's status colour fills the inset too.
-        let android=cfg!(target_os="android");
-        let status_bg=if android {rect(screen.pos.x,screen.pos.y-phone.insets.top,screen.size.x,status_h+phone.insets.top)} else {rect(screen.pos.x,screen.pos.y,screen.size.x,status_h)};
-        if phone.screen==PhoneScreen::App && !crate::mobile_navigation::ENABLED {self.rounded(cx,status_bg,0.0,if state.style.dark {rgb(24,24,28)}else{rgb(248,248,252)});}
-        if !android && !crate::mobile_navigation::ENABLED {
+        // On Android and OpenHarmony the system's own status bar sits in the top
+        // inset over the wallpaper: the shell draws no second clock, signal or
+        // battery under it, and non-wallpaper surfaces keep high-contrast insets.
+        let native_bars=cfg!(any(target_os="android", target_env="ohos"));
+        let status_bg=if native_bars {rect(screen.pos.x,screen.pos.y-phone.insets.top,screen.size.x,if crate::mobile_navigation::ENABLED {phone.insets.top} else {status_h+phone.insets.top})} else {rect(screen.pos.x,screen.pos.y,screen.size.x,status_h)};
+        let active_app = phone.client.and_then(|c| state.clients.get(&c)).map(|s| s.app.as_str()).unwrap_or("");
+        let app_bar_bg = match active_app {
+            "weather" => rgb(46, 54, 66),
+            "camera" => rgb(0, 0, 0),
+            _ if state.style.dark => if ios { rgb(0, 0, 0) } else { rgb(24, 24, 28) },
+            _ if ios => rgb(242, 242, 247),
+            _ => rgb(248, 248, 252),
+        };
+        if (phone.screen==PhoneScreen::App && !crate::mobile_navigation::ENABLED) || (phone.screen==PhoneScreen::App && native_bars && phone.insets.top > 0.5) {
+            self.rounded(cx,status_bg,0.0,app_bar_bg);
+        }
+        if phone.screen==PhoneScreen::App && native_bars && phone.insets.bottom > 0.5 {
+            self.rounded(cx,rect(screen.pos.x,screen.pos.y+screen.size.y,screen.size.x,phone.insets.bottom),0.0,app_bar_bg);
+        }
+        if !native_bars && !crate::mobile_navigation::ENABLED {
             self.label(cx,rect(screen.pos.x+16.0,screen.pos.y,62.0,status_h),&phone.clock,13.0,true,ink);
             if ios && screen.size.x<screen.size.y {self.rounded(cx,rect(screen.pos.x+screen.size.x*0.5-45.0,screen.pos.y+7.0,90.0,23.0),12.0,rgb(0,0,0));}
             if !ios && screen.size.x<screen.size.y {self.rounded(cx,rect(screen.pos.x+screen.size.x*0.5-5.0,screen.pos.y+13.0,10.0,10.0),5.0,rgb(0,0,0));}

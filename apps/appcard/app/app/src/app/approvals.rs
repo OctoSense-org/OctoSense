@@ -4,7 +4,7 @@
 //! (between `chat_shell` and `composer_row`) and routes Approve / Deny
 //! clicks back through `OctosUiAgent::respond_to_approval`.
 //!
-//! Imports from `octos_core::ui_protocol`:
+//! Imports from `octos_ui_protocol::ui_protocol`:
 //! - `ApprovalDecision` (ui_protocol.rs:566), `ApprovalId` (:85),
 //!   `ApprovalRequestedEvent` (:1480), `ApprovalRespondParams` (:572),
 //!   `ApprovalTypedDetails` (:1432), `ApprovalCommandDetails` (:1346),
@@ -32,7 +32,7 @@ use std::sync::{LazyLock, RwLock};
 
 use makepad_widgets::*;
 use octos_app_store::approvals::ApprovalState;
-use octos_core::ui_protocol::{
+use octos_ui_protocol::ui_protocol::{
     approval_kinds, approval_scopes, ApprovalDecision, ApprovalId, ApprovalRequestedEvent,
     ApprovalTypedDetails,
 };

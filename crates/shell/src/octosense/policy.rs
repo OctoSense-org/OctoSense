@@ -4,13 +4,15 @@ pub fn requested(flag: &str) -> bool {
 }
 
 /// Select the shell for the build target, including when cross-compiling.
-/// The standalone build has one shell, whatever it runs on.
 pub fn startup_style() -> crate::desktop::DesktopStyle {
-    startup_style_for_os(std::env::consts::OS, crate::MOBILE_ONLY)
+    // Rust reports Linux for OpenHarmony. This phone port starts in iOS style.
+    let os = if cfg!(target_env = "ohos") { "openharmony" } else { std::env::consts::OS };
+    startup_style_for_os(os, crate::MOBILE_ONLY)
 }
 
 fn startup_style_for_os(target_os: &str, mobile_only: bool) -> crate::desktop::DesktopStyle {
     use crate::desktop::DesktopStyle;
+    if target_os == "openharmony" { return DesktopStyle::Ios; }
     if mobile_only { return DesktopStyle::Android; }
     match target_os {
         "android" => DesktopStyle::Android,
@@ -33,7 +35,12 @@ mod tests {
     }
 
     #[test]
-    fn the_standalone_shell_is_android_everywhere() {
+    fn the_openharmony_phone_uses_ios_style() {
+        assert_eq!(startup_style_for_os("openharmony", true), DesktopStyle::Ios);
+    }
+
+    #[test]
+    fn other_standalone_builds_keep_the_android_style() {
         for target_os in ["android", "ios", "macos", "linux", "windows"] {
             assert_eq!(startup_style_for_os(target_os, true), DesktopStyle::Android);
         }

@@ -42,6 +42,19 @@ def stage_entry_ability(project, home, dev_mode):
     target.write_text(source)
 
 
+def stage_portable_module(project):
+    """Use the gallery's system save dialog and compress native libraries."""
+    path = project / 'entry/src/main/module.json5'
+    manifest = read_json5(path)
+    module = manifest['module']
+    module['requestPermissions'] = [
+        entry for entry in module['requestPermissions']
+        if entry['name'] != 'ohos.permission.WRITE_IMAGEVIDEO'
+    ]
+    module['compressNativeLibs'] = True
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+
+
 def stage_app_icons(project, home):
     """Replace the pinned template's application, ability and launch icons."""
     source = home / 'ohos/icons'
@@ -67,6 +80,8 @@ def main():
     p.add_argument('--dev-mode', action='store_true',
                    help='Development test build: --features dev-mode, and launch parameters reach the app '
                         '(test hooks). Needs a separate --bundle-id')
+    p.add_argument('--portable-hap', action='store_true',
+                   help='Compress native libraries and use the system gallery save dialog with a normal profile')
     p.add_argument('--offline', action='store_true')
     args = p.parse_args()
     for name in ('deveco_home', 'signing_config', 'packager'):
@@ -77,14 +92,16 @@ def main():
         p.error('Invalid bundle ID')
     if args.dev_mode and args.bundle_id == 'dev.makepad.octosense':
         p.error('A --dev-mode build takes launch-time test hooks; give it a separate --bundle-id')
-    if args.signing_config.is_relative_to(ROOT):
+    if args.signing_config.is_relative_to(REPO):
         p.error('Keep signing configuration outside the checkout')
     configs = json.loads(args.signing_config.read_text())
-    default = next(c for c in configs if c['name'] == 'default')
+    default = next((c for c in configs if c['name'] == 'default'), None)
+    if default is None:
+        p.error('Signing configuration must contain a "default" entry')
     material = default['material']
     for name in ('profile', 'certpath', 'storeFile'):
         path = Path(material[name]).expanduser().resolve()
-        if not path.is_file() or path.is_relative_to(ROOT):
+        if not path.is_file() or path.is_relative_to(REPO):
             p.error('Signing material must exist outside the checkout')
         material[name] = str(path)
     # A profile authorizes one bundle ID. Do not silently substitute another
@@ -99,6 +116,12 @@ def main():
         p.error('Existing DevEco CMake and cargo-makepad are required')
     subprocess.run(['python3', str(REPO / 'tools/setup.py'), '--check'], cwd=REPO, check=True)
     env = dict(os.environ, OCTOSENSE_WORKSPACE=str(REPO / '.sources'))
+    # OpenHarmony builds a self-contained cdylib (no `-C prefer-dynamic`), so
+    # ThinLTO + low codegen-units + symbol stripping work cleanly and shrink
+    # libmakepad.so while enabling cross-crate inlining across Makepad + shell.
+    env.setdefault('CARGO_PROFILE_RELEASE_LTO', 'thin')
+    env.setdefault('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', '4')
+    env.setdefault('CARGO_PROFILE_RELEASE_STRIP', 'symbols')
     java_home = args.deveco_home / 'jbr/Contents/Home'
     if not (java_home / 'bin/java').is_file():
         p.error('The existing DevEco Java runtime is required')
@@ -125,6 +148,8 @@ def main():
     # keep the floating controls inside its safe area. A release build passes
     # no launch parameters on.
     stage_entry_ability(project, home, args.dev_mode)
+    if args.portable_hap:
+        stage_portable_module(project)
     subprocess.run(['patch', '--batch', '--forward', '-p1', '-i',
                     str(home / 'ohos/keyboard.patch')], cwd=project, check=True)
     app_path = project / 'AppScope/app.json5'
@@ -148,8 +173,9 @@ def main():
     build = read_json5(build_path)
     build['app']['signingConfigs'] = configs
     build['app']['products'][0]['compatibleSdkVersion'] = args.compatible_sdk
-    build_path.write_text(json.dumps(build, indent=2) + '\n')
+    # Set restrictive permissions before writing signing credentials to disk.
     build_path.chmod(0o600)
+    build_path.write_text(json.dumps(build, indent=2) + '\n')
     try:
         subprocess.run(command + ['build'] + cargo_args, cwd=home, env=env, check=True)
     finally:
@@ -157,13 +183,18 @@ def main():
         build['app']['signingConfigs'] = []
         build_path.write_text(json.dumps(build, indent=2) + '\n')
     hap = project / 'entry/build/default/outputs/default/makepad-default-signed.hap'
-    output = ROOT / 'out/home' / (('ohos-validation' if args.remote_port else 'ohos') + ('-dev' if args.dev_mode else ''))
+    variant = 'ohos-validation' if args.remote_port else 'ohos'
+    if args.dev_mode:
+        variant += '-dev'
+    if args.portable_hap:
+        variant += '-portable'
+    output = ROOT / 'out/home' / variant
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(hap, output / 'OctoSenseHome.hap')
     receipt = {
         'schema_version': 1, 'variant': 'ohos', 'bundle_id': args.bundle_id,
         'validation_remote': bool(args.remote_port),
-        'dev_mode': args.dev_mode,
+        'dev_mode': args.dev_mode, 'portable_hap': args.portable_hap,
         'source_revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         'source_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)),
         'packager': str(args.packager),

@@ -121,6 +121,42 @@ pub fn profile_path(core_dir: &Path) -> PathBuf {
     octosense_llm_config::profile::profile_path(core_dir)
 }
 
+/// XDG base directories under an embedded kernel's `home`.
+///
+/// On OpenHarmony the octos core runs in-process (unlike Android, where
+/// `phone_stdio` spawns a child with `HOME=<home>`). Without `XDG_*_HOME`,
+/// `dirs::data_local_dir()` falls back to `$HOME/.local/share` (`/.local/share`
+/// in an OHOS app sandbox), so `octos_llm::vision::snapshot_image` fails with
+/// `EPERM` when `view_image` snapshots an image into `model-media`. Setting
+/// only `XDG_*_HOME` (never `HOME`) keeps [`persons_octos_home`] untouched
+/// while giving `dirs` writable paths under `<home>`.
+#[cfg_attr(not(any(target_env = "ohos", test)), allow(dead_code))]
+pub(crate) fn embedded_xdg_dirs(home: &Path) -> [(&'static str, PathBuf); 4] {
+    [
+        ("XDG_DATA_HOME", home.join(".local").join("share")),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("XDG_STATE_HOME", home.join(".local").join("state")),
+    ]
+}
+
+/// Populate unset, non-absolute, or root-only `XDG_*_HOME` variables from
+/// `home` so in-process `dirs::*` callers (e.g. `octos_llm::vision::snapshot_image`)
+/// write inside the app's private data directory instead of `/.local/share`.
+/// Never modifies `HOME`.
+#[cfg_attr(not(any(target_env = "ohos", test)), allow(dead_code))]
+pub(crate) fn ensure_embedded_xdg_env(home: &Path) {
+    for (key, value) in embedded_xdg_dirs(home) {
+        let usable = std::env::var_os(key).is_some_and(|v| {
+            let p = Path::new(&v);
+            p.is_absolute() && p != Path::new("/")
+        });
+        if !usable {
+            std::env::set_var(key, &value);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +318,46 @@ mod tests {
     #[test]
     fn profile_lives_under_profiles() {
         assert_eq!(profile_path(Path::new("/c")), PathBuf::from("/c/profiles/_main.json"));
+    }
+
+    #[test]
+    fn embedded_xdg_env_sets_missing_or_root_without_touching_home_or_explicit_overrides() {
+        let _g = ENV.lock().unwrap();
+        let keys = ["XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HOME"];
+        let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
+
+        let home = Path::new("/data/storage/el2/base/haps/entry/files/octos-home");
+        std::env::set_var("HOME", "/");
+        std::env::remove_var("XDG_DATA_HOME");
+        std::env::set_var("XDG_CACHE_HOME", "/");
+        std::env::set_var("XDG_CONFIG_HOME", "relative/config");
+        std::env::set_var("XDG_STATE_HOME", "/custom/state");
+
+        ensure_embedded_xdg_env(home);
+
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(std::ffi::OsStr::new("/")));
+        assert_eq!(
+            std::env::var_os("XDG_DATA_HOME"),
+            Some(home.join(".local/share").into_os_string())
+        );
+        assert_eq!(
+            std::env::var_os("XDG_CACHE_HOME"),
+            Some(home.join(".cache").into_os_string())
+        );
+        assert_eq!(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            Some(home.join(".config").into_os_string())
+        );
+        assert_eq!(
+            std::env::var_os("XDG_STATE_HOME").as_deref(),
+            Some(std::ffi::OsStr::new("/custom/state"))
+        );
+
+        for (k, v) in saved {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 }

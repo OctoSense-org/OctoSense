@@ -1,0 +1,163 @@
+diff --git a/platform/src/os/linux/open_harmony/oh_callbacks.rs b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+index 12d4623cb..8d23cb10a 100644
+--- a/platform/src/os/linux/open_harmony/oh_callbacks.rs
++++ b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+@@ -7,7 +7,6 @@
+ use ohos_sys::xcomponent::{
+     OH_NativeXComponent, OH_NativeXComponent_Callback, OH_NativeXComponent_GetTouchEvent,
+     OH_NativeXComponent_GetXComponentSize, OH_NativeXComponent_RegisterCallback,
+-    OH_NativeXComponent_GetTouchPointToolType, OH_NativeXComponent_TouchPointToolType,
+     OH_NativeXComponent_TouchEvent, OH_NativeXComponent_TouchEventType,
+ };
+ use std::cell::Cell;
+@@ -75,6 +74,48 @@ pub fn set_local_touchscreens(ids: Vec<i32>) -> napi_ohos::Result<()> {
+     Ok(())
+ }
+ 
++// ArkUI's top-level TouchEvent carries the input manager's device ID. The
++// OH7 XComponent ABI copies an unpopulated per-point field for that ID.
++static ARKUI_TOUCH_EDGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++#[napi]
++pub fn use_arkui_touch_edges(enabled: bool) {
++    ARKUI_TOUCH_EDGES.store(enabled, std::sync::atomic::Ordering::Release);
++}
++
++#[napi]
++pub fn dispatch_arkui_touch_edge(
++    down: bool, id: i32, x_px: f64, y_px: f64, timestamp_ns: f64,
++    pressure: f64, device_id: i32, single_screen_finger: bool,
++) {
++    if !ARKUI_TOUCH_EDGES.load(std::sync::atomic::Ordering::Acquire) || id < 0 {
++        return;
++    }
++    let trusted = single_screen_finger && device_id >= 0
++        && LOCAL_TOUCHSCREENS.lock().unwrap().contains(&device_id);
++    if down {
++        use std::sync::atomic::{AtomicBool, Ordering};
++        static SEEN_LOCAL: AtomicBool = AtomicBool::new(false);
++        static SEEN_OTHER: AtomicBool = AtomicBool::new(false);
++        let seen = if trusted { &SEEN_LOCAL } else { &SEEN_OTHER };
++        if !seen.swap(true, Ordering::Relaxed) {
++            crate::log!("ohos: ArkUI touch edge, verified local finger: {trusted}");
++        }
++    }
++    let touch = TouchPoint {
++        state: if down { TouchState::Start } else { TouchState::Stop },
++        abs: dvec2(x_px, y_px),
++        time: timestamp_ns / 1_000_000_000.0,
++        uid: id as u64,
++        rotation_angle: 0.0,
++        force: pressure,
++        radius: dvec2(1.0, 1.0),
++        handled: Cell::new(Area::Empty),
++        sweep_lock: Cell::new(Area::Empty),
++    };
++    send_from_ohos_message(FromOhosMessage::Touch(vec![touch], trusted));
++}
++
+ #[napi]
+ pub fn handle_insert_text_event(text: String) -> napi_ohos::Result<()> {
+     let e = TextInputEvent {
+@@ -211,24 +252,14 @@ extern "C" fn on_dispatch_touch_event_cb(component: *mut OH_NativeXComponent, wi
+     if touch_event.numPoints == 0 || touch_event.numPoints as usize > touch_event.touchPoints.len() {
+         return;
+     }
+-    // Only a finger on an OS-identified, local physical touchscreen may
+-    // approve. Simulated UI and Studio events never acquire this guard.
+-    let mut tool = OH_NativeXComponent_TouchPointToolType::OH_NATIVEXCOMPONENT_TOOL_TYPE_UNKNOWN;
+-    let mut source = 0i32;
+-    extern "C" {
+-        fn OH_NativeXComponent_GetTouchEventSourceType(
+-            component: *mut OH_NativeXComponent, point_id: i32, source: *mut i32,
+-        ) -> i32;
++    // The matching ArkUI callback delivers these transitions once. Moves
++    // stay on the native path. Older templates still receive every event.
++    if ARKUI_TOUCH_EDGES.load(std::sync::atomic::Ordering::Acquire)
++        && matches!(touch_event.type_, OH_NativeXComponent_TouchEventType::OH_NATIVEXCOMPONENT_DOWN
++            | OH_NativeXComponent_TouchEventType::OH_NATIVEXCOMPONENT_UP)
++    {
++        return;
+     }
+-    let trusted = touch_event.numPoints == 1
+-        && matches!(touch_event.type_,
+-            OH_NativeXComponent_TouchEventType::OH_NATIVEXCOMPONENT_DOWN |
+-            OH_NativeXComponent_TouchEventType::OH_NATIVEXCOMPONENT_UP)
+-        && i32::try_from(touch_event.deviceId).ok().is_some_and(|id| LOCAL_TOUCHSCREENS.lock().unwrap().contains(&id))
+-        && unsafe { OH_NativeXComponent_GetTouchEventSourceType(component, touch_event.id, &mut source) } == 0
+-        && source == 2 // OH_NATIVEXCOMPONENT_SOURCE_TYPE_TOUCHSCREEN
+-        && unsafe { OH_NativeXComponent_GetTouchPointToolType(component, 0, &mut tool) } == 0
+-        && tool == OH_NativeXComponent_TouchPointToolType::OH_NATIVEXCOMPONENT_TOOL_TYPE_FINGER;
+     let mut touches = Vec::with_capacity(touch_event.numPoints as usize);
+     for idx in 0..touch_event.numPoints {
+         let point = &(touch_event.touchPoints[idx as usize]);
+@@ -257,7 +288,7 @@ fn OH_NativeXComponent_GetTouchEventSourceType(
+             sweep_lock: Cell::new(Area::Empty),
+         })
+     }
+-    send_from_ohos_message(FromOhosMessage::Touch(touches, trusted));
++    send_from_ohos_message(FromOhosMessage::Touch(touches, false));
+     //crate::log!("OnDispatchTouchEventCallBack");
+ }
+ 
+diff --git a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+index 09d828d6c..2f19cb9f1 100644
+--- a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
++++ b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+@@ -16,6 +16,9 @@ export interface MakepadXComponentInterface{
+   handleInsertTextEvent(text:String):void;
+   handleDeleteLeftEvent(length: number):void;
+   handleKeyboardStatus(isOpen:boolean, keyboardHeight:number):void;
++  useArkuiTouchEdges(enabled: boolean): void;
++  dispatchArkuiTouchEdge(down: boolean, id: number, xPx: number, yPx: number,
++    timestampNs: number, pressure: number, deviceId: number, singleScreenFinger: boolean): void;
+   setLocalTouchscreens(ids: number[]): void;
+   handlePermissionResult(permission: string, granted: boolean, canRetry: boolean): void;
+   handleAvoidArea(top: number, right: number, bottom: number, left: number): void;
+diff --git a/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets b/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
+index 535cdf840..6fbc94c1a 100644
+--- a/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
++++ b/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
+@@ -30,6 +30,18 @@ struct Index {
+     }).catch(() => { /* Unknown devices cannot authorize an approval. */ });
+   }
+ 
++  private sendTouchEdge(event: TouchEvent): void {
++    if (event.type !== TouchType.Down && event.type !== TouchType.Up) { return; }
++    const ui = this.getUIContext();
++    for (const point of event.changedTouches) {
++      const singleFinger = event.source === SourceType.TouchScreen && event.sourceTool === SourceTool.Finger
++        && event.changedTouches.length === 1 && event.touches.every((p: TouchObject) => p.id === point.id);
++      this.xComponentContext?.dispatchArkuiTouchEdge(event.type === TouchType.Down, point.id,
++        ui.vp2px(point.x), ui.vp2px(point.y), event.timestamp, point.pressure ?? event.pressure,
++        event.deviceId ?? -1, singleFinger);
++    }
++  }
++
+   build() {
+     Row() {
+       Column() {
+@@ -39,6 +51,7 @@ struct Index {
+             this.xComponentContext = xComponentContext as MakepadXComponentInterface;
+             ArkGlue.getInstance().xComponentContext = this.xComponentContext;
+             ArkGlue.getInstance().pushAvoidArea();
++            this.xComponentContext.useArkuiTouchEdges(true);
+             try {
+               inputDevice.on('change', this.devicesChanged);
+               this.refreshTouchscreens();
+@@ -47,11 +60,15 @@ struct Index {
+           })
+           .onDestroy(() => {
+             ++this.deviceGeneration;
++            this.xComponentContext?.useArkuiTouchEdges(false);
+             this.xComponentContext?.setLocalTouchscreens([]);
+             try { inputDevice.off('change', this.devicesChanged); } catch (_) {}
+             this.xComponentContext = undefined;
+           })
+       }
++      // The native-library XComponent reserves its own touch callback for the NDK.
++      // Its enclosing column receives the original bubbling ArkUI TouchEvent.
++      .onTouch((event: TouchEvent) => { this.sendTouchEdge(event); })
+       .width('100%')
+     }
+     .height('100%')

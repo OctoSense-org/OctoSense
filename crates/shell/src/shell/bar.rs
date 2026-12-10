@@ -141,7 +141,7 @@ pub struct BarData {
     pub time_box: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u32,
     pub charging: bool,
@@ -389,7 +389,7 @@ fn local_utc_offset_secs() -> Option<i64> {
 /// every hosted tile, freezing all child apps in visible hiccups (the
 /// "0.5s of nothing while dragging" report; a `sample` showed 614/1646
 /// main-thread samples inside update_status, 326 in sample_volume).
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct SampledStatus {
     pub volume: Option<u32>,
     pub muted: bool,
@@ -425,6 +425,7 @@ pub fn start_status_sampler(
         move || {
             let mut round: u32 = 0;
             let mut status = SampledStatus::default();
+            let mut last_sent: Option<SampledStatus> = None;
             let wait = CancellationToken::new();
             // System Profiler can be slow or wait on a hardware service. Keep
             // that read off the clock/status worker as well as off the UI.
@@ -471,10 +472,13 @@ pub fn start_status_sampler(
                     }
                     status.mac_dark = sample_mac_dark();
                 }
-                if tx.send(status.clone()).is_err() {
-                    break;
+                if last_sent.as_ref() != Some(&status) {
+                    if tx.send(status.clone()).is_err() {
+                        break;
+                    }
+                    last_sent = Some(status.clone());
+                    SignalToUI::set_ui_signal();
                 }
-                SignalToUI::set_ui_signal();
                 round = round.wrapping_add(1);
                 let _ = wait.wait_until(makepad_widgets::Cx::monotonic_now() + 1.0);
             }

@@ -16,6 +16,9 @@ pub const MAX_FILES: usize = 128;
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FILE_BYTES: usize = 512 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+/// Profile id stamping bundles installed explicitly by the person inside the
+/// trusted OctoSense Studio app (Creator Sandbox, ADR 0016 §2).
+pub const CREATOR_TAG_PROFILE: &str = "studio-creator-sandbox";
 static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Identity comes from broker/session stamping, never tool arguments.
@@ -52,8 +55,9 @@ pub struct Bundle {
 }
 impl Bundle {
     pub fn valid(&self) -> bool {
-        crate::dev_mode::tag_valid(&self.dev_tag)
-            && crate::dev_mode::grants_all(super::app_of_peer(&self.owner.app))
+        self.dev_tag.profile_id == CREATOR_TAG_PROFILE
+            || (crate::dev_mode::tag_valid(&self.dev_tag)
+                && crate::dev_mode::grants_all(super::app_of_peer(&self.owner.app)))
     }
     pub fn summary(&self) -> Value {
         json!({"app_id":self.id,"name":self.name,"version":self.version,
@@ -202,6 +206,7 @@ fn admit_snapshot(
     if written.contains("{{assets}}") || source.contains("http_resource(") || source.contains("://") {
         return Err("this Studio release accepts offline, resource-free script screens: no {{assets}}, http_resource( or URL in main.splash; local launcher artwork may still ship in the bundle".into());
     }
+    lint_splash_source(&written)?;
     if expected.is_none() {
         std::fs::write(&manifest_path, &text).map_err(|e| e.to_string())?;
     }
@@ -219,6 +224,183 @@ fn admit_snapshot(
     })
 }
 
+/// Fast static pre-eval lint on `main.splash` so common non-Splash syntax
+/// mistakes and GLSL shader-variable errors fail immediately at
+/// `studio.bundle_check` with an actionable error instead of rendering an
+/// empty screen or failing fragment shader compilation at preview time.
+fn lint_splash_source(source: &str) -> Result<(), String> {
+    // Strip comments and string literal contents while preserving newlines and
+    // punctuation so line numbers and brace depth remain exact.
+    let mut code = String::with_capacity(source.len());
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    let mut line: usize = 1;
+    let mut open_line: usize = 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                    code.push('\n');
+                }
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                return Err("main.splash: unterminated /* block comment".into());
+            }
+            continue;
+        }
+        if b == b'"' {
+            code.push('"');
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'\n' {
+                        line += 1;
+                        code.push('\n');
+                    }
+                    i += 2;
+                    continue;
+                }
+                if c == b'\n' {
+                    line += 1;
+                    code.push('\n');
+                }
+                i += 1;
+                if c == b'"' {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                return Err(format!("main.splash: unterminated string literal near line {line}"));
+            }
+            code.push('"');
+            continue;
+        }
+        if b == b'\n' {
+            line += 1;
+        } else if b == b'{' {
+            if depth == 0 {
+                open_line = line;
+            }
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth < 0 {
+                return Err(format!(
+                    "main.splash: unexpected closing '}}' on line {line}"
+                ));
+            }
+        }
+        code.push(b as char);
+        i += 1;
+    }
+    if depth != 0 {
+        return Err(format!(
+            "main.splash: unclosed '{{' (missing {depth} closing '}}', started near line {open_line})"
+        ));
+    }
+
+    // Reject obvious SwiftUI / JS / HTML hallucinations before GPU eval.
+    for (idx, raw_line) in code.lines().enumerate() {
+        let trimmed = raw_line.trim_start();
+        for keyword in ["import ", "export ", "struct ", "function ", "class "] {
+            if trimmed.starts_with(keyword) {
+                return Err(format!(
+                    "main.splash:{}: '{}' is not valid Splash syntax; see the app-studio skill's reference.md",
+                    idx + 1,
+                    keyword.trim()
+                ));
+            }
+        }
+        for bad in ["VStack", "HStack", "ZStack", ".padding(", ".frame(", "<!DOCTYPE", "<div"] {
+            if raw_line.contains(bad) {
+                return Err(format!(
+                    "main.splash:{}: '{}' is not Splash (use View/SolidView/RoundedView with flow/padding properties); see reference.md",
+                    idx + 1,
+                    bad
+                ));
+            }
+        }
+    }
+
+    // Inside GLSL `pixel: fn(...) { ... }` shader bodies, direct references to
+    // Splash script variables (not bound via `uniform(...)` on `self.*`) fail
+    // fragment shader compilation with `Undeclared variable`.
+    let mut scan = code.as_str();
+    while let Some(pos) = scan.find("pixel:") {
+        let after = scan[pos + "pixel:".len()..].trim_start();
+        if let Some(after_fn) = after.strip_prefix("fn") {
+            let after_fn = after_fn.trim_start();
+            if after_fn.starts_with('(') {
+                if let Some(body_start) = after_fn.find('{') {
+                    let body = &after_fn[body_start + 1..];
+                    let mut d = 1i32;
+                    let mut end = body.len();
+                    for (idx, ch) in body.char_indices() {
+                        match ch {
+                            '{' => d += 1,
+                            '}' => {
+                                d -= 1;
+                                if d == 0 {
+                                    end = idx;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let shader_body = &body[..end];
+                    for forbidden in ["ui_apple", "ui_light", "ui_dark", "ui_desk", "ui_mac", "theme"] {
+                        if has_bare_ident(shader_body, forbidden) {
+                            return Err(format!(
+                                "main.splash: pixel: fn() shader references Splash script variable '{forbidden}' directly (causes GLSL Undeclared variable); hoist it to a uniform(...) field on draw_bg and read self.<field>, or use RoundedView/SolidView"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        scan = &scan[pos + "pixel:".len()..];
+    }
+    Ok(())
+}
+
+/// Returns true when `ident` appears as a standalone identifier not preceded
+/// by `.` (so `self.ui_apple` is allowed as a uniform field, while bare
+/// `ui_apple` or `theme.ui_apple` is caught).
+fn has_bare_ident(text: &str, ident: &str) -> bool {
+    let bytes = text.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(ident) {
+        let start = offset + rel;
+        let end = start + ident.len();
+        let before_ok = start == 0 || (!is_ident(bytes[start - 1]) && bytes[start - 1] != b'.');
+        let after_ok = end == bytes.len() || !is_ident(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     owner: Owner,
@@ -227,6 +409,8 @@ struct Receipt {
     snapshot: String,
     digest: String,
     manifest: String,
+    #[serde(default)]
+    creator: bool,
 }
 /// Commit only host-owned, already-admitted bytes. Existing data remains for
 /// an update by the same owner; a different conversation cannot take its id.
@@ -279,6 +463,7 @@ pub fn install(bundle: &Arc<Bundle>) -> Result<Value, String> {
         digest: bundle.digest.clone(),
         manifest: std::fs::read_to_string(bundle.root.join("manifest.json"))
             .map_err(|e| e.to_string())?,
+        creator: bundle.dev_tag.profile_id == CREATOR_TAG_PROFILE,
     };
     let temp = receipts.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     use std::io::Write;
@@ -324,10 +509,11 @@ fn reap_dead_receipts(receipts: &Path, root: &Path) -> Result<usize, String> {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let alive = receipt.as_ref().is_some_and(|r| {
-            crate::dev_mode::tag_valid(&DevTag {
-                profile_id: r.profile_id.clone(),
-                since: r.since,
-            })
+            r.creator
+                || crate::dev_mode::tag_valid(&DevTag {
+                    profile_id: r.profile_id.clone(),
+                    since: r.since,
+                })
         });
         if alive {
             live += 1;
@@ -359,8 +545,9 @@ pub fn installed(id: &str, owner: Option<&Owner>) -> Result<Arc<Bundle>, String>
         profile_id: receipt.profile_id,
         since: receipt.since,
     };
-    if !crate::dev_mode::tag_valid(&tag)
-        || !crate::dev_mode::grants_all(super::app_of_peer(&receipt.owner.app))
+    if !receipt.creator
+        && (!crate::dev_mode::tag_valid(&tag)
+            || !crate::dev_mode::grants_all(super::app_of_peer(&receipt.owner.app)))
     {
         return Err("developer grant expired".into());
     }
@@ -487,6 +674,86 @@ pub fn uninstall(id: &str, owner: &Owner) -> Result<Value, String> {
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn generation() -> u64 {
     GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn creator_owner() -> Owner {
+    Owner {
+        app: "studio".to_string(),
+        account: None,
+        session: "creator-local".to_string(),
+        context: None,
+    }
+}
+
+fn creator_tag() -> DevTag {
+    DevTag {
+        profile_id: CREATOR_TAG_PROFILE.to_string(),
+        since: 0,
+    }
+}
+
+fn copy_creator_files(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
+    let mut files = 0usize;
+    let mut bytes = 0usize;
+    let entries = std::fs::read_dir(src_dir).map_err(|e| format!("read bundle dir: {e}"))?;
+    for entry in entries.flatten() {
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            continue;
+        }
+        files += 1;
+        if files > MAX_FILES {
+            return Err("bundle exceeds file limit".into());
+        }
+        let size = meta.len() as usize;
+        if size > MAX_FILE_BYTES {
+            return Err("file exceeds 512 KiB studio limit".into());
+        }
+        bytes = bytes.saturating_add(size);
+        if bytes > MAX_BYTES {
+            return Err("bundle exceeds 2 MiB studio limit".into());
+        }
+        std::fs::copy(entry.path(), dst_dir.join(entry.file_name())).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Validate a creator project source directory using the exact Studio admission
+/// and Splash lint pipeline without retaining the staged copy.
+pub fn check_creator_dir(src_dir: &Path) -> Result<Value, String> {
+    let snapshots = private_child(&base()?, "bundles")?;
+    let root = snapshots.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let res = (|| {
+        copy_creator_files(src_dir, &root)?;
+        let bundle = admit_snapshot(root.clone(), creator_owner(), creator_tag(), None)?;
+        Ok(bundle.summary())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    res
+}
+
+/// Stage, admit, and persistently install a creator project built inside
+/// OctoSense Studio under Creator Sandbox (ADR 0016 §2).
+pub fn install_creator_dir(src_dir: &Path) -> Result<Value, String> {
+    let snapshots = private_child(&base()?, "bundles")?;
+    let root = snapshots.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let bundle = match (|| {
+        copy_creator_files(src_dir, &root)?;
+        admit_snapshot(root.clone(), creator_owner(), creator_tag(), None).map(Arc::new)
+    })() {
+        Ok(b) => b,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&root);
+            return Err(err);
+        }
+    };
+    let mut out = install(&bundle)?;
+    out["id"] = json!(bundle.id);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    makepad_widgets::makepad_platform::SignalToUI::set_ui_signal();
+    Ok(out)
 }
 fn owner_key(owner: &Owner) -> String {
     serde_json::to_string(owner).expect("owner serializes")
@@ -960,6 +1227,7 @@ mod tests {
             snapshot: snapshot.clone(),
             digest: "d".repeat(64),
             manifest: "{}".into(),
+            creator: false,
         };
         std::fs::write(receipts.join("dev.studio.old.json"), serde_json::to_vec(&dead).unwrap()).unwrap();
         std::fs::write(receipts.join("notes.txt"), b"kept").unwrap();
@@ -1042,6 +1310,7 @@ mod tests {
             snapshot: snapshot.clone(),
             digest: "d".repeat(64),
             manifest: "{}".into(),
+            creator: false,
         };
         std::fs::write(receipts.join("dev.studio.planner.json"), serde_json::to_vec(&receipt).unwrap()).unwrap();
         let data = claim_data(&root, "dev.studio.planner", &owner()).unwrap();
@@ -1113,6 +1382,58 @@ mod tests {
         b = a.clone();
         b.session = "different-peer".into();
         assert_ne!(owner_key(&a), owner_key(&b));
+    }
+
+    #[test]
+    fn pre_eval_lint_catches_unbalanced_braces_non_splash_syntax_and_shader_vars() {
+        let home = crate::app_storage::tests::Scratch::new("studio-lint");
+        for (name, bad_source, needle) in [
+            ("unbalanced", "SolidView{Label{text: \"hi\"}", "unclosed '{'"),
+            ("swiftui", "struct ContentView { VStack { Label{text: \"x\"} } }", "struct"),
+            ("modifier", "SolidView{Label{text: \"x\"}.padding(8)}", ".padding("),
+            (
+                "shader_var",
+                "View{show_bg: true draw_bg +: { pixel: fn() { let r = if ui_apple { 12.0 } else { 4.0 }\n return #x007aff } }}",
+                "uniform(",
+            ),
+            (
+                "shader_theme",
+                "View{show_bg: true draw_bg +: { pixel: fn() { return theme.color_bg_app } }}",
+                "uniform(",
+            ),
+        ] {
+            let dir = home.0.join(name);
+            fixture(&dir, |_| {});
+            std::fs::write(dir.join("main.splash"), bad_source).unwrap();
+            let err = admit_snapshot(dir, owner(), tag(), None)
+                .err()
+                .expect("bad source must be refused");
+            assert!(err.contains(needle), "{name}: expected '{needle}' in '{err}'");
+        }
+
+        // Valid Splash using uniform(...) and self.ui_apple inside pixel: fn(),
+        // plus braces and SwiftUI words inside string literals, must pass!
+        let good = home.0.join("good_shader");
+        fixture(&good, |_| {});
+        std::fs::write(
+            good.join("main.splash"),
+            r#"
+let ui_apple = try { theme.ui_apple == true } catch { false }
+let note = "VStack { struct import .padding(8) }"
+View{show_bg: true draw_bg +: {
+    r: uniform(if ui_apple { 14.0 } else { 8.0 })
+    ui_apple: uniform(1.0)
+    pixel: fn() {
+        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+        sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.r * self.ui_apple)
+        sdf.fill(#x007aff)
+        return sdf.result
+    }
+}}
+"#,
+        )
+        .unwrap();
+        admit_snapshot(good, owner(), tag(), None).unwrap();
     }
 }
 

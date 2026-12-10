@@ -359,11 +359,9 @@ impl PhoneSurface {
         let Some(group) = groups.get(name) else { return };
         let members = group.present(available);
         let r = slot.rect;
-        let ios = style == DesktopStyle::Ios;
-        let face = self.theme_face(if dark { rgb(30, 32, 46) } else if ios { rgb(246, 247, 252) } else { rgb(255, 251, 255) });
-        let ink = self.theme_ink(if dark { rgb(240, 240, 248) } else { rgb(28, 27, 36) });
+        let ink = self.theme_ink(if dark { rgb(245, 245, 247) } else { rgb(28, 28, 30) });
         let pressed = self.pressed_hit() == Some(&PhoneHit::Group(name.to_string()));
-        self.rounded(cx, r, TILE_RADIUS as f32, alpha(face, (if pressed { 0.95 } else { 0.82 }) * opacity));
+        self.draw_card_surface(cx, r, style, dark, pressed, opacity);
         let mosaic = (r.size.y - 20.0).clamp(24.0, 64.0);
         let mx = r.pos.x + 14.0;
         let my = r.pos.y + (r.size.y - mosaic) * 0.5;

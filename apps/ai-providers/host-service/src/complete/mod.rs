@@ -69,6 +69,7 @@ use std::time::Duration;
 pub mod ledger;
 pub mod media;
 pub mod schema;
+pub mod transcribe;
 pub mod wire;
 
 use ledger::{Budget, Ledger, Limits, Refused};
@@ -502,6 +503,29 @@ impl ModelHost {
     /// Change one app's limits (a Settings page).
     pub fn set_limits(&self, app: &str, limits: Limits) {
         self.ledger.lock().unwrap().set_limits(app, limits)
+    }
+
+    /// Whether a configured provider supports speech-to-text transcription.
+    pub fn can_transcribe(&self) -> bool {
+        let Some(p) = &self.providers else {
+            return false;
+        };
+        p.candidates()
+            .ok()
+            .is_some_and(|c| transcribe::select_route(&c).is_ok())
+    }
+
+    /// Transcribe mono PCM WAV audio via the user's configured OpenAI route
+    /// (`gpt-transcribe`), blocking on a worker thread.
+    pub fn transcribe_audio(&self, wav: &[u8], prompt: Option<&str>) -> Result<String, Refusal> {
+        let candidates = match &self.providers {
+            Some(p) => p.candidates().map_err(|e| Refusal {
+                detail: Some(e),
+                ..Refusal::new(Code::NoProvider, "The AI providers could not be read.")
+            })?,
+            None => Vec::new(),
+        };
+        transcribe::run(&candidates, wav, prompt, &transcribe::HttpBinary)
     }
 
     /// One call for `app`, blocking (run it off the UI thread). The caller

@@ -242,9 +242,11 @@ shell registers the skills once at startup (`skills::set_managed`, from
 `launch::prepare` syncs them (`skills::sync`) into the skills dir octos reads
 for the `_main` profile:
 
-- **Where.** `<core_dir>/profiles/_main/data/skills/<name>/`: the profile's
-  data dir, or `<data_dir>/skills` when `_main.json` names an absolute
-  `data_dir`, as octos's `ProfileStore::resolve_data_dir` does. When the
+- **Where.** `<core_dir>/profiles/_main/data/skills/<name>/` (or `<data_dir>/skills`
+  when `_main.json` names an absolute `data_dir`, as octos's
+  `ProfileStore::resolve_data_dir` does), and `<core_dir>/skills/<name>/` on
+  OpenHarmony where the embedded in-process core (`octos_cli::embedded::serve_io`)
+  uses `<core_dir>` directly as `profile_data_dir`. When the
   profile runtime bootstraps, octos lists each skill's name, description and
   `SKILL.md` location in the profile's system prompt (`## Available
   Skills`), so every session of `_main`, app agents' included, sees the

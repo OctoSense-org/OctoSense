@@ -162,12 +162,13 @@ octosense-app-contract = "1.12"
 # keeps its peer/input, and #2645, Bing News's Chinese results).
 # Move octos-core, octos-cli and octos-research together; the Android kernel
 # artifact (liboctos.so) is built from this same revision.
-octos-core = { git = "https://github.com/octos-org/octos.git", rev = "b0759a57719fd35b3a2da1c5d969bc67538ed516" }
-octos-cli = { git = "https://github.com/octos-org/octos.git", rev = "b0759a57719fd35b3a2da1c5d969bc67538ed516", default-features = false }
+octos-core = { git = "https://github.com/octos-org/octos.git", rev = "e043308a13e7a222a423fa20e230460c776ed002" }
+octos-ui-protocol = { git = "https://github.com/octos-org/octos.git", rev = "e043308a13e7a222a423fa20e230460c776ed002" }
+octos-cli = { git = "https://github.com/octos-org/octos.git", rev = "e043308a13e7a222a423fa20e230460c776ed002", default-features = false }
 # The research engine (the metasearch, the SSRF-safe polite reader and the
 # toolbox scope) for the toolbox's `octos-engine` feature. Same source and
 # revision as above.
-octos-research = { git = "https://github.com/octos-org/octos.git", rev = "b0759a57719fd35b3a2da1c5d969bc67538ed516", default-features = false }
+octos-research = { git = "https://github.com/octos-org/octos.git", rev = "e043308a13e7a222a423fa20e230460c776ed002", default-features = false }
 # --- AppCard's inline renderers.
 streaming-markdown-kit = { git = "https://github.com/Project-Robius-China/streaming-markdown-kit.git", branch = "main" }
 makepad-diagram-kit = { git = "https://github.com/Project-Robius-China/makepad-diagram-kit.git", branch = "main" }
@@ -446,6 +447,10 @@ octosense-llm-config = { path = "apps/ai-providers/config" }
 # Keep the contract identical to the pinned SDK for this release candidate.
 octosense-app-contract = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "63f73c25978fbb6f843e8ebc4a9339e053670d6d" }
 nix = { git = "https://github.com/octos-org/octos.git", rev = "18fcd3f16e527d2b601d7ae244f056fb711bb6b8" }
+# HarmonyOS's app seccomp filter kills processes calling `openat2` (syscall 437)
+# with SIGSYS, just like Android. Route `target_env = "ohos"` through
+# cap-primitives' built-in Android manual-open / statat fallbacks.
+cap-primitives = { path = "vendor/cap-primitives" }
 
 # pdfcraft's bootstrap PDF stack: its workspace patches these five
 # crates.io crates with hardened vendor/ copies (hayro render and

@@ -57,8 +57,11 @@ one place only. Prompts and text are UTF-8 bytes for input limits.
 
 Image sizes are `512x512`, `1024x1024` (default), `1536x1024`, and
 `1024x1536`. The OpenAI route rejects `512x512` and `seed` before submission;
-the MiniMax route supports both. Only one image per request is supported.
-Generated PNG/JPEG dimensions must match the request. Audio output is MP3;
+the Gemini route rejects `seed` before submission; the MiniMax route supports
+both. Only one image per request is supported. Generated PNG/JPEG dimensions
+must match the request on OpenAI and MiniMax, and must match the requested
+orientation (aspect ratio `1:1`, `3:2`, or `2:3`) on Gemini, which returns its
+actual decoded pixel dimensions. Audio output is MP3;
 apps should disclose that the voice is AI-generated. Duration is omitted
 when the provider does not report it; the host does not invent a value.
 Embeddings must be finite numeric vectors with consistent dimensions, at
@@ -78,7 +81,8 @@ been accepted. Correct the configuration or request before submitting again.
 
 | Configured family | Host-selected media models |
 | --- | --- |
-| OpenAI | Image: `gpt-image-1-mini` / `gpt-image-1`; speech: `gpt-4o-mini-tts`; embeddings: `text-embedding-3-small` / `text-embedding-3-large` |
+| OpenAI | Image: `gpt-image-2.6-flare` (`medium`) / `gpt-image-2.6-sunburst` (`high`); speech: `gpt-4o-mini-tts`; embeddings: `text-embedding-3-small` / `text-embedding-3-large` |
+| Google Gemini | Image: `gemini-2.5-flash-image` / `gemini-3-pro-image-preview` |
 | MiniMax / MiniMax CN | Image: `image-01`; speech: `speech-2.8-turbo` / `speech-2.8-hd`; video: `MiniMax-H3` |
 | OpenAI-compatible / llama-server / LM Studio | Embeddings only when the operator explicitly configured a `text-embedding-*` model on an HTTPS route with a credential |
 
@@ -182,6 +186,7 @@ and bounded concurrency. It does not substitute for provider entitlement or
 real-device rendering acceptance.
 
 Protocol sources: [OpenAI images](https://developers.openai.com/api/reference/resources/images/methods/generate),
+[Gemini image generation](https://ai.google.dev/gemini-api/docs/image-generation),
 [OpenAI speech](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create),
 [OpenAI embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create),
 [MiniMax's image adapter](https://github.com/MiniMax-AI/cli/blob/main/src/sdk/image/index.ts),

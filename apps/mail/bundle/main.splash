@@ -12,23 +12,27 @@ let ui_desk = try { theme.ui_pointer == true } catch { false }
 // edge, its toolbar is 52 points tall, and the lights sit over the leading 84 points
 // of the toolbar, or over the top of a sidebar. Other desktops keep a title bar.
 let ui_unified = ui_desk && try { theme.ui_unified == true } catch { false }
+// Both macOS desktop and iOS phone share Apple HIG semantic colors and visual
+// polish; `ui_desk` still governs pointer vs touch metrics and layouts.
+let ui_apple = try { theme.ui_apple == true } catch { false }
 fn ui_by(touch, desk){ if ui_desk { desk } else { touch } }
 let ui_ink = theme.color_text
 let ui_page = theme.color_bg_app
 let ui_light = dot(ui_ink, #x36b61200) < 0.5
-let ui_surface = if ui_light { #xffffff } else { mix(ui_page, ui_ink, ui_by(0.06, 0.07)) }
-let ui_field = if ui_desk && ui_light { #xffffff } else { mix(ui_page, ui_ink, ui_by(0.075, 0.07)) }
+let ui_surface = if ui_light { #xffffff } else if ui_apple && !ui_desk { #x1c1c1e } else { mix(ui_page, ui_ink, ui_by(0.06, 0.07)) }
+let ui_field = if (ui_desk || ui_apple) && ui_light { #xffffff } else if ui_apple && !ui_desk { #x2c2c2e } else { mix(ui_page, ui_ink, ui_by(0.075, 0.07)) }
 let ui_hover = mix(ui_page, ui_ink, ui_by(0.12, 0.07))
-let ui_border = mix(ui_page, ui_ink, ui_by(0.22, 0.14))
-let ui_muted = mix(ui_ink, ui_page, ui_by(0.24, 0.26))
+let ui_border = if ui_apple && !ui_desk { if ui_light { #xd1d1d6 } else { #x38383a } } else { mix(ui_page, ui_ink, ui_by(0.22, 0.14)) }
+let ui_muted = if ui_apple && !ui_desk { if ui_light { #x6c6c70 } else { #x98989f } } else { mix(ui_ink, ui_page, ui_by(0.24, 0.26)) }
 // The Mac's system colours where the page is a Mac's, near white or near black;
-// a retro style's mid-gray page keeps text that is mostly ink.
+// a retro style's mid-gray page keeps text that is mostly ink. iOS phone shares
+// the Apple HIG semantic palette while keeping touch metrics.
 let ui_lum = dot(ui_page, #x36b61200)
 let ui_mac = ui_desk && (ui_lum > 0.86 || ui_lum < 0.25)
-let ui_link = if ui_mac { if ui_light { #x0060c0 } else { #x6cb8ff } } else { mix(ui_ink, #x356bce, 0.25) }
-let ui_primary = ui_by(#x285cd6, #x0071e3)
-let ui_success = if ui_mac { if ui_light { #x1a7030 } else { #x30d158 } } else { mix(ui_ink, #x28a55b, 0.20) }
-let ui_danger = if ui_mac { if ui_light { #xc70012 } else { #xffa097 } } else { mix(ui_ink, #xe13b53, 0.20) }
+let ui_link = if ui_mac { if ui_light { #x0060c0 } else { #x6cb8ff } } else if ui_apple { if ui_light { #x007aff } else { #x0a84ff } } else { mix(ui_ink, #x356bce, 0.25) }
+let ui_primary = if ui_desk { #x0071e3 } else if ui_apple { if ui_light { #x007aff } else { #x0a84ff } } else { #x285cd6 }
+let ui_success = if ui_mac { if ui_light { #x1a7030 } else { #x30d158 } } else if ui_apple { if ui_light { #x248a3d } else { #x30d158 } } else { mix(ui_ink, #x28a55b, 0.20) }
+let ui_danger = if ui_mac { if ui_light { #xc70012 } else { #xffa097 } } else if ui_apple { if ui_light { #xd70015 } else { #xff453a } } else { mix(ui_ink, #xe13b53, 0.20) }
 // The Mac's surfaces: a sidebar and a toolbar a shade off the page, a selection
 // in the sidebar's own gray, a push button's face.
 let ui_sidebar = mix(ui_page, ui_ink, 0.03)
@@ -74,7 +78,10 @@ let UiButton = ButtonFlat{height: ui_by(44, 28) margin: 0 padding: Inset{left: u
     draw_icon +: {color: ui_ink}
 }
 let UiPrimary = UiButton{
-    draw_bg +: {border_size: 0.0 color: ui_primary color_hover: ui_by(#x3468df, #x006edb) color_down: ui_by(#x204cb8, #x0060c0) color_focus: ui_by(#x204cb8, ui_primary)}
+    draw_bg +: {border_size: 0.0 color: ui_primary
+        color_hover: if ui_desk || ui_apple { #x006edb } else { #x3468df }
+        color_down: if ui_desk || ui_apple { #x005ecb } else { #x204cb8 }
+        color_focus: if ui_desk || ui_apple { ui_primary } else { #x204cb8 }}
     draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff}
     draw_icon +: {color: #xffffff}
 }
@@ -85,10 +92,12 @@ let UiField = TextInput{width: Fill height: ui_by(48, 28) margin: 0 padding: Ins
     draw_bg +: {color: ui_field color_hover: ui_field color_focus: ui_field color_empty: ui_field
         border_color: ui_border border_color_hover: ui_by(ui_link, ui_border) border_color_focus: ui_link border_color_empty: ui_border border_radius: ui_by(12.0, 3.0)}
     draw_text +: {color: ui_ink color_hover: ui_ink color_focus: ui_ink color_empty: ui_muted color_empty_hover: ui_muted color_empty_focus: ui_muted text_style: theme.font_regular{font_size: ui_by(15, 9.75)}}
-    draw_selection.color: #x557dcc55
+    draw_selection.color: if ui_apple { #x007aff44 } else { #x557dcc55 }
 }
 let UiCard = RoundedView{width: Fill height: Fit flow: Down spacing: ui_by(12, 8) padding: ui_by(20, 14)
-    show_bg: true draw_bg +: {color: ui_surface border_radius: ui_by(16.0, 5.0) border_size: ui_by(0.0, 1.0) border_color: ui_by(#x00000000, ui_border)}}
+    show_bg: true draw_bg +: {color: ui_surface border_radius: ui_by(16.0, 5.0)
+        border_size: if ui_desk { 1.0 } else if ui_apple { 0.75 } else { 0.0 }
+        border_color: if ui_desk || ui_apple { ui_border } else { #x00000000 }}}
 let UiCaption = Label{padding: 0 flow: Flow.Right{wrap: true} width: Fill draw_text +: {color: ui_muted text_style: theme.font_regular{font_size: ui_by(13, 8.25) line_spacing: 1.4}}}
 let UiTitle = Label{padding: 0 flow: Flow.Right{wrap: true} width: Fill draw_text +: {color: ui_ink text_style: theme.font_bold{font_size: ui_by(28, 16.5) line_spacing: 1.2}}}
 // The Mac's parts. They are drawn on a desktop only; a phone keeps its pages.
@@ -161,7 +170,7 @@ let UiEmpty = View{width: Fill height: Fill flow: Down align: Align{x: 0.5 y: 0.
 // crates/shell/src/connected_review.rs; `app` is the bundle's id, "os.writer"); a host
 // without the shell has none, and the alert keeps its words alone.
 let UiAlertIcon = try { mod.widgets.ReviewAppIcon } catch { nil }
-let ui_alert_icon = ui_mac && UiAlertIcon != nil
+let ui_alert_icon = (ui_mac || ui_apple) && UiAlertIcon != nil
 // A Mac's alert as macOS has drawn it since 11 (Files' Empty Trash): 260 points
 // wide, the app's 64-point icon on top, the title and its words centred under it,
 // then the buttons. Two sit side by side, each as wide as the other, the default
@@ -3630,15 +3639,19 @@ let secondary = ui_muted
 let accent = ui_link
 let Bar = UiButton{}
 let Field = UiField{}
-let Row = GestureView{width: Fill height: Fit flow: Down padding: Inset{left: 16 right: 16 top: 18 bottom: 18} spacing: 6
-    top := View{width: Fill height: Fit flow: Right
-        sender := Label{width: Fill text: "" max_lines: 1 draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 15}}
-        time := Label{text: "" draw_text.color: secondary draw_text.text_style.font_size: 13}
+let UnreadDot = RoundedView{width: 9 height: 9 margin: Inset{top: 5} show_bg: true draw_bg +: {color: accent border_radius: 4.5}}
+let Row = GestureView{width: Fill height: Fit flow: Right spacing: 10 padding: Inset{left: 14 right: 16 top: 14 bottom: 14}
+    dot := UnreadDot{}
+    body := View{width: Fill height: Fit flow: Down spacing: 4
+        top := View{width: Fill height: Fit flow: Right align: Align{y: 0.5}
+            sender := Label{padding: 0 width: Fill text: "" max_lines: 1 draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 15}}
+            time := Label{padding: 0 text: "" draw_text.color: secondary draw_text.text_style.font_size: 13}
+        }
+        subject := Label{padding: 0 width: Fill text: "" max_lines: 1 draw_text.color: ink draw_text.text_style.font_size: 15}
+        preview := Label{padding: 0 width: Fill text: "" max_lines: 2 draw_text.color: secondary draw_text.text_style.font_size: 13}
     }
-    subject := Label{width: Fill text: "" max_lines: 1 draw_text.color: ink draw_text.text_style.font_size: 16}
-    preview := Label{width: Fill text: "" max_lines: 2 draw_text.color: secondary draw_text.text_style.font_size: 13}
 }
-let RowRead = Row{top +: {sender +: {draw_text.text_style: theme.font_regular{font_size: 15}}}}
+let RowRead = Row{dot +: {draw_bg.color: #x00000000} body +: {top +: {sender +: {draw_text.text_style: theme.font_regular{font_size: 15}}}}}
 
 let TouchRoot = SolidView{width: Fill height: Fill flow: Overlay align: Align{x: 0.5} draw_bg.color: ui_page
     welcome := View{width: Fill max_width: 840 height: Fill flow: Down align: Align{x: 0.5 y: 0.5} spacing: 12 padding: 32
@@ -3661,19 +3674,24 @@ let TouchRoot = SolidView{width: Fill height: Fill flow: Overlay align: Align{x:
             address := Label{text: "" draw_text.color: secondary draw_text.text_style.font_size: 13}
             status := Label{text: "" draw_text.color: secondary draw_text.text_style.font_size: 13}
         }
-        rows := ScrollYView{width: Fill height: Fill flow: Down padding: Inset{left: 8 right: 8} on_render: || {
+        rows := ScrollYView{width: Fill height: Fill flow: Down padding: Inset{left: 14 right: 14 top: 6 bottom: 12} on_render: || {
             if messages.len() == 0 {
                 View{width: Fill height: 160 align: Align{x: 0.5 y: 0.5}
                     Label{text: "No mail yet." draw_text.color: secondary draw_text.text_style.font_size: 13}}
             }
-            else { for m in messages {
-                if m.unread {
-                    Row{on_tap: |x, y| open_message(m) top.sender.text: m.sender top.time.text: m.time subject.text: m.subject preview.text: m.preview}
-                } else {
-                    RowRead{on_tap: |x, y| open_message(m) top.sender.text: m.sender top.time.text: m.time subject.text: m.subject preview.text: m.preview}
+            else {
+                RoundedView{width: Fill height: Fit flow: Down show_bg: true
+                    draw_bg +: {color: ui_surface border_radius: 14.0 border_size: if ui_apple { 0.75 } else { 0.0 } border_color: ui_border}
+                    for i m in messages {
+                        if m.unread {
+                            Row{on_tap: |x, y| open_message(m) body.top.sender.text: m.sender body.top.time.text: m.time body.subject.text: m.subject body.preview.text: m.preview}
+                        } else {
+                            RowRead{on_tap: |x, y| open_message(m) body.top.sender.text: m.sender body.top.time.text: m.time body.subject.text: m.subject body.preview.text: m.preview}
+                        }
+                        if i < messages.len() - 1 { View{width: Fill height: 0.75 margin: Inset{left: 34} show_bg: true draw_bg.color: ui_border} }
+                    }
                 }
-                Hr{}
-            } }
+            }
         }}
         touch_account_controls := View{width: Fill height: Fit flow: Right spacing: 12 padding: Inset{left: 8 right: 8 bottom: 8}
             Bar{height: 44 text: "Reconnect account" on_click: || add_account()}
@@ -3710,17 +3728,23 @@ let TouchRoot = SolidView{width: Fill height: Fill flow: Overlay align: Align{x:
         View{width: Fill height: Fit padding: Inset{left: 16 right: 16 bottom: 6}
             Label{text: "Folders" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 30}}
         }
-        folder_rows := ScrollYView{width: Fill height: Fill flow: Down padding: Inset{left: 8 right: 8} on_render: || {
+        folder_rows := ScrollYView{width: Fill height: Fill flow: Down padding: Inset{left: 14 right: 14 top: 6 bottom: 12} on_render: || {
             if folders.len() == 0 {
                 View{width: Fill height: 120 align: Align{x: 0.5 y: 0.5}
                     Label{text: "Looking for folders…" draw_text.color: secondary draw_text.text_style.font_size: 13}}
             }
-            else { for f in folders {
-                GestureView{width: Fill height: 48 flow: Right align: Align{y: 0.5} padding: Inset{left: 16 right: 16} on_tap: |x, y| open_folder(f)
-                    Label{width: Fill text: f.name draw_text.color: ink draw_text.text_style.font_size: 16}
+            else {
+                RoundedView{width: Fill height: Fit flow: Down show_bg: true
+                    draw_bg +: {color: ui_surface border_radius: 14.0 border_size: if ui_apple { 0.75 } else { 0.0 } border_color: ui_border}
+                    for i f in folders {
+                        GestureView{width: Fill height: 48 flow: Right align: Align{y: 0.5} padding: Inset{left: 16 right: 16} on_tap: |x, y| open_folder(f)
+                            Label{padding: 0 width: Fill text: f.name draw_text.color: ink draw_text.text_style.font_size: 16}
+                            Label{padding: 0 text: "›" draw_text.color: secondary draw_text.text_style.font_size: 18}
+                        }
+                        if i < folders.len() - 1 { View{width: Fill height: 0.75 margin: Inset{left: 16} show_bg: true draw_bg.color: ui_border} }
+                    }
                 }
-                Hr{}
-            } }
+            }
         }}
     }
     composer := View{visible: false width: Fill max_width: 840 height: Fill flow: Overlay new_batch: true

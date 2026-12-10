@@ -961,6 +961,109 @@ pub enum HAlign {
     Right,
 }
 
+struct TextMetricSlot {
+    family_hash: u64,
+    code_face: bool,
+    bold: bool,
+    px_bits: u32,
+    scale_bits: u32,
+    text: String,
+    width: f64,
+    height: f64,
+    ink_offset: f64,
+    row_width: f64,
+}
+
+struct TextElideSlot {
+    family_hash: u64,
+    code_face: bool,
+    bold: bool,
+    px_bits: u32,
+    scale_bits: u32,
+    max_w_q: u32,
+    src: String,
+    elided: String,
+    width: f64,
+    height: f64,
+    ink_offset: f64,
+}
+
+struct FnvHasher(u64);
+
+impl FnvHasher {
+    #[inline]
+    fn new() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.write_bytes(&v.to_ne_bytes());
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.write_bytes(&v.to_ne_bytes());
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.write_bytes(&[v]);
+    }
+}
+
+#[inline]
+fn font_family_hash(face: &DrawText) -> u64 {
+    let mut h = FnvHasher::new();
+    for id in face.text_style.font_family.member_ids() {
+        h.write_bytes(id.as_bytes());
+        h.write_u8(0xff);
+    }
+    h.0
+}
+
+#[inline]
+fn hash_metric_key(
+    family_hash: u64,
+    code_face: bool,
+    bold: bool,
+    px_bits: u32,
+    scale_bits: u32,
+    s: &str,
+) -> usize {
+    let mut h = FnvHasher::new();
+    h.write_u64(family_hash);
+    h.write_u8(((code_face as u8) << 1) | (bold as u8));
+    h.write_u32(px_bits);
+    h.write_u32(scale_bits);
+    h.write_bytes(s.as_bytes());
+    (h.0 as usize) & 511
+}
+
+#[inline]
+fn hash_elide_key(
+    family_hash: u64,
+    code_face: bool,
+    bold: bool,
+    px_bits: u32,
+    scale_bits: u32,
+    max_w_q: u32,
+    s: &str,
+) -> usize {
+    let mut h = FnvHasher::new();
+    h.write_u64(family_hash);
+    h.write_u8(((code_face as u8) << 1) | (bold as u8));
+    h.write_u32(px_bits);
+    h.write_u32(scale_bits);
+    h.write_u32(max_w_q);
+    h.write_bytes(s.as_bytes());
+    (h.0 as usize) & 255
+}
+
 /// The kit — see the module note. One of these per surface widget.
 #[derive(Script, ScriptHook)]
 pub struct ShellDraw {
@@ -1019,6 +1122,12 @@ pub struct ShellDraw {
     /// next `begin_surface` even when the caller skipped `end_surface`.
     #[rust]
     force_flat: bool,
+    /// Fixed-size direct-mapped caches for single-line text metrics & elision so
+    /// 120Hz scrolling avoids repeated binary-search shaping and String allocations.
+    #[rust]
+    metric_cache: Vec<Option<TextMetricSlot>>,
+    #[rust]
+    elide_cache: Vec<Option<TextElideSlot>>,
 }
 
 /// Makepad sizes text in POINTS; the QML scale is in pixels.
@@ -1069,6 +1178,75 @@ impl ShellDraw {
         }
     }
 
+    fn metric_for(
+        &mut self,
+        cx: &mut Cx2d,
+        bold: bool,
+        px: f64,
+        s: &str,
+    ) -> (f64, f64, f64, f64, bool) {
+        let code_face = self.code_face;
+        let pt = px_to_pt(px);
+        let px_bits = pt.to_bits();
+        let (family_hash, scale_bits) = {
+            let face = if code_face {
+                &self.text_code
+            } else if bold {
+                &self.text_bold
+            } else {
+                &self.text
+            };
+            (font_family_hash(face), face.font_scale.to_bits())
+        };
+        let slot_idx = hash_metric_key(family_hash, code_face, bold, px_bits, scale_bits, s);
+        if let Some(Some(slot)) = self.metric_cache.get(slot_idx) {
+            if slot.family_hash == family_hash
+                && slot.code_face == code_face
+                && slot.bold == bold
+                && slot.px_bits == px_bits
+                && slot.scale_bits == scale_bits
+                && slot.text == s
+            {
+                return (slot.width, slot.height, slot.ink_offset, slot.row_width, true);
+            }
+        }
+        let face = self.face(bold);
+        face.text_style.font_size = pt;
+        let run = face.layout(cx, 0.0, 0.0, None, false, Align::default(), s);
+        let font_scale = face.font_scale;
+        let width = run.size_in_lpxs.width as f64;
+        let height = run.size_in_lpxs.height as f64;
+        let ink_offset = run.ink_center_offset_in_lpxs() as f64;
+        let row_width = run
+            .rows
+            .first()
+            .map(|row| (row.width_in_lpxs * font_scale) as f64)
+            .unwrap_or(0.0);
+        let complete = run
+            .rows
+            .iter()
+            .flat_map(|row| &row.glyphs)
+            .all(|g| g.id != 0);
+        if complete {
+            if self.metric_cache.len() < 512 {
+                self.metric_cache.resize_with(512, || None);
+            }
+            self.metric_cache[slot_idx] = Some(TextMetricSlot {
+                family_hash,
+                code_face,
+                bold,
+                px_bits,
+                scale_bits,
+                text: s.to_string(),
+                width,
+                height,
+                ink_offset,
+                row_width,
+            });
+        }
+        (width, height, ink_offset, row_width, complete)
+    }
+
     /// Measure and draw in the theme's code face while `f` runs (code
     /// blocks, inline code); every other label uses the theme's regular and
     /// bold faces.
@@ -1084,42 +1262,92 @@ impl ShellDraw {
         if s.is_empty() {
             return 0.0;
         }
-        let face = self.face(bold);
-        face.text_style.font_size = px_to_pt(px);
-        // Measuring needs advances only. Preparing a rasterized run here
-        // generated an SDF for every glyph, even on Android's vector-text
-        // renderer, and repeated that work at each size tried by elision.
-        // Keep the first-row and font_scale semantics of the prepared run.
-        face.layout(cx, 0.0, 0.0, None, false, Align::default(), s)
-            .rows.first()
-            .map(|row| (row.width_in_lpxs * face.font_scale) as f64)
-            .unwrap_or(0.0)
+        self.metric_for(cx, bold, px, s).3
     }
 
     /// `elide: Text.ElideRight`.
     pub fn elide(&mut self, cx: &mut Cx2d, bold: bool, px: f64, s: &str, max_w: f64) -> String {
-        if max_w <= 0.0 {
+        if max_w <= 0.0 || s.is_empty() {
             return String::new();
         }
-        if self.measure(cx, bold, px, s) <= max_w {
-            return s.to_string();
-        }
-        let chars: Vec<char> = s.chars().collect();
-        let mut lo = 0usize;
-        let mut hi = chars.len();
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2;
-            let candidate: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
-            if self.measure(cx, bold, px, &candidate) <= max_w {
-                lo = mid;
+        let code_face = self.code_face;
+        let pt = px_to_pt(px);
+        let px_bits = pt.to_bits();
+        let max_w_q = (max_w.max(0.0) * 2.0).round() as u32;
+        let (family_hash, scale_bits) = {
+            let face = if code_face {
+                &self.text_code
+            } else if bold {
+                &self.text_bold
             } else {
-                hi = mid - 1;
-            }
-            if lo == hi {
-                break;
+                &self.text
+            };
+            (font_family_hash(face), face.font_scale.to_bits())
+        };
+        let slot_idx = hash_elide_key(family_hash, code_face, bold, px_bits, scale_bits, max_w_q, s);
+        if let Some(Some(slot)) = self.elide_cache.get(slot_idx) {
+            if slot.family_hash == family_hash
+                && slot.code_face == code_face
+                && slot.bold == bold
+                && slot.px_bits == px_bits
+                && slot.scale_bits == scale_bits
+                && slot.max_w_q == max_w_q
+                && slot.src == s
+            {
+                return slot.elided.clone();
             }
         }
-        chars[..lo].iter().collect::<String>() + "\u{2026}"
+        let (w, h, ink, row_w, complete) = self.metric_for(cx, bold, px, s);
+        let (elided, ew, eh, eink, ecomplete) = if row_w <= max_w {
+            (s.to_string(), w, h, ink, complete)
+        } else {
+            let chars: Vec<char> = s.chars().collect();
+            let mut lo = 0usize;
+            let mut hi = chars.len();
+            let mut candidate = String::with_capacity(s.len() + 3);
+            while lo < hi {
+                let mid = (lo + hi + 1) / 2;
+                candidate.clear();
+                for &ch in &chars[..mid] {
+                    candidate.push(ch);
+                }
+                candidate.push('\u{2026}');
+                if self.measure(cx, bold, px, &candidate) <= max_w {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+                if lo == hi {
+                    break;
+                }
+            }
+            candidate.clear();
+            for &ch in &chars[..lo] {
+                candidate.push(ch);
+            }
+            candidate.push('\u{2026}');
+            let (ew, eh, eink, _, ec) = self.metric_for(cx, bold, px, &candidate);
+            (candidate, ew, eh, eink, complete && ec)
+        };
+        if ecomplete {
+            if self.elide_cache.len() < 256 {
+                self.elide_cache.resize_with(256, || None);
+            }
+            self.elide_cache[slot_idx] = Some(TextElideSlot {
+                family_hash,
+                code_face,
+                bold,
+                px_bits,
+                scale_bits,
+                max_w_q,
+                src: s.to_string(),
+                elided: elided.clone(),
+                width: ew,
+                height: eh,
+                ink_offset: eink,
+            });
+        }
+        elided
     }
 
     /// `wrapMode: WordWrap` with `elide: ElideRight` on the last line and a
@@ -1199,8 +1427,20 @@ impl ShellDraw {
         align: HAlign,
         s: &str,
     ) {
+        if s.is_empty() {
+            return;
+        }
         let px = px * self.text_scale();
-        self.label_px(cx, r, bold, px, color, align, s);
+        let (w, h, ink_offset, _, _) = self.metric_for(cx, bold, px, s);
+        let x = match align {
+            HAlign::Left => r.pos.x,
+            HAlign::Center => r.pos.x + (r.size.x - w) * 0.5,
+            HAlign::Right => r.pos.x + r.size.x - w,
+        };
+        let y = r.pos.y + (r.size.y - h) * 0.5 + ink_offset;
+        let dpi = cx.current_dpi_factor();
+        let origin = dvec2((x * dpi).round() / dpi, (y * dpi).round() / dpi);
+        self.text_at(cx, origin, bold, px, color, s);
     }
     fn label_px(
         &mut self,
@@ -1232,7 +1472,7 @@ impl ShellDraw {
         Some(Trace { laidout: run, origin, font_scale })
     }
 
-    /// As `label`, elided to the box first.
+    /// As `label`, elided to the box first (zero-allocation direct-mapped cache hit path).
     pub fn label_elided(
         &mut self,
         cx: &mut Cx2d,
@@ -1243,7 +1483,69 @@ impl ShellDraw {
         align: HAlign,
         s: &str,
     ) {
-        self.label_traced(cx, r, bold, px, color, align, s);
+        if s.is_empty() || r.size.x <= 0.0 {
+            return;
+        }
+        let px = px * self.text_scale();
+        let code_face = self.code_face;
+        let pt = px_to_pt(px);
+        let px_bits = pt.to_bits();
+        let max_w_q = (r.size.x.max(0.0) * 2.0).round() as u32;
+        let (family_hash, scale_bits) = {
+            let face = if code_face {
+                &self.text_code
+            } else if bold {
+                &self.text_bold
+            } else {
+                &self.text
+            };
+            (font_family_hash(face), face.font_scale.to_bits())
+        };
+        let slot_idx = hash_elide_key(family_hash, code_face, bold, px_bits, scale_bits, max_w_q, s);
+        if let Some(Some(slot)) = self.elide_cache.get(slot_idx) {
+            if slot.family_hash == family_hash
+                && slot.code_face == code_face
+                && slot.bold == bold
+                && slot.px_bits == px_bits
+                && slot.scale_bits == scale_bits
+                && slot.max_w_q == max_w_q
+                && slot.src == s
+            {
+                let x = match align {
+                    HAlign::Left => r.pos.x,
+                    HAlign::Center => r.pos.x + (r.size.x - slot.width) * 0.5,
+                    HAlign::Right => r.pos.x + r.size.x - slot.width,
+                };
+                let y = r.pos.y + (r.size.y - slot.height) * 0.5 + slot.ink_offset;
+                let dpi = cx.current_dpi_factor();
+                let origin = dvec2((x * dpi).round() / dpi, (y * dpi).round() / dpi);
+                let face = if code_face {
+                    &mut self.text_code
+                } else if bold {
+                    &mut self.text_bold
+                } else {
+                    &mut self.text
+                };
+                face.text_style.font_size = pt;
+                face.color = color;
+                face.draw_abs(cx, origin, &slot.elided);
+                return;
+            }
+        }
+        let elided = self.elide(cx, bold, px, s, r.size.x);
+        if elided.is_empty() {
+            return;
+        }
+        let (w, h, ink_offset, _, _) = self.metric_for(cx, bold, px, &elided);
+        let x = match align {
+            HAlign::Left => r.pos.x,
+            HAlign::Center => r.pos.x + (r.size.x - w) * 0.5,
+            HAlign::Right => r.pos.x + r.size.x - w,
+        };
+        let y = r.pos.y + (r.size.y - h) * 0.5 + ink_offset;
+        let dpi = cx.current_dpi_factor();
+        let origin = dvec2((x * dpi).round() / dpi, (y * dpi).round() / dpi);
+        self.text_at(cx, origin, bold, px, color, &elided);
     }
 
     /// As `label_elided`, telling where the text went ([`Trace`]).

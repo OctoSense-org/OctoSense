@@ -7,7 +7,8 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use octos_core::{SessionKey, ui_protocol::{methods, ToolStartedEvent, TurnId, UiNotification}};
+use octos_core::SessionKey;
+use octos_ui_protocol::ui_protocol::{methods, ToolStartedEvent, TurnId, UiNotification};
 use octos_app_transport::{
     Capabilities, ProfileId, SecretString, TransportConfig, TransportEvent, ws,
 };

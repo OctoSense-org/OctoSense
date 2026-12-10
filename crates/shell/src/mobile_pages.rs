@@ -662,7 +662,8 @@ impl PhoneSurface {
         // navigation bands match the page instead of showing bare wallpaper.
         let i = &phone.insets;
         let dimmed = rect(page.pos.x, page.pos.y - i.top, page.size.x, page.size.y + i.top + i.bottom);
-        self.d.solid(cx, dimmed, alpha(self.theme_ground(if dark { rgb(8, 9, 16) } else { rgb(228, 231, 242) }), 0.86 * opacity));
+        let ios = style == DesktopStyle::Ios;
+        self.d.solid(cx, dimmed, alpha(self.theme_ground(if dark { if ios { rgb(10, 10, 14) } else { rgb(8, 9, 16) } } else if ios { rgb(236, 238, 246) } else { rgb(228, 231, 242) }), 0.88 * opacity));
         let ink = alpha(self.theme_ink(if dark { rgb(255, 255, 255) } else { rgb(26, 26, 32) }), opacity);
         let top = page.pos.y + 36.0;
         let left = page.pos.x + 20.0;
@@ -685,9 +686,14 @@ impl PhoneSurface {
                 // Cards do not overlap. Their backgrounds can be one batch
                 // below all the text instead of splitting each text batch.
                 let (radius, fill_alpha) = if matches!(item, GlanceItem::Card(_)) {
-                    (10.0, if dark { 0.18 } else { 0.92 })
-                } else { (18.0, if dark { 0.10 } else { 0.55 }) };
-                self.rounded(cx, r, radius, alpha(self.theme_face(rgb(255,255,255)), fill_alpha * opacity));
+                    (if ios { 16.0 } else { 10.0 }, if dark { 0.22 } else { 0.92 })
+                } else { (if ios { 20.0 } else { 18.0 }, if dark { 0.16 } else { 0.72 }) };
+                if ios {
+                    let rim = if dark { alpha(rgb(255, 255, 255), 0.14 * opacity) } else { alpha(rgb(255, 255, 255), 0.52 * opacity) };
+                    self.rounded_bordered(cx, r, radius, alpha(self.theme_face(rgb(255,255,255)), fill_alpha * opacity), 1.0, rim);
+                } else {
+                    self.rounded(cx, r, radius, alpha(self.theme_face(rgb(255,255,255)), fill_alpha * opacity));
+                }
             }
             y += h + GLANCE_GAP;
         }

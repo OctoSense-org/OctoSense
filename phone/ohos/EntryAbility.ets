@@ -1,7 +1,8 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import makepad from 'libmakepad.so'
 import {ArkGlue} from '../makepad/makepad'
 
@@ -14,6 +15,7 @@ const FORWARD_LAUNCH_PARAMETERS: boolean = false;
 
 export default class EntryAbility extends UIAbility {
   private studioReview: boolean = false;
+  private reportAvoidArea: (() => void) | undefined = undefined;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     let x = ArkGlue.initInstance(this.context);
@@ -30,6 +32,45 @@ export default class EntryAbility extends UIAbility {
     this.studioReview = (parameters['makepad.STUDIO_BUILD'] ?? '').length > 0;
     makepad.onCreate(x);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    if (!FORWARD_LAUNCH_PARAMETERS) {
+      return;
+    }
+    const decodeB64 = (raw: string): string => {
+      const helper = new util.Base64Helper();
+      const bytes = helper.decodeSync(raw);
+      return util.TextDecoder.create('utf-8').decodeToString(bytes);
+    };
+    const clipB64 = want.parameters?.['makepad.CLIPBOARD_B64'];
+    if (typeof clipB64 === 'string' && clipB64.length > 0) {
+      try {
+        const clipText = decodeB64(clipB64);
+        const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, clipText);
+        pasteboard.getSystemPasteboard().setData(data).catch((e: BusinessError) => {
+          hilog.warn(0x0000, 'testTag', 'pasteboard setData failed: %{public}d', e.code);
+        });
+      } catch (e) {
+        hilog.warn(0x0000, 'testTag', 'clipboard b64 decode failed: %{public}s', JSON.stringify(e));
+      }
+    }
+    let pasteText: string | undefined = undefined;
+    const rawPaste = want.parameters?.['makepad.PASTE_TEXT'];
+    if (typeof rawPaste === 'string' && rawPaste.length > 0) {
+      pasteText = rawPaste;
+    }
+    const pasteB64 = want.parameters?.['makepad.PASTE_B64'];
+    if (typeof pasteB64 === 'string' && pasteB64.length > 0) {
+      try {
+        pasteText = decodeB64(pasteB64);
+      } catch (e) {
+        hilog.warn(0x0000, 'testTag', 'paste b64 decode failed: %{public}s', JSON.stringify(e));
+      }
+    }
+    if (pasteText !== undefined && pasteText.length > 0) {
+      ArkGlue.getInstance().xComponentContext?.handleInsertTextEvent(pasteText);
+    }
   }
 
   onDestroy(): void {
@@ -59,13 +100,16 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(0x0000, 'testTag', 'Succeeded in loading the content.');
+      this.reportAvoidArea?.();
     });
 
-    // HarmonyOS lays the XComponent between its native system bars. Its
-    // surface dimensions and local touch coordinates already exclude them.
+    // Edge-to-edge full screen for iOS-style phone layout: the XComponent fills
+    // the entire display so the iOS wallpaper extends seamlessly behind the
+    // transparent status bar and navigation indicator, while real system avoid
+    // areas reach the shell as safe-area insets.
     windowStage.getMainWindow().then((mainWindow) => {
-      mainWindow.setWindowLayoutFullScreen(false).catch((e: BusinessError) => {
-        hilog.warn(0x0000, 'testTag', 'native content layout failed: %{public}d', e.code);
+      mainWindow.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
+        hilog.warn(0x0000, 'testTag', 'layout full screen failed: %{public}d', e.code);
       });
       mainWindow.setSpecificSystemBarEnabled('status', true).catch((e: BusinessError) => {
         hilog.warn(0x0000, 'testTag', 'show status bar failed: %{public}d', e.code);
@@ -73,17 +117,35 @@ export default class EntryAbility extends UIAbility {
       mainWindow.setSpecificSystemBarEnabled('navigationIndicator', true).catch((e: BusinessError) => {
         hilog.warn(0x0000, 'testTag', 'show navigation indicator failed: %{public}d', e.code);
       });
-      mainWindow.setWindowSystemBarProperties({
-        statusBarColor: '#F9F7FC',
-        navigationBarColor: '#F9F7FC',
-        statusBarContentColor: '#261E34',
-        navigationBarContentColor: '#261E34'
-      }).catch((e: BusinessError) => {
-        hilog.warn(0x0000, 'testTag', 'system bar properties failed: %{public}d', e.code);
-      });
-      // The surface is already inset by ArkUI; applying the window's bar
-      // sizes to it a second time would shrink/misalign the app navigation.
-      ArkGlue.getInstance().setAvoidArea(0, 0, 0, 0);
+      const applySystemBars = (darkIcons: boolean) => {
+        mainWindow.setWindowSystemBarProperties({
+          statusBarColor: '#00000000',
+          navigationBarColor: '#00000000',
+          statusBarContentColor: darkIcons ? '#000000' : '#FFFFFF',
+          navigationBarContentColor: darkIcons ? '#3C3C43' : '#EBEBF5'
+        }).catch((e: BusinessError) => {
+          hilog.warn(0x0000, 'testTag', 'system bar properties failed: %{public}d', e.code);
+        });
+      };
+      applySystemBars(false);
+      ArkGlue.getInstance().setStatusBarHandler(applySystemBars);
+      const report = () => {
+        try {
+          const system = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+          const nav = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+          const cutout = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+          ArkGlue.getInstance().setAvoidArea(
+            Math.max(system.topRect.height, nav.topRect.height, cutout.topRect.height),
+            Math.max(system.rightRect.width, nav.rightRect.width, cutout.rightRect.width),
+            Math.max(system.bottomRect.height, nav.bottomRect.height, cutout.bottomRect.height),
+            Math.max(system.leftRect.width, nav.leftRect.width, cutout.leftRect.width));
+        } catch (e) {
+          hilog.warn(0x0000, 'testTag', 'avoid area query failed: %{public}s', JSON.stringify(e));
+        }
+      };
+      this.reportAvoidArea = report;
+      mainWindow.on('avoidAreaChange', () => report());
+      report();
     }).catch((e: BusinessError) => {
       hilog.warn(0x0000, 'testTag', 'main window unavailable: %{public}d', e.code);
     });
@@ -96,6 +158,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     ArkGlue.getInstance().setLocationForeground(true);
+    this.reportAvoidArea?.();
     // Ability has brought to foreground
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
   }

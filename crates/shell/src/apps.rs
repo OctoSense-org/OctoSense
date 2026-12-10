@@ -58,12 +58,11 @@ pub fn is_linked(id: &str) -> bool {
 /// in `Cx::pre_start`), so it needs no second binary shipped beside it.
 fn linked_modules() -> Vec<&'static dyn AppModule> {
     let mut out: Vec<&'static dyn AppModule> = Vec::new();
+    out.push(&crate::studio_app::STUDIO_CREATOR_MODULE);
     crate::native_apps::link(&mut out);
     out.extend(crate::ext::linked_modules());
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-    if cfg!(dev_mode) {
-        out.push(&crate::studio::module::STUDIO_MODULE);
-    }
+    out.push(&crate::studio::module::STUDIO_MODULE);
     out
 }
 
@@ -150,6 +149,7 @@ pub fn window_hint(_cx: &mut makepad_widgets::Cx, _app: &crate::clients::AppDef)
 pub fn native_window_hint(app: &crate::clients::AppDef, mac: bool) -> Option<(f64, f64)> {
     match app.id.as_str() {
         "updater" => Some((640.0, if mac { 284.0 } else { 330.0 })),
+        "studio" => Some((960.0, 740.0)),
         "reference" => Some((560.0, if mac { 160.0 } else { 164.0 })),
         "calculator" => Some((252.0, if mac && crate::clients::unified_chrome(&app.id) { 405.0 } else { 425.0 })),
         _ => None,
@@ -170,6 +170,7 @@ pub fn mac_window_minimum(app: &str) -> (f64, f64) {
         "settings" => (600.0, 400.0),
         "octoscode" => (640.0, 420.0),
         "apphub" => (560.0, 360.0),
+        "studio" => (420.0, 520.0),
         // Notes keeps a note column a person can read (275 points) beside its folders and
         // its list.
         "notes" => (520.0, 300.0),
@@ -736,11 +737,8 @@ fn cached_installed_apps(key: (std::path::PathBuf, u64), load: impl FnOnce() -> 
     })
 }
 
-/// Local developer installs are a separate registry, never catalog packages.
+/// Local developer and Creator Sandbox installs are a separate registry, never catalog packages.
 pub fn studio_apps() -> Vec<crate::clients::AppDef> {
-    if !cfg!(dev_mode) {
-        return Vec::new();
-    }
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
     { return crate::host_tools::studio_bundles::installed_apps().into_iter()
         .map(|bundle| studio_row(bundle.id.clone(), bundle.name.clone(), Vec::new())).collect(); }
@@ -973,8 +971,8 @@ impl AppRegistry {
             return if self.module(id).is_some() { Hosting::Module } else { Hosting::Process };
         }
         if is_studio_app(id) && self.module(id).is_some() { return Hosting::Module; }
-        // Neither the store nor Settings has a process form.
-        if matches!(id, "apphub" | "settings" | "updater") && self.module(id).is_some() {
+        // Neither the store, Studio nor Settings has a process form.
+        if matches!(id, "apphub" | "settings" | "updater" | "studio") && self.module(id).is_some() {
             return Hosting::Module;
         }
         if self.modules.iter().any(|m| m.id() == id) && !self.overrides.contains_key(id) {

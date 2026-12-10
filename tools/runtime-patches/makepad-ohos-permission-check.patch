@@ -1,0 +1,45 @@
+diff --git a/platform/src/os/linux/open_harmony/open_harmony.rs b/platform/src/os/linux/open_harmony/open_harmony.rs
+index 1909a0fab..68e141184 100644
+--- a/platform/src/os/linux/open_harmony/open_harmony.rs
++++ b/platform/src/os/linux/open_harmony/open_harmony.rs
+@@ -851,9 +851,9 @@ fn handle_platform_ops(&mut self) -> EventFlow {
+                 // yet; there is nothing to bring in step.
+                 CxOsOp::SyncImeState { .. } => {}
+                 CxOsOp::CheckPermission { permission, request_id } => {
+-                    // No NDK query for user_grant permissions without the
+-                    // token machinery; ArkTS answers through the request path.
+-                    self.ohos_request_permission(permission, request_id);
++                    self.call_event_handler(&Event::PermissionResult(PermissionResult {
++                        permission, request_id, status: ohos_check_permission(permission),
++                    }));
+                 }
+                 CxOsOp::RequestPermission { permission, request_id } => {
+                     self.ohos_request_permission(permission, request_id);
+@@ -979,6 +979,27 @@ pub fn ohos_request_gps(&mut self) {
+     }
+ }
+ 
++/// Query the current application's grant without opening a permission dialog.
++fn ohos_check_permission(permission: Permission) -> PermissionStatus {
++    #[link(name = "ability_access_control")]
++    extern "C" {
++        fn OH_AT_CheckSelfPermission(permission: *const std::ffi::c_char) -> bool;
++    }
++    let name = match permission {
++        Permission::Camera => c"ohos.permission.CAMERA",
++        Permission::AudioInput => c"ohos.permission.MICROPHONE",
++        Permission::Location => c"ohos.permission.APPROXIMATELY_LOCATION",
++        Permission::HeadsetCamera | Permission::SceneAccess => return PermissionStatus::DeniedPermanent,
++    };
++    // The NDK query only distinguishes granted from ungranted. An explicit
++    // foreground request can obtain the OS's retry or settings decision.
++    if unsafe { OH_AT_CheckSelfPermission(name.as_ptr()) } {
++        PermissionStatus::Granted
++    } else {
++        PermissionStatus::NotDetermined
++    }
++}
++
+ /// The ArkTS glue exposes one zero-argument request function per permission
+ /// (napi values cannot be built off the JS thread), and reports back with the
+ /// same short name through `handlePermissionResult`.

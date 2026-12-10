@@ -9,8 +9,7 @@
 
 manifest 要求 `host-api-v1` 和 `camera.capture_intent@1`，旧宿主会拒绝这个
 bundle，而不是忽略拍摄选项。只读的 `camera.capture_intent` 方法报告默认值和支持
-的选项。应用打开预览前请求宿主／OS 相机授权，有声录像前请求麦克风授权。Shell 的
-统一设备授权适配器目前支持 Android 和 macOS；其他平台明确报告不支持，不绕过授权。
+的选项。应用打开预览前请求宿主／OS 相机授权，有声录像前请求麦克风授权。Android、macOS 和 OpenHarmony 的宿主先请求逐应用授权，再检查系统权限。OpenHarmony 手机上的授权按钮须在内置触摸屏上点击。
 
 ## 明确拍摄意图
 

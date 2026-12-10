@@ -4828,8 +4828,8 @@ use octos_app_transport::rest::MyContentQuery;
 /// error payload back to an `ApprovalDecision`. The wire form is
 /// `serde_json` snake_case (`"approve"` / `"deny"`); see octos-core
 /// `ui_protocol.rs:564-569`.
-fn parse_recorded_decision(s: &str) -> Option<octos_core::ui_protocol::ApprovalDecision> {
-    use octos_core::ui_protocol::ApprovalDecision;
+fn parse_recorded_decision(s: &str) -> Option<octos_ui_protocol::ui_protocol::ApprovalDecision> {
+    use octos_ui_protocol::ui_protocol::ApprovalDecision;
     match s {
         "approve" => Some(ApprovalDecision::Approve),
         "deny" => Some(ApprovalDecision::Deny),

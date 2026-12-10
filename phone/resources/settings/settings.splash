@@ -1,29 +1,38 @@
 // Octoscript layout -> UiNode -> Octoscript-Makepad. Stable IDs are the binding
 // contract. Native SettingsView owns typed actions; no script can name an
 // Android intent, settings key, Binder transaction or shell command here.
-{t: "column", id: "body", fillw: 1, fillh: 1, spacing: 12, c: [
-    {t: "row", spacing: 12, c: [
-        {t: "button", id: "back", text: "Back"},
-        {t: "text", id: "title", text: "Settings", fillw: 1}
-    ]},
+{t: "column", id: "body", fillw: 1, fillh: 1, spacing: 8, c: [
+    {t: "button", id: "back", text: "Back"},
+    {t: "text", id: "title", text: "Settings", fillw: 1},
     {t: "text", id: "status", text: "", fillw: 1},
     {t: "scroll", id: "scroll", fillw: 1, fillh: 1, c: [
-        {t: "column", id: "overview", fillw: 1, spacing: 10, c: [
-            {t: "text", text: "Device settings", fillw: 1},
+        {t: "column", id: "overview", fillw: 1, spacing: 14, c: [
             {t: "button", id: "search_settings", text: "Search settings", fillw: 1},
-            {t: "button", id: "appearance_page", text: "Appearance", fillw: 1},
-            {t: "button", id: "display_page", text: "Display", fillw: 1},
-            {t: "button", id: "sound_page", text: "Sound", fillw: 1},
-            {t: "button", id: "network_page", text: "Connections", fillw: 1},
-            {t: "button", id: "apps", text: "Apps", fillw: 1},
-            {t: "button", id: "notifications_overview", text: "Notifications", fillw: 1},
-            {t: "button", id: "privacy", text: "Privacy", fillw: 1},
-            {t: "button", id: "location", text: "Location", fillw: 1},
-            {t: "button", id: "battery", text: "Battery", fillw: 1},
-            {t: "button", id: "storage", text: "Storage", fillw: 1},
-            {t: "button", id: "system_page", text: "System", fillw: 1},
-            {t: "button", id: "about", text: "About phone", fillw: 1},
-            {t: "text", text: "More settings are being brought into OctoSense. Android Settings remains available during this transition.", fillw: 1},
+            {t: "text", text: "Personalization", fillw: 1},
+            {t: "column", radius: 28, spacing: 0, fillw: 1, c: [
+                {t: "button", id: "appearance_page", text: "Appearance", fillw: 1},
+                {t: "button", id: "display_page", text: "Display", fillw: 1},
+                {t: "button", id: "sound_page", text: "Sound", fillw: 1}
+            ]},
+            {t: "text", text: "Connectivity & Apps", fillw: 1},
+            {t: "column", radius: 28, spacing: 0, fillw: 1, c: [
+                {t: "button", id: "network_page", text: "Connections", fillw: 1},
+                {t: "button", id: "notifications_overview", text: "Notifications", fillw: 1},
+                {t: "button", id: "apps", text: "Apps", fillw: 1}
+            ]},
+            {t: "text", text: "Privacy & Location", fillw: 1},
+            {t: "column", radius: 28, spacing: 0, fillw: 1, c: [
+                {t: "button", id: "privacy", text: "Privacy", fillw: 1},
+                {t: "button", id: "location", text: "Location", fillw: 1}
+            ]},
+            {t: "text", text: "Device & System", fillw: 1},
+            {t: "column", radius: 28, spacing: 0, fillw: 1, c: [
+                {t: "button", id: "battery", text: "Battery", fillw: 1},
+                {t: "button", id: "storage", text: "Storage", fillw: 1},
+                {t: "button", id: "system_page", text: "System", fillw: 1},
+                {t: "button", id: "about", text: "About phone", fillw: 1}
+            ]},
+            {t: "text", text: "More settings are being brought into OctoSense. System Settings remains available during this transition.", fillw: 1},
             {t: "button", id: "android_settings", text: "Android Settings", fillw: 1}
         ]},
         {t: "column", id: "appearance", fillw: 1, spacing: 10, c: [

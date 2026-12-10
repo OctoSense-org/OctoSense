@@ -909,7 +909,7 @@ impl Widget for ShellGlanceSheet {
                 if open.card.viewport {
                     let closing = self.presentation.phase == crate::card_presentation::Phase::Closing;
                     self.tiles.sync_foreground(cx, !self.app_suspended && !closing,
-                        cfg!(target_os = "android") && self.app_suspended && !closing);
+                        cfg!(any(target_os = "android", target_os = "ios", target_env = "ohos")) && self.app_suspended && !closing);
                     self.tiles.draw_workspace(cx, &key, &open.card.app, open.card.contained, &body, card);
                 } else {
                     self.tiles.draw(cx, &key, &open.card.app, open.card.contained, &body, card);
@@ -953,7 +953,7 @@ impl Widget for ShellGlanceSheet {
         if !self.is_open() { return; }
         let closing = self.presentation.phase == crate::card_presentation::Phase::Closing;
         self.tiles.sync_foreground(cx, !self.app_suspended && !closing,
-            cfg!(target_os = "android") && self.app_suspended && !closing);
+            cfg!(any(target_os = "android", target_os = "ios", target_env = "ohos")) && self.app_suspended && !closing);
         self.poll_compose(cx);
         #[cfg(any(feature = "app-hub", native_mobile))]
         self.poll_review(cx);

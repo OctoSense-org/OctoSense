@@ -277,6 +277,11 @@ enum Hit {
     New,
     Send,
     Stop,
+    /// Voice capture & transcription controls in the composer.
+    VoiceStart,
+    VoiceCancel,
+    VoiceInsert,
+    VoiceSend,
     /// "Ask <app>": stop the system agent's turn in this conversation.
     StopSystemAgent,
     Option { question: String, count: usize, label: String },
@@ -1264,6 +1269,45 @@ impl ShellSystemChat {
             self.copy_item(cx, item);
             return Outcome::Taken;
         }
+        let voice_target = match source {
+            Source::System => crate::voice_input::VoiceTarget::SystemChat,
+            Source::App => crate::voice_input::VoiceTarget::AppChat,
+        };
+        match hit {
+            Hit::VoiceStart => {
+                self.dismiss_keyboard(cx);
+                crate::voice_input::start(cx, voice_target);
+                self.redraw(cx);
+                return Outcome::Taken;
+            }
+            Hit::VoiceCancel => {
+                crate::voice_input::cancel(cx);
+                self.redraw(cx);
+                return Outcome::Taken;
+            }
+            Hit::VoiceInsert => {
+                crate::voice_input::stop(cx, false);
+                self.redraw(cx);
+                return Outcome::Taken;
+            }
+            Hit::VoiceSend => {
+                self.dismiss_keyboard(cx);
+                crate::voice_input::stop(cx, true);
+                self.redraw(cx);
+                return Outcome::Taken;
+            }
+            Hit::Close => {
+                if crate::voice_input::is_busy_for(&voice_target) {
+                    crate::voice_input::cancel(cx);
+                }
+            }
+            _ => {}
+        }
+        let release_ime = matches!(hit, Hit::Close | Hit::OpenProviders | Hit::OpenSettings)
+            || (hit == Hit::Send && !self.mac.active && self.screen.size.x < FULL_SCREEN_BELOW);
+        if release_ime {
+            self.dismiss_keyboard(cx);
+        }
         let outcome = act(source, hit);
         self.redraw(cx);
         outcome
@@ -1381,7 +1425,17 @@ impl ShellSystemChat {
             Event::TextInput(t) => {
                 let taken = self.source().text_input(t);
                 // What the input method sent is what it holds already.
-                self.ime_text = Some(self.source().draft());
+                let draft = self.source().draft();
+                if taken
+                    && !self.mac.active
+                    && self.screen.size.x < FULL_SCREEN_BELOW
+                    && t.input.contains('\n')
+                    && draft.is_empty()
+                {
+                    self.dismiss_keyboard(cx);
+                } else {
+                    self.ime_text = Some(draft);
+                }
                 self.redraw(cx);
                 taken
             }
@@ -1394,12 +1448,27 @@ impl ShellSystemChat {
         !self.area.is_empty() && cx.has_key_focus(self.area)
     }
 
-    /// Give up the key focus (the pane closed).
+    /// Give up the key focus (the pane closed). Guarded by focus ownership so
+    /// passive closed redraws never dismiss another app's keyboard.
     pub fn release_keyboard(&mut self, cx: &mut Cx) {
         if !self.area.is_empty() && cx.has_key_focus(self.area) {
             cx.set_key_focus(Area::Empty);
             cx.hide_text_ime();
+            cx.text_ime_was_dismissed();
         }
+        self.ime_text = None;
+    }
+
+    /// Explicitly dismiss the soft keyboard on an active pane transition
+    /// (`Close`, `OpenProviders`, `OpenSettings`, or mobile submit) even if
+    /// another surface (such as a Studio preview) took key focus while the
+    /// platform IME stayed visible.
+    fn dismiss_keyboard(&mut self, cx: &mut Cx) {
+        if !self.area.is_empty() && cx.has_key_focus(self.area) {
+            cx.set_key_focus(Area::Empty);
+        }
+        cx.hide_text_ime();
+        cx.text_ime_was_dismissed();
         self.ime_text = None;
     }
 
@@ -1556,8 +1625,9 @@ impl ShellSystemChat {
         let draft = source.draft();
         let hover = self.hover;
 
-        // Header.
-        let mut y = pane.pos.y + PAD;
+        // Header (below the status-bar safe area on edge-to-edge mobile displays).
+        let top_inset = if full { cx.display_context.safe_area_insets.top } else { 0.0 };
+        let mut y = pane.pos.y + top_inset + PAD;
         {
             let mut b = Buttons { d: &mut self.d, tok, hover };
             let close_w = b.width(cx, "Close");
@@ -1581,18 +1651,118 @@ impl ShellSystemChat {
         self.d.separator(cx, rect(x, y, cw, 1.0), ink, 0.12);
         let top = y + 6.0;
 
-        // Composer at the bottom: as tall as its lines.
-        let bottom = pane.pos.y + pane.size.y - PAD;
+        // Composer at the bottom: as tall as its lines, clear of the bottom
+        // developer banner on full-screen mobile displays.
+        let dev_pad = if full && crate::dev_mode::is_on() { crate::shell::dev_banner::HEIGHT } else { 0.0 };
+        let bottom = pane.pos.y + pane.size.y - PAD - dev_pad;
         let field_y;
         let usable = source.usable(&model);
         self.usable = usable;
-        let (label, hit, enabled) = composer_button(source.person_running(&model), usable, &draft);
+        let voice_target = match source {
+            Source::System => crate::voice_input::VoiceTarget::SystemChat,
+            Source::App => crate::voice_input::VoiceTarget::AppChat,
+        };
+        let voice_snap = crate::voice_input::snapshot();
+        let voice_here = match &voice_snap {
+            crate::voice_input::VoiceSnapshot::Preparing { target }
+            | crate::voice_input::VoiceSnapshot::Recording { target, .. }
+            | crate::voice_input::VoiceSnapshot::Transcribing { target } => *target == voice_target,
+            _ => false,
+        };
+        let person_running = source.person_running(&model);
+        let (label, hit, enabled) = composer_button(person_running, usable, &draft);
         let caret_on = self.typing(cx) && !self.blink_off;
         let composer = source.composer();
-        {
+        if voice_here {
             let mut b = Buttons { d: &mut self.d, tok, hover };
+            let bar_h = FIELD_H + 4.0;
+            field_y = bottom - bar_h;
+            let bar = rect(x, field_y, cw, bar_h);
+            b.d.rounded(cx, bar, 12.0, alpha(ink, 0.08));
+            let btn_y = field_y + (bar_h - 28.0) * 0.5;
+            let cancel_w = b.width(cx, "Cancel");
+            let cancel_r = b.draw(cx, x + 6.0, btn_y, cancel_w, "Cancel", false);
+            hits.push((cancel_r, Hit::VoiceCancel));
+            shown.push("button: Cancel".into());
+            match &voice_snap {
+                crate::voice_input::VoiceSnapshot::Preparing { .. } => {
+                    let tx = cancel_r.pos.x + cancel_r.size.x + 10.0;
+                    b.d.label_elided(
+                        cx,
+                        rect(tx, field_y, (x + cw - tx - 8.0).max(0.0), bar_h),
+                        false,
+                        tok.font.body,
+                        dim,
+                        HAlign::Left,
+                        "Starting mic\u{2026}",
+                    );
+                    shown.push("voice: starting".into());
+                }
+                crate::voice_input::VoiceSnapshot::Recording { elapsed_ms, level, .. } => {
+                    let send_w = b.width(cx, "Send");
+                    let text_w = b.width(cx, "Text");
+                    let send_r = b.draw(cx, x + cw - send_w - 6.0, btn_y, send_w, "Send", true);
+                    let text_r = b.draw(cx, send_r.pos.x - 6.0 - text_w, btn_y, text_w, "Text", false);
+                    hits.push((send_r, Hit::VoiceSend));
+                    hits.push((text_r, Hit::VoiceInsert));
+                    shown.push("button: Text".into());
+                    shown.push("button: Send".into());
+
+                    // Pulsing recording dot + elapsed timer + live 5-bar waveform meter.
+                    let mut mx = cancel_r.pos.x + cancel_r.size.x + 10.0;
+                    let pulse = ((*elapsed_ms / 500) % 2) == 0;
+                    let dot_color = if pulse {
+                        crate::shell::rgb(0xEF, 0x44, 0x44)
+                    } else {
+                        alpha(crate::shell::rgb(0xEF, 0x44, 0x44), 0.45)
+                    };
+                    b.d.rounded(cx, rect(mx, field_y + (bar_h - 8.0) * 0.5, 8.0, 8.0), 4.0, dot_color);
+                    mx += 13.0;
+                    let secs = *elapsed_ms / 1000;
+                    let timer = format!("{}:{:02}", secs / 60, secs % 60);
+                    let tw = b.d.measure(cx, true, tok.font.body_small, &timer).max(32.0);
+                    b.d.label(cx, rect(mx, field_y, tw + 4.0, bar_h), true, tok.font.body_small, ink, HAlign::Left, &timer);
+                    mx += tw + 8.0;
+                    let max_x = text_r.pos.x - 8.0;
+                    let weights = [0.45f32, 0.85, 1.0, 0.72, 0.52];
+                    for (i, w_scale) in weights.iter().enumerate() {
+                        if mx + 4.0 > max_x {
+                            break;
+                        }
+                        let wobble = ((*elapsed_ms as f32) * 0.012 + i as f32 * 1.4).sin() * 0.25 + 0.75;
+                        let h = (4.0 + (*level * *w_scale * wobble) * 18.0).clamp(4.0, 22.0) as f64;
+                        b.d.rounded(
+                            cx,
+                            rect(mx, field_y + (bar_h - h) * 0.5, 3.0, h),
+                            1.5,
+                            accent,
+                        );
+                        mx += 6.0;
+                    }
+                    shown.push(format!("voice: recording {timer}"));
+                }
+                crate::voice_input::VoiceSnapshot::Transcribing { .. } => {
+                    let tx = cancel_r.pos.x + cancel_r.size.x + 10.0;
+                    b.d.label_elided(
+                        cx,
+                        rect(tx, field_y, (x + cw - tx - 8.0).max(0.0), bar_h),
+                        false,
+                        tok.font.body,
+                        accent,
+                        HAlign::Left,
+                        "Transcribing voice\u{2026}",
+                    );
+                    shown.push("voice: transcribing".into());
+                }
+                _ => {}
+            }
+        } else {
+            let mut b = Buttons { d: &mut self.d, tok, hover };
+            let show_mic = usable && !person_running && crate::voice_input::supported();
             let bw = b.width(cx, label);
-            let field_w = cw - bw - 8.0;
+            let mic_w = if show_mic { b.width(cx, "Mic") } else { 0.0 };
+            let right_w = bw + if show_mic { mic_w + 6.0 } else { 0.0 };
+            let field_w = (cw - right_w - 8.0).max(40.0);
             let inner_w = (field_w - tok.spacing.control_padding_x * 2.0).max(1.0);
             let ts = b.d.text_scale();
             let px = tok.font.body * ts;
@@ -1611,9 +1781,15 @@ impl ShellSystemChat {
             let line_h = (px * 1.45).ceil();
             let field_h = FIELD_H.max(n as f64 * line_h + (FIELD_H - line_h));
             field_y = bottom - field_h;
-            let button = b.draw(cx, x + cw - bw, bottom - FIELD_H + (FIELD_H - 28.0) * 0.5, bw, label, enabled);
+            let btn_y = bottom - FIELD_H + (FIELD_H - 28.0) * 0.5;
+            let button = b.draw(cx, x + cw - bw, btn_y, bw, label, enabled);
             hits.push((button, hit));
             shown.push(format!("button: {label}"));
+            if show_mic {
+                let mic = b.draw(cx, button.pos.x - 6.0 - mic_w, btn_y, mic_w, "Mic", false);
+                hits.push((mic, Hit::VoiceStart));
+                shown.push("button: Mic".into());
+            }
             let field = rect(x, field_y, field_w, field_h);
             b.d.field_frame(cx, field, &tok, true, hover == Some(field));
             let inner_x = x + tok.spacing.control_padding_x;
@@ -1657,6 +1833,17 @@ impl ShellSystemChat {
         }
         shown.push(format!("prompt: {draft}"));
         let mut list_bottom = field_y - 10.0;
+
+        // Voice status / error feedback strip above the composer when present.
+        if let crate::voice_input::VoiceSnapshot::Feedback { target, text, is_error } = &voice_snap {
+            if *target == voice_target {
+                let row_y = list_bottom - 22.0;
+                let color = if *is_error { crate::shell::rgb(0xEF, 0x44, 0x44) } else { accent };
+                self.d.label_elided(cx, rect(x, row_y, cw, 18.0), false, tok.font.body_small, color, HAlign::Left, text);
+                shown.push(format!("voice_note: {text}"));
+                list_bottom = row_y - 6.0;
+            }
+        }
 
         // The open question's options, over the composer.
         if let Some(Item::Question { id, options, count, answered: None, .. }) = model.items.iter().rev().find(|i| matches!(i, Item::Question { answered: None, .. })) {
@@ -1848,7 +2035,7 @@ fn act(source: Source, hit: Hit) -> Outcome {
                 }
             }
             Hit::OpenSettings => crate::approvals::open_settings(),
-            Hit::New | Hit::Copy(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob => {}
+            Hit::New | Hit::Copy(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob | Hit::VoiceStart | Hit::VoiceCancel | Hit::VoiceInsert | Hit::VoiceSend => {}
         }
         return Outcome::Taken;
     }
@@ -1864,13 +2051,18 @@ fn act(source: Source, hit: Hit) -> Outcome {
         Hit::Retry => super::open(),
         Hit::OpenSettings => crate::approvals::open_settings(),
         // Copy needs the clipboard: `ShellSystemChat::copy_item`.
-        Hit::Copy(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob => {}
+        Hit::Copy(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob | Hit::VoiceStart | Hit::VoiceCancel | Hit::VoiceInsert | Hit::VoiceSend => {}
     }
     Outcome::Taken
 }
 
 impl Widget for ShellSystemChat {
     fn draw_walk(&mut self, cx: &mut Cx2d, _scope: &mut Scope, walk: Walk) -> DrawStep {
+        if !self.source().is_open() {
+            // Closed with the keyboard: release BEFORE end_turtle_with_area
+            // replaces `self.area` with an empty/new turtle area.
+            self.release_keyboard(cx);
+        }
         self.keep_blinking(cx);
         cx.begin_turtle(walk, self.layout);
         let mut screen = visible(cx.turtle().rect(), cx.current_pass_size());

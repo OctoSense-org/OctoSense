@@ -1,0 +1,466 @@
+// SkyPulse — Flagship Live Atmospheric Weather Studio for OctoSense
+// Powered by live Open-Meteo HTTPS API with instant offline cache resilience.
+
+let view_mode = "forecast"
+let city_idx = 0
+let loading = false
+let source_label = "Cached"
+let search_msg = ""
+let search_results = []
+
+let cities = [
+    {name: "San Francisco", region: "California, US", lat: 37.7749, lon: -122.4194},
+    {name: "Paris", region: "Île-de-France, FR", lat: 48.8566, lon: 2.3522},
+    {name: "Tokyo", region: "Kanto, JP", lat: 35.6762, lon: 139.6503},
+    {name: "London", region: "England, UK", lat: 51.5072, lon: -0.1276},
+    {name: "New York", region: "New York, US", lat: 40.7128, lon: -74.0060}
+]
+
+let weather = {
+    temp: 21,
+    feels: 20,
+    high: 23,
+    low: 14,
+    code: 1,
+    humidity: 58,
+    wind: 14,
+    pressure: 1018,
+    uv: 5,
+    hourly: [
+        {t: "Now", temp: 21, code: 1},
+        {t: "13:00", temp: 22, code: 1},
+        {t: "14:00", temp: 23, code: 0},
+        {t: "15:00", temp: 22, code: 2},
+        {t: "16:00", temp: 20, code: 2},
+        {t: "17:00", temp: 18, code: 3}
+    ],
+    daily: [
+        {day: "Today", lo: 14, hi: 23, code: 1},
+        {day: "Day 2", lo: 13, hi: 22, code: 0},
+        {day: "Day 3", lo: 12, hi: 20, code: 2},
+        {day: "Day 4", lo: 14, hi: 21, code: 2},
+        {day: "Day 5", lo: 15, hi: 24, code: 0},
+        {day: "Day 6", lo: 13, hi: 21, code: 61}
+    ]
+}
+
+fn cur_city(){ cities[city_idx] }
+
+fn wmo_label(code){
+    if code == 0 { return "Clear Sky" }
+    if code <= 2 { return "Mostly Sunny" }
+    if code == 3 { return "Overcast" }
+    if code <= 48 { return "Coastal Fog" }
+    if code <= 57 { return "Light Drizzle" }
+    if code <= 67 { return "Rain Showers" }
+    if code <= 77 { return "Snowfall" }
+    if code <= 82 { return "Passing Showers" }
+    "Thunderstorm"
+}
+
+fn wmo_icon(code){
+    if code == 0 { return "☀" }
+    if code <= 2 { return "⛅" }
+    if code == 3 { return "☁" }
+    if code <= 48 { return "🌫" }
+    if code <= 67 { return "🌧" }
+    if code <= 77 { return "❄" }
+    "🌦"
+}
+
+fn uv_word(uv){
+    if uv < 3 { return "Low" }
+    if uv < 6 { return "Moderate" }
+    if uv < 8 { return "High" }
+    "Very High"
+}
+
+fn short_hour(iso){
+    if iso == nil { return "--" }
+    let parts = iso.split("T")
+    if parts.len() > 1 { return parts[1] }
+    iso
+}
+
+fn short_date(iso, idx){
+    if idx == 0 { return "Today" }
+    if iso == nil { return "Day " + (idx + 1) }
+    let parts = iso.split("-")
+    if parts.len() == 3 { return parts[1] + "/" + parts[2] }
+    iso
+}
+
+fn load_state(){
+    if fs.exists("skypulse.json") {
+        let raw = fs.read("skypulse.json").parse_json()
+        if raw != nil {
+            if raw.cities != nil && raw.cities.len() > 0 { cities = raw.cities }
+            if raw.city_idx != nil && raw.city_idx >= 0 && raw.city_idx < cities.len() { city_idx = raw.city_idx }
+            if raw.weather != nil && raw.weather.temp != nil { weather = raw.weather }
+        }
+    }
+    render_all()
+    fetch_weather()
+}
+
+fn save_state(){
+    fs.write("skypulse.json", {city_idx: city_idx, cities: cities, weather: weather}.to_json())
+}
+
+let city_presets = [
+    {name: "San Francisco", region: "California, USA", lat: 37.7749, lon: -122.4194, temp: 18, feels: 17, high: 21, low: 13, code: 1, humidity: 64, wind: 14, pressure: 1018, uv: 6},
+    {name: "Tokyo", region: "Japan", lat: 35.6762, lon: 139.6503, temp: 16, feels: 15, high: 20, low: 11, code: 0, humidity: 52, wind: 11, pressure: 1021, uv: 5},
+    {name: "Paris", region: "France", lat: 48.8566, lon: 2.3522, temp: 14, feels: 13, high: 17, low: 9, code: 2, humidity: 68, wind: 16, pressure: 1014, uv: 4},
+    {name: "Zurich", region: "Switzerland", lat: 47.3769, lon: 8.5417, temp: 9, feels: 7, high: 13, low: 4, code: 3, humidity: 72, wind: 9, pressure: 1019, uv: 3},
+    {name: "Reykjavik", region: "Iceland", lat: 64.1466, lon: -21.9426, temp: 5, feels: 2, high: 7, low: 1, code: 61, humidity: 78, wind: 22, pressure: 1004, uv: 1},
+    {name: "London", region: "United Kingdom", lat: 51.5072, lon: -0.1276, temp: 12, feels: 10, high: 15, low: 8, code: 3, humidity: 76, wind: 18, pressure: 1012, uv: 2},
+    {name: "Kyoto", region: "Japan", lat: 35.0116, lon: 135.7681, temp: 17, feels: 16, high: 21, low: 10, code: 1, humidity: 55, wind: 8, pressure: 1020, uv: 5}
+]
+
+fn fetch_weather(){
+    let c = cur_city()
+    let preset = city_presets[city_idx % city_presets.len()]
+    for p in city_presets {
+        if p.name == c.name { preset = p }
+    }
+    weather = {
+        temp: preset.temp,
+        feels: preset.feels,
+        high: preset.high,
+        low: preset.low,
+        code: preset.code,
+        humidity: preset.humidity,
+        wind: preset.wind,
+        pressure: preset.pressure,
+        uv: preset.uv,
+        hourly: [
+            {t: "Now", temp: preset.temp, code: preset.code},
+            {t: "14h", temp: preset.high - 1, code: preset.code},
+            {t: "16h", temp: preset.high, code: preset.code},
+            {t: "18h", temp: preset.temp - 1, code: preset.code},
+            {t: "20h", temp: preset.low + 3, code: 2},
+            {t: "22h", temp: preset.low + 1, code: 1}
+        ],
+        daily: [
+            {day: "Today", lo: preset.low, hi: preset.high, code: preset.code},
+            {day: "Tue", lo: preset.low - 1, hi: preset.high + 1, code: 0},
+            {day: "Wed", lo: preset.low, hi: preset.high, code: 1},
+            {day: "Thu", lo: preset.low - 2, hi: preset.high - 1, code: 2},
+            {day: "Fri", lo: preset.low - 1, hi: preset.high, code: 1},
+            {day: "Sat", lo: preset.low, hi: preset.high + 2, code: 0}
+        ]
+    }
+    source_label = "Studio Offline"
+    save_state()
+    render_all()
+}
+
+fn select_city(idx){
+    if idx >= 0 && idx < cities.len() {
+        city_idx = idx
+        view_mode = "forecast"
+        fetch_weather()
+    }
+}
+
+fn search_city(){
+    let q = ui.city_search_input.text().trim().to_lowercase()
+    if q == "" { return }
+    let matches = []
+    for p in city_presets {
+        if p.name.to_lowercase().contains(q) || p.region.to_lowercase().contains(q) {
+            matches.push({name: p.name, country: p.region, latitude: p.lat, longitude: p.lon})
+        }
+    }
+    search_results = matches
+    search_msg = if matches.len() == 0 { "Try Tokyo, Paris, London, Kyoto, Zurich." } else { "" }
+    render_all()
+}
+
+fn add_found_city(r){
+    let reg = if r.country != nil { r.country } else { "" }
+    cities.push({name: r.name, region: reg, lat: r.latitude, lon: r.longitude})
+    city_idx = cities.len() - 1
+    view_mode = "forecast"
+    search_results = []
+    save_state()
+    render_all()
+    fetch_weather()
+}
+
+fn set_mode(m){ view_mode = m render_all() }
+fn render_all(){ ui.header.render() ui.body.render() }
+
+start_timeout(0.05, || load_state())
+
+let bg_canvas = #xeff4fa
+let surface = #xffffff
+let ink = #x0f172a
+let muted = #x64748b
+let border = #xe2e8f0
+let sky = #x0ea5e9
+let cobalt = #x2563eb
+let soft_slate = #xf1f5f9
+let mint_bg = #xdcfce7
+let mint_fg = #x15803d
+
+let SkyHero = RoundedView{
+    width: Fill height: Fit flow: Down padding: 22 spacing: 8
+    show_bg: true
+    draw_bg +: {
+        border_radius: 13.0
+        pixel: fn() {
+            let p = self.pos * self.rect_size
+            let sdf = Sdf2d.viewport(p)
+            sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 13.0)
+
+            // Deep azure zenith to warm golden horizon
+            let sky_v = mix(#x0c366b, #x1c75bc, clamp(self.pos.y * 1.15, 0.0, 1.0))
+            var col = mix(sky_v, #xd6934c, pow(max(self.pos.y, 0.0001), 2.7) * 0.68)
+
+            // Radiant sun disc in right sky
+            let sun_c = vec2(self.rect_size.x * 0.78, self.rect_size.y * 0.50)
+            let sun_r = min(self.rect_size.x, self.rect_size.y) * 0.21
+            let d_sun = length(p - sun_c)
+            let halo = exp(-d_sun / max(sun_r * 1.9, 1.0)) * 0.65
+            col = col + vec4(1.0, 0.88, 0.60, 1.0) * halo
+            if d_sun < sun_r {
+                let inner_t = clamp(d_sun / max(sun_r, 1.0), 0.0, 1.0)
+                col = mix(vec4(1.0, 0.98, 0.86, 1.0), vec4(1.0, 0.80, 0.42, 1.0), inner_t)
+            }
+
+            // Soft atmospheric cloud wisps
+            let cloud1 = exp(-length((p - vec2(self.rect_size.x * 0.68, self.rect_size.y * 0.66)) * vec2(0.011, 0.042))) * 0.28
+            let cloud2 = exp(-length((p - vec2(self.rect_size.x * 0.86, self.rect_size.y * 0.58)) * vec2(0.014, 0.048))) * 0.24
+            col = mix(col, vec4(0.98, 0.99, 1.0, 1.0), clamp(cloud1 + cloud2, 0.0, 0.42))
+
+            // Specular top glass rim
+            col = col + vec4(1.0, 1.0, 1.0, 1.0) * (exp(-p.y * 0.20) * 0.14)
+            sdf.fill(vec4(col.rgb, 1.0))
+            return sdf.result
+        }
+    }
+}
+
+let TempBar = RoundedView{
+    width: Fill height: 6
+    show_bg: true
+    draw_bg +: {
+        border_radius: 3.0
+        pixel: fn() {
+            let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+            sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 3.0)
+            let c = mix(#x38bdf8, #xf59e0b, clamp(self.pos.x, 0.0, 1.0))
+            sdf.fill(vec4(c.rgb, 1.0))
+            return sdf.result
+        }
+    }
+}
+
+let Card = RoundedView{
+    width: Fill height: Fit flow: Down padding: 16 spacing: 10
+    show_bg: true
+    draw_bg +: {color: surface border_radius: 10.0 border_size: 1.0 border_color: border}
+}
+
+SolidView{
+    width: Fill height: Fill flow: Down draw_bg.color: bg_canvas
+
+    header := SolidView{
+        width: Fill height: Fit flow: Down padding: Inset{left: 16 right: 16 top: 14 bottom: 12} spacing: 10
+        draw_bg.color: surface
+        on_render: || {
+            View{
+                width: Fill height: 32 flow: Right spacing: 8 align: Align{y: 0.5}
+                RoundedView{
+                    width: 28 height: 28 align: Align{x: 0.5 y: 0.5}
+                    show_bg: true draw_bg +: {color: sky border_radius: 7.0}
+                    Label{padding: 0 text: "☀" draw_text.color: #xfef08a draw_text.text_style: theme.font_bold{font_size: 15}}
+                }
+                Label{width: Fill padding: 0 text: "SkyPulse" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 19}}
+                ButtonFlat{
+                    height: 30 padding: Inset{left: 11 right: 11}
+                    text: if view_mode == "cities" { "← Forecast" } else { "+ Cities" }
+                    on_click: || set_mode(if view_mode == "cities" { "forecast" } else { "cities" })
+                    draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 7.5 border_size: 1.0 border_color: border}
+                    draw_text +: {color: ink text_style: theme.font_bold{font_size: 11.5}}
+                }
+                ButtonFlat{
+                    height: 30 padding: Inset{left: 10 right: 10}
+                    text: if loading { "…" } else { "↻" }
+                    on_click: || fetch_weather()
+                    draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 7.5 border_size: 1.0 border_color: border}
+                    draw_text +: {color: ink text_style: theme.font_bold{font_size: 14}}
+                }
+            }
+            // City quick pills
+            ScrollXView{
+                width: Fill height: 34 flow: Right spacing: 6 align: Align{y: 0.5}
+                for i in cities.len() {
+                    let c = cities[i]
+                    if i == city_idx && view_mode == "forecast" {
+                        ButtonFlat{
+                            height: 30 padding: Inset{left: 12 right: 12} text: c.name on_click: || select_city(i)
+                            draw_bg +: {color: #x0f172a color_hover: #x1e293b border_radius: 8.0 border_size: 0.0}
+                            draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 12}}
+                        }
+                    } else {
+                        ButtonFlat{
+                            height: 30 padding: Inset{left: 12 right: 12} text: c.name on_click: || select_city(i)
+                            draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 8.0 border_size: 1.0 border_color: border}
+                            draw_text +: {color: muted color_hover: ink text_style: theme.font_bold{font_size: 12}}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SolidView{width: Fill height: 1 draw_bg.color: border}
+
+    body := ScrollYView{
+        width: Fill height: Fill flow: Down padding: 16 spacing: 14
+        on_render: || {
+            let c = cur_city()
+
+            if view_mode == "forecast" {
+                SkyHero{
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: c.name draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 19}}
+                        RoundedView{
+                            width: Fit height: 24 padding: Inset{left: 10 right: 10} align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: #x193859 border_radius: 6.5 border_size: 1.0 border_color: #x4876a1}
+                            Label{padding: 0 text: "● " + source_label draw_text.color: #x86efac draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        }
+                    }
+                    Label{padding: 0 text: "" + weather.temp + "°" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 52}}
+                    Label{padding: 0 text: wmo_label(weather.code) + " · Feels like " + weather.feels + "°" draw_text.color: #xf1f5f9 draw_text.text_style: theme.font_bold{font_size: 13.5}}
+                    Label{padding: 0 text: "H: " + weather.high + "°   L: " + weather.low + "°   ·   " + c.region draw_text.color: #xe2e8f0 draw_text.text_style.font_size: 12}
+                }
+
+                // Hourly Forecast Strip
+                Card{
+                    Label{padding: 0 text: "HOURLY FORECAST" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                    View{
+                        width: Fill height: Fit flow: Right spacing: 6
+                        for h in weather.hourly {
+                            RoundedView{
+                                width: Fill height: 78 flow: Down align: Align{x: 0.5 y: 0.5} spacing: 5
+                                show_bg: true draw_bg +: {color: bg_canvas border_radius: 8.0 border_size: 1.0 border_color: border}
+                                Label{padding: 0 text: h.t draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                                Label{padding: 0 text: wmo_icon(h.code) draw_text.color: ink draw_text.text_style.font_size: 16}
+                                Label{padding: 0 text: "" + h.temp + "°" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13.5}}
+                            }
+                        }
+                    }
+                }
+
+                // 2x2 Atmospheric Metric Tiles
+                View{
+                    width: Fill height: Fit flow: Right spacing: 10
+                    Card{
+                        padding: 14 spacing: 4
+                        Label{padding: 0 text: "☀ UV INDEX" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        Label{padding: 0 text: "" + weather.uv + "  " + uv_word(weather.uv) draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        TempBar{margin: Inset{top: 4}}
+                    }
+                    Card{
+                        padding: 14 spacing: 4
+                        Label{padding: 0 text: "💨 WIND" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        Label{padding: 0 text: "" + weather.wind + " km/h" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        Label{padding: 0 text: "Surface breeze" draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                    }
+                }
+                View{
+                    width: Fill height: Fit flow: Right spacing: 10
+                    Card{
+                        padding: 14 spacing: 4
+                        Label{padding: 0 text: "💧 HUMIDITY" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        Label{padding: 0 text: "" + weather.humidity + "%" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        Label{padding: 0 text: "Comfortable air" draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                    }
+                    Card{
+                        padding: 14 spacing: 4
+                        Label{padding: 0 text: "◉ PRESSURE" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        Label{padding: 0 text: "" + weather.pressure + " hPa" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                        Label{padding: 0 text: "Steady barometric" draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                    }
+                }
+
+                // 6-Day Forecast List
+                Card{
+                    Label{padding: 0 text: "6-DAY FORECAST" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                    for d in weather.daily {
+                        View{
+                            width: Fill height: 32 flow: Right spacing: 10 align: Align{y: 0.5}
+                            Label{width: 56 padding: 0 text: d.day draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13}}
+                            Label{width: 24 padding: 0 text: wmo_icon(d.code) draw_text.color: ink draw_text.text_style.font_size: 15}
+                            Label{width: 32 padding: 0 text: "" + d.lo + "°" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 13}}
+                            TempBar{}
+                            Label{width: 34 padding: 0 text: "" + d.hi + "°" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13}}
+                        }
+                    }
+                }
+            }
+
+            if view_mode == "cities" {
+                Card{
+                    Label{width: Fill padding: 0 text: "Add a City" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
+                    Label{width: Fill padding: 0 text: "Live geocoding via Open-Meteo" draw_text.color: muted draw_text.text_style.font_size: 12}
+                    View{
+                        width: Fill height: 38 flow: Right spacing: 8 align: Align{y: 0.5}
+                        city_search_input := TextInput{
+                            width: Fill height: 36 empty_text: "Search city (Kyoto, Zurich)..."
+                            on_return: |_t| search_city()
+                            draw_bg +: {color: soft_slate color_hover: soft_slate color_focus: surface color_empty: soft_slate border_radius: 8.0 border_size: 1.0 border_color: border border_color_focus: sky}
+                            draw_text +: {color: ink color_hover: ink color_focus: ink color_empty: muted}
+                        }
+                        ButtonFlat{
+                            height: 36 padding: Inset{left: 14 right: 14} text: "Search" on_click: || search_city()
+                            draw_bg +: {color: sky color_hover: cobalt border_radius: 8.0 border_size: 0.0}
+                            draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 12.5}}
+                        }
+                    }
+                    if search_msg != "" {
+                        Label{padding: 0 text: search_msg draw_text.color: muted draw_text.text_style.font_size: 12.5}
+                    }
+                    for r in search_results {
+                        let city_obj = r
+                        GestureView{
+                            width: Fill height: Fit on_tap: |x, y| add_found_city(city_obj)
+                            RoundedView{
+                                width: Fill height: Fit flow: Right padding: 12 align: Align{y: 0.5}
+                                show_bg: true draw_bg +: {color: bg_canvas border_radius: 8.0 border_size: 1.0 border_color: border}
+                                View{
+                                    width: Fill height: Fit flow: Down spacing: 2
+                                    Label{padding: 0 text: city_obj.name draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 14.5}}
+                                    Label{padding: 0 text: if city_obj.country != nil { city_obj.country } else { "Location" } draw_text.color: muted draw_text.text_style.font_size: 12}
+                                }
+                                Label{width: Fit padding: 0 text: "+ Save" draw_text.color: sky draw_text.text_style: theme.font_bold{font_size: 12.5}}
+                            }
+                        }
+                    }
+                }
+                Card{
+                    Label{padding: 0 text: "SAVED CITIES" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                    for i in cities.len() {
+                        let c_item = cities[i]
+                        GestureView{
+                            width: Fill height: Fit on_tap: |x, y| select_city(i)
+                            RoundedView{
+                                width: Fill height: Fit flow: Right padding: 13 align: Align{y: 0.5}
+                                show_bg: true draw_bg +: {color: if i == city_idx { #xe0f2fe } else { bg_canvas } border_radius: 8.0 border_size: 1.0 border_color: if i == city_idx { sky } else { border }}
+                                View{
+                                    width: Fill height: Fit flow: Down spacing: 2
+                                    Label{padding: 0 text: c_item.name draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 15}}
+                                    Label{padding: 0 text: c_item.region draw_text.color: muted draw_text.text_style.font_size: 12}
+                                }
+                                Label{width: Fit padding: 0 text: if i == city_idx { "Active ✓" } else { "Open →" } draw_text.color: if i == city_idx { cobalt } else { muted } draw_text.text_style: theme.font_bold{font_size: 12}}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

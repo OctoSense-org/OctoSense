@@ -12,6 +12,7 @@ serde_json  = { workspace = true }
 uuid        = { workspace = true }
 chrono      = { workspace = true }
 octos-core  = { workspace = true }
+octos-ui-protocol = { workspace = true }
 keyring     = { workspace = true, optional = true }
 # Android keychain-fallback diagnostics (`crate::keychain` file-store path).
 log         = { workspace = true }
