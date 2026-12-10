@@ -16,7 +16,7 @@ fn function(name: &str) -> &'static str {
 
 fn run(code: &str) -> (ScriptValue, Vec<String>, ScriptVm<'static>) {
     let host = Box::leak(Box::new(ScriptVmHost::new((), ())));
-    let mut vm = ScriptVm { host, bx: Box::new(ScriptVmBase::new()) };
+    let mut vm = ScriptVm { host: host.host_context(), bx: Box::new(ScriptVmBase::new()) };
     vm.bx.captured_errors = Some(Vec::new());
     let value = vm.with_instruction_limit(500_000, |vm| vm.eval(ScriptMod { file: "news_script_test.splash".into(), code: format!("{code}\n;"), ..Default::default() }));
     let errors = vm.take_errors();

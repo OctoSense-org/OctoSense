@@ -373,7 +373,13 @@ pub fn register_host_services() {
         octosense_appstore::host_api::register_runtime_feature("video.playback_controls", 1);
         octosense_appstore::host_api::register_runtime_feature("camera.capture_intent", 1);
         crate::charts::register_feature();
-        octosense_markdown_editor::register();
+        // The map fetches its archive and tiles itself, past an isolate's host
+        // service bridge, so upstream keeps the map family out of Splash isolates.
+        // The host gives it to the isolates whose policy grants `net` (Maps), as
+        // the fork's runtime gave it to every script app.
+        makepad_widgets::widget_async::register_splash_isolate_mod_for("net", install_map_view);
+        // jit line: the GitHub Notes editor (crates/markdown-editor, on Rinx's article
+        // widgets) is not ported, so its runtime feature is not registered.
         crate::connected_review::register();
         octosense_oauth_service::host_inbox::register_with_review_hook(crate::connected_review::sheet);
         octosense_oauth_service::host_inbox::set_publication_verifier(|app, account, card_id| {
@@ -1320,14 +1326,14 @@ mod tests {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         cx.with_vm(makepad_widgets::script_mod);
         let mut host = crate::module_host::ModuleHost::default();
-        host.apply_style(&mut cx, &desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android));
+        host.apply_style(&mut cx, &desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(false)));
         for (index, app) in catalog.iter().enumerate() {
             let module = registry.module(&app.id).unwrap();
             let client = index as u64 + 1;
             host.create(&mut cx, client, module, module.open_schema().empty_open().unwrap(), dvec2(400.0, 700.0)).unwrap();
             let instance = host.get(client).unwrap();
             assert!(!instance.root.is_empty(), "{} must provide a real view", app.id);
-            cx.with_script_vm_id_trusted(instance.vm_id, |vm| {
+            cx.with_script_vm_id(instance.vm_id, |vm| {
                 assert!(script_eval!(vm, {mod.theme.font_regular.font_family.latin.res}).as_handle().is_some(),
                         "{} must have the Android font resource", app.id);
                 assert!(script_eval!(vm, {mod.res}).is_nil(), "resource loading stays restricted after registration");
@@ -1347,7 +1353,9 @@ mod tests {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         cx.with_vm(makepad_widgets::script_mod);
         let mut host = crate::module_host::ModuleHost::default();
-        for (index, app) in build_rows(bundled_catalog()).iter().enumerate() {
+        // `self::`: the block's `use makepad_widgets::*` above would otherwise take the
+        // property inspector's build_rows.
+        for (index, app) in self::build_rows(bundled_catalog()).iter().enumerate() {
             let module = registry.module(&app.id).unwrap();
             let client = index as u64 + 1;
             host.create(&mut cx, client, module, module_open(module, app).unwrap(), dvec2(400.0, 700.0)).unwrap();
@@ -1357,7 +1365,7 @@ mod tests {
                 host.apply_style(&mut cx, &choice.sheet(crate::desktop::DesktopStyle::Android, dark));
                 let instance = host.get(client).unwrap();
                 assert_eq!(instance.root.widget_uid(), uid, "{} must retain its instance", app.id);
-                cx.with_script_vm_id_trusted(instance.vm_id, |vm| {
+                cx.with_script_vm_id(instance.vm_id, |vm| {
                     let theme = vm.module(id!(theme));
                     let p = choice.palette(dark);
                     for (role, color) in [("color_bg_app", p.background), ("color_text", p.text), ("color_focus", p.accent)] {
@@ -1606,3 +1614,22 @@ mod appcard_isolate_tests {
         assert_eq!(makepad_widgets::splash::validate_splash_body(&mut cx, mini, true), Vec::<String>::new());
     }
 }
+
+/// The map family in a Splash isolate. The isolate's prelude was taken when its
+/// UI registered, before this runs, so the map's names go into it as well.
+#[cfg(any(feature = "app-hub", native_mobile))]
+fn install_map_view(vm: &mut makepad_widgets::ScriptVm) {
+    use makepad_widgets::*;
+    maps_mod(vm);
+    script_eval!(vm, {
+        mod.prelude.widgets.MapView = mod.widgets.MapView
+        mod.prelude.widgets.MapViewBase = mod.widgets.MapViewBase
+        mod.prelude.widgets.MapThemeStyle = mod.widgets.MapThemeStyle
+        mod.prelude.widgets.MapShinyStyle = mod.widgets.MapShinyStyle
+        mod.prelude.widgets.MapFillRule = mod.widgets.MapFillRule
+        mod.prelude.widgets.MapRoadRule = mod.widgets.MapRoadRule
+        mod.prelude.widgets.MapRailRule = mod.widgets.MapRailRule
+        mod.prelude.widgets.MapWaterwayRule = mod.widgets.MapWaterwayRule
+    });
+}
+

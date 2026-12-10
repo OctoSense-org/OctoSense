@@ -11,16 +11,16 @@
     "id": "browser",
     "label": "Browser",
     "source": "makepad",
-    "package": "makepad-browser",
-    "bin": "browser",
+    "package": "makepad-app-browser",
+    "bin": "makepad-app-browser",
     "policy": "focus"
   },
   {
     "id": "files",
     "label": "Files",
     "source": "makepad",
-    "package": "makepad-files",
-    "bin": "files",
+    "package": "makepad-app-files",
+    "bin": "makepad-app-files",
     "policy": "focus",
     "args": [
       "--demo"
@@ -38,8 +38,8 @@
     "id": "task",
     "label": "Task Manager",
     "source": "makepad",
-    "package": "makepad-task",
-    "bin": "task",
+    "package": "makepad-app-task",
+    "bin": "makepad-app-task",
     "policy": "focus"
   },
   {
@@ -70,8 +70,8 @@
     "id": "finance",
     "label": "Finance",
     "source": "makepad",
-    "package": "makepad-finance",
-    "bin": "finance",
+    "package": "makepad-app-finance",
+    "bin": "makepad-app-finance",
     "policy": "focus"
   },
   {
@@ -103,31 +103,31 @@
     "label": "Route",
     "source": "makepad",
     "package": "makepad-app-route",
-    "bin": "route",
+    "bin": "makepad-app-route",
     "policy": "focus"
   },
   {
     "id": "image",
     "label": "Image Viewer",
     "source": "makepad",
-    "package": "makepad-image",
-    "bin": "image",
+    "package": "makepad-app-image",
+    "bin": "makepad-app-image",
     "policy": "new"
   },
   {
     "id": "pdf",
     "label": "PDF Viewer",
     "source": "makepad",
-    "package": "makepad-pdf",
-    "bin": "pdf",
+    "package": "makepad-app-pdf",
+    "bin": "makepad-app-pdf",
     "policy": "new"
   },
   {
     "id": "aichat",
     "label": "AI",
     "source": "makepad",
-    "package": "makepad-aichat",
-    "bin": "aichat",
+    "package": "makepad-app-aichat",
+    "bin": "makepad-app-aichat",
     "policy": "new"
   }
 ]

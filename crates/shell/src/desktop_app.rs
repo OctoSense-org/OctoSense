@@ -137,6 +137,13 @@ impl App {
         state.phone.shade.dark = dark;
         // Glance cards that name no theme take the shell's mode.
         crate::glance_card::set_dark(dark);
+        // So do Splash isolates: upstream's default is Dark, so an app launched under
+        // a light desktop came up dark until the next style change restyled it.
+        makepad_widgets::widget_async::set_splash_theme(if dark {
+            makepad_widgets::widget_async::SplashTheme::Dark
+        } else {
+            makepad_widgets::widget_async::SplashTheme::Light
+        });
         // Toasts draw an app's icon as the dock does, in this style.
         if let Some(mut notes) = self.ui.widget(cx, ids!(shell_notes)).borrow_mut::<crate::shell::notifications::ShellNotifications>() {
             notes.icon_style = style;

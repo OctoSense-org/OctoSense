@@ -575,30 +575,29 @@ impl StudioApp {
         let tree = WidgetTree::default();
         let card = self.view.widget(cx, ids!(card));
         tree.set_root_widget(card.clone());
+        // Upstream's tree has no fork `snapshot`: every live widget comes from
+        // `flat_tree`, read through its WidgetRef. A widget's value and checked
+        // state have no common accessor upstream, so they stay null; a View's
+        // `selected` is its own field.
+        let rows = tree.flat_tree(cx);
         let mut names: HashMap<String, usize> = HashMap::new();
-        let widgets: Vec<Value> = tree
-            .snapshot(cx)
-            .into_iter()
-            .map(|w| {
-                let occurrence = names.entry(w.id.clone()).or_default();
-                let selector = format!("{}@{}", w.id, *occurrence);
+        let widgets: Vec<Value> = rows
+            .iter()
+            .filter(|row| !row.inspector)
+            .map(|row| {
+                let widget = tree.widget(WidgetUid(row.uid));
+                let occurrence = names.entry(row.name.clone()).or_default();
+                let selector = format!("{}@{}", row.name, *occurrence);
                 *occurrence += 1;
+                let area = widget.area();
+                let rect = if area.is_valid(cx) { area.rect(cx) } else { Rect::default() };
                 // Splash.text() is source code, not painted UI text. Never
                 // let source literals satisfy a functional visible-text check.
-                let text = if w.widget_type == "Splash" {
-                    None
-                } else {
-                    w.text
-                };
-                let value = if w.widget_type == "Splash" {
-                    None
-                } else {
-                    w.value
-                };
+                let text = Some(widget.text()).filter(|text| row.ty != "Splash" && !text.is_empty());
                 json!({
-            "id":w.id,"selector":selector,"type":w.widget_type,"rect":[w.x,w.y,w.width,w.height],
-            "visible":w.visible,"enabled":w.enabled,"text":text,"value":value,
-            "checked":w.checked,"selected":w.selected})
+            "id":row.name,"selector":selector,"type":row.ty,"rect":[rect.pos.x,rect.pos.y,rect.size.x,rect.size.y],
+            "visible":widget.visible(),"enabled":!widget.disabled(cx),"text":text,"value":Value::Null,
+            "checked":Value::Null,"selected":widget.borrow::<View>().and_then(|view| view.selected)})
             })
             .collect();
         let mut geometry: Value =
@@ -606,7 +605,6 @@ impl StudioApp {
         // ScrollYView is a View template, so its Rust type alone cannot tell
         // intentional viewport clipping from a layout bug. Read its inherited
         // scroll_bars setting in its own VM without evaluating any app code.
-        let rows = tree.flat_tree(cx);
         let mut name_counts = HashMap::<String, usize>::new();
         for row in &rows {
             *name_counts.entry(row.name.clone()).or_default() += 1;
@@ -657,7 +655,12 @@ impl StudioApp {
             }
         }
         let checks = check_geometry(&geometry);
-        json!({"widgets":widgets,"geometry":geometry,"tree":tree.compact_dump(cx),"checks":checks})
+        // One line per live widget, indented by depth: the fork's compact dump, from
+        // upstream's flattened tree.
+        let dump: String = rows.iter().filter(|row| !row.inspector)
+            .map(|row| format!("{}{} {}\n", "  ".repeat(row.depth as usize), row.name, row.ty))
+            .collect();
+        json!({"widgets":widgets,"geometry":geometry,"tree":dump,"checks":checks})
     }
     fn target(&self, cx: &mut Cx, id: &str) -> Result<DVec2, String> {
         let snapshot = self.instrument(cx);
@@ -995,7 +998,7 @@ pub fn readback(cx: &mut Cx, result: TextureReadback) -> Option<TextureReadback>
     let id = capture.pending.request.id.clone();
     // `frozen` pins the exact app framebuffer until readback completion above.
     drop(capture.frozen);
-    let task=cx.task_pool().submit(Lane::Heavy,move||{
+    let task=cx.task_pool().submit(makepad_widgets::makepad_platform::thread::Class::Background,move||{
         let mut p=capture.pending;
         let outcome=(||{
             valid(&p)?;

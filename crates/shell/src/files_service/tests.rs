@@ -364,7 +364,7 @@ fn a_selected_document_is_staged_off_the_ui_thread_and_linked_in_against_the_liv
             manifest: Some(manifest.clone()),
             _reservation: std::sync::Arc::new(Reservation::acquire().unwrap()),
         };
-        PENDING.with(|slot| *slot.borrow_mut() = Some(Pending { id, work, export: None }));
+        PENDING.with(|slot| *slot.borrow_mut() = Some(super::Pending { id, work, export: None }));
         let bytes: std::sync::Arc<[u8]> = vec![7u8; len].into();
         let file = VirtualFile { name: "document.pdf".into(), mime: "application/pdf".into(), bytes, size: len as u64 };
         handle_event(&mut cx, &Event::Actions(vec![Box::new(FileDialogAction::FileLoaded { id, files: vec![file] })]));

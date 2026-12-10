@@ -371,7 +371,7 @@ pub(crate) fn open_host_settings(pane: &str) {
 /// the field with the keyboard, as from the Mac's own keyboard.
 #[cfg(target_os = "macos")]
 fn mac_character_palette() {
-    use makepad_widgets::makepad_platform::{makepad_objc_sys::{class, msg_send, sel, sel_impl}, os::apple::apple_sys::*};
+    use makepad_widgets::makepad_platform::{makepad_objc_sys::{class, msg_send, sel, sel_impl}, makepad_apple_sys::{ObjcId, nil, BOOL, YES}};
     unsafe {
         let app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
         let () = msg_send![app, orderFrontCharacterPalette: nil];
@@ -384,7 +384,7 @@ fn mac_character_palette() {}
 /// Whether this Mac's AppKit answers Start Dictation…; its row is left out where it doesn't.
 #[cfg(target_os = "macos")]
 fn mac_can_dictate() -> bool {
-    use makepad_widgets::makepad_platform::{makepad_objc_sys::{class, msg_send, sel, sel_impl}, os::apple::apple_sys::*};
+    use makepad_widgets::makepad_platform::{makepad_objc_sys::{class, msg_send, sel, sel_impl}, makepad_apple_sys::{ObjcId, nil, BOOL, YES}};
     unsafe {
         let app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
         let answers: BOOL = msg_send![app, respondsToSelector: sel!(startDictation:)];
@@ -400,7 +400,7 @@ fn mac_can_dictate() -> bool {
 /// Start Dictation…: AppKit's own, to the window's text input.
 #[cfg(target_os = "macos")]
 fn mac_start_dictation() {
-    use makepad_widgets::makepad_platform::{makepad_objc_sys::{class, msg_send, sel, sel_impl}, os::apple::apple_sys::*};
+    use makepad_widgets::makepad_platform::{makepad_objc_sys::{class, msg_send, sel, sel_impl}, makepad_apple_sys::{ObjcId, nil, BOOL, YES}};
     if !mac_can_dictate() {
         return;
     }

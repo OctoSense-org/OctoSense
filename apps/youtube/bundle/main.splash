@@ -532,10 +532,10 @@ let TouchRoot = SolidView{width: Fill height: Fill flow: Overlay align: Align{x:
                                 frame.corner.badge.length.text: h.length text.title.text: h.title text.meta.text: meta(h)}
                         }
                     }
-                } else for h in hits {
+                } else { for h in hits {
                     VideoRow{on_tap: |x, y| play(h) frame.thumb.src: http_resource(h.thumb)
                         frame.corner.badge.length.text: h.length text.title.text: h.title text.meta.text: meta(h)}
-                }
+                } }
             }
         }
         history_empty := View{visible: false width: Fill height: 200 align: Align{x: 0.5 y: 0.5}

@@ -1011,7 +1011,7 @@ let TouchFull =
                             if store.albums.len() == 0 {
                                 Label{text: "Your albums start here. Tap + Album to create one." draw_text.color: secondary draw_text.text_style.font_size: 13}
                             }
-                            else for pair in grid_rows_of(store.albums, 2) {
+                            else { for pair in grid_rows_of(store.albums, 2) {
                                 View{width: Fill height: Fit flow: Right spacing: 10
                                     for a in pair {
                                         if a.photos.len() > 0 {
@@ -1022,7 +1022,7 @@ let TouchFull =
                                     }
                                     if pair.len() == 1 { View{width: Fill height: 1} }
                                 }
-                            }
+                            } }
                             Heading{name.text: "People" detail.text: "Your familiar faces"}
                             ScrollXView{width: Fill height: Fit flow: Right spacing: 6
                                 for name in people {
@@ -1077,7 +1077,7 @@ let TouchFull =
                                     Label{text: empty_text() draw_text.color: secondary draw_text.text_style.font_size: 13}
                                 }
                             }
-                            else for section in library_sections(ids) {
+                            else { for section in library_sections(ids) {
                                 if section.title != "" { Heading{name.text: section.title detail.text: ""} }
                                 for row in grid_rows(section.ids) {
                                     View{width: Fill height: Fit flow: Right spacing: 3
@@ -1092,7 +1092,7 @@ let TouchFull =
                                         for k in grid_columns() - row.len() { View{width: Fill height: 1} }
                                     }
                                 }
-                            }
+                            } }
                         }
                     }
                 }

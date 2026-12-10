@@ -33,7 +33,7 @@ use std::os::unix::process::CommandExt;
 
 #[cfg(unix)]
 use makepad_widgets::makepad_platform::thread::CancellationToken;
-use makepad_widgets::makepad_platform::thread::{Lane, SignalToUI, TaskPool, ThreadSpawner, ThreadOptions};
+use makepad_widgets::makepad_platform::thread::{Class, SignalToUI, TaskPool, ThreadSpawner, ThreadOptions};
 #[cfg(any(unix, test))]
 use makepad_widgets::Cx;
 
@@ -814,7 +814,7 @@ pub fn kill_child_group(child: &mut ProcessGroup, grace: std::time::Duration, po
     }
     let state = child.state.clone();
     let wait = CancellationToken::new();
-    let submitted = pool.submit(Lane::Heavy, move || {
+    let submitted = pool.submit(Class::Background, move || {
         let _ = wait.wait_until(Cx::monotonic_now() + grace.as_secs_f64());
         state.signal(signal::SIGKILL, true);
     });
@@ -843,25 +843,24 @@ fn reap_child_group(mut child: ProcessGroup, _grace: std::time::Duration, pool: 
     }
     #[cfg(unix)]
     child.state.signal(signal::SIGTERM, false);
-    match pool.reserve(Lane::Heavy) {
-        Ok(slot) => slot
-            .submit(move || {
-                #[cfg(unix)]
-                {
-                    let wait = CancellationToken::new();
-                    let _ = wait.wait_until(Cx::monotonic_now() + _grace.as_secs_f64());
-                    child.state.signal(signal::SIGKILL, true);
-                }
-                #[cfg(not(unix))]
-                let _ = child.child.kill();
-                let _ = child.wait();
-            })
-            .detach(),
+    // No reservation API upstream: a refused submit falls back to the
+    // immediate kill, exactly as a failed reservation did.
+    let state = child.state.clone();
+    match pool.submit(Class::Background, move || {
+        #[cfg(unix)]
+        {
+            let wait = CancellationToken::new();
+            let _ = wait.wait_until(Cx::monotonic_now() + _grace.as_secs_f64());
+            child.state.signal(signal::SIGKILL, true);
+        }
+        #[cfg(not(unix))]
+        let _ = child.child.kill();
+        let _ = child.wait();
+    }) {
+        Ok(task) => task.detach(),
         Err(_) => {
             #[cfg(unix)]
-            child.state.signal(signal::SIGKILL, true);
-            #[cfg(not(unix))]
-            let _ = child.child.kill();
+            state.signal(signal::SIGKILL, true);
         }
     }
 }
@@ -1136,6 +1135,15 @@ pub struct LaunchPlan {
     pub program: PathBuf,
     /// Its arguments: `--stdin-loop`, the row's own, then the launch's.
     pub args: Vec<String>,
+    /// Where the program runs: a JIT launch runs the runner in the app's
+    /// checkout, which is the workspace it resolves the package in.
+    pub cwd: Option<PathBuf>,
+}
+
+/// `OCTOSENSE_JIT_RUNNER=<path to makepad or relax>`: launches run the app from source
+/// under the JIT runner instead of a cargo release build (the jit line).
+pub fn jit_runner() -> Option<PathBuf> {
+    std::env::var_os("OCTOSENSE_JIT_RUNNER").filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_file())
 }
 
 /// The workspace member a native app's build selects with the app's crate
@@ -1198,7 +1206,7 @@ pub fn launch_plan(app: &AppDef, root: Option<&Path>, extra_args: &[String]) -> 
     args.extend(extra_args.iter().cloned());
     if app.package.is_empty() {
         let program = resolve_bin(&app.bin).ok_or_else(|| format!("binary not found: {}", app.bin))?;
-        return Ok(LaunchPlan { build: None, program, args });
+        return Ok(LaunchPlan { build: None, program, args, cwd: None });
     }
     let native = crate::native_apps::find(&app.id).and_then(|n| Some((crate::native_apps::package_of(n.id)?, n.bin?)));
     let manifest_root = app.manifest.as_ref().and_then(|m| Path::new(m).parent()).map(Path::to_path_buf);
@@ -1213,7 +1221,7 @@ pub fn launch_plan(app: &AppDef, root: Option<&Path>, extra_args: &[String]) -> 
         _ => {
             let Some(checkout) = manifest_root.clone().or_else(|| root.map(Path::to_path_buf)) else {
                 let program = resolve_bin(&app.bin).ok_or_else(|| format!("binary not found: {}", app.bin))?;
-                return Ok(LaunchPlan { build: None, program, args });
+                return Ok(LaunchPlan { build: None, program, args, cwd: None });
             };
             let manifest = match &app.manifest {
                 Some(m) => PathBuf::from(m),
@@ -1224,6 +1232,14 @@ pub fn launch_plan(app: &AppDef, root: Option<&Path>, extra_args: &[String]) -> 
             (checkout, manifest, app.package.clone(), app.bin.clone(), target, locked, None)
         }
     };
+    if let Some(runner) = jit_runner() {
+        // The jit line: the runner compiles the package from the checkout at launch and
+        // caches it (target/makepad-run there); cargo builds nothing. The app's own
+        // arguments follow `--`, as the runner takes them.
+        let mut run = vec!["run".to_string(), "--quiet".to_string(), "--allow-c".to_string(), package.clone(), "--".to_string()];
+        run.extend(args);
+        return Ok(LaunchPlan { build: None, program: runner, args: run, cwd: Some(checkout) });
+    }
     let mut build = vec!["build".to_string(), "--release".to_string()];
     if locked {
         build.push("--locked".to_string());
@@ -1244,6 +1260,7 @@ pub fn launch_plan(app: &AppDef, root: Option<&Path>, extra_args: &[String]) -> 
         build: Some(BuildStep { cargo: cargo_bin(), args: build, dir: checkout.clone(), checkout, target_dir, program: program.clone() }),
         program,
         args,
+        cwd: None,
     })
 }
 
@@ -1642,6 +1659,13 @@ pub fn spawn_client(
         cmd.current_dir(&app.dir);
     } else if let Some(root) = &root {
         cmd.current_dir(root);
+    }
+    if let Some(dir) = &plan.cwd {
+        // A JIT launch runs the runner in the app's checkout, the workspace it resolves the
+        // package in (over the cwd rules above), with the macro policy a developer's checkout
+        // runs with.
+        cmd.current_dir(dir);
+        cmd.env("MAKEPAD_RUN_TRUST_MACROS", "1").env("MAKEPAD_RUN_ALLOW_C", "1");
     }
     if let Some(colors) = term_colors {
         cmd.env("MAKEPAD_TERMINAL_COLORS", colors);

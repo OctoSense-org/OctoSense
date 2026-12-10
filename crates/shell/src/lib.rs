@@ -160,7 +160,7 @@ pub use octosense_ai_host as ai_host;
 pub use makepad_widgets;
 use makepad_widgets::makepad_platform::file_dialogs::{FileDialog, FileDialogAction};
 use makepad_widgets::makepad_platform::ime::HostedEdit;
-use makepad_widgets::makepad_platform::thread::{Lane, SignalToUI, TaskHandle};
+use makepad_widgets::makepad_platform::thread::{Class, SignalToUI, TaskHandle};
 use makepad_widgets::*;
 
 /// The standalone mobile shell: the Android phone shell fills the window
@@ -1425,6 +1425,7 @@ impl App {
             let shared = shared_swapchain_from_host_swapchain(&swapchain, cx);
             let msgs = vec![
                 StudioToApp::WindowGeomChange {
+                    screen_origin: None,
                     window_id,
                     dpi_factor: dpi,
                     left: 0.0,
@@ -1432,8 +1433,9 @@ impl App {
                     width: w,
                     height: h,
                 },
-                StudioToApp::Swapchain(shared),
             ];
+            // No shared swapchain on a backend without one (upstream returns Option).
+            let msgs = msgs.into_iter().chain(shared.map(StudioToApp::Swapchain)).collect::<Vec<_>>();
             if let Some(sender) = self
                 .state_mut()
                 .clients
@@ -4045,7 +4047,7 @@ impl App {
             };
             send_to_app(&answer_to, vec![StudioToApp::ChosenFileAnswer { id, data, error }]);
         };
-        match cx.task_pool().submit(Lane::Heavy, work) {
+        match cx.task_pool().submit(Class::Background, work) {
             Ok(task) => task.detach(),
             Err(error) => {
                 log!("wm: could not queue a chosen file for client {client}: {error}");
@@ -4342,7 +4344,7 @@ impl App {
         }
         self.backgrounds_pending = true;
         log!("wm: theme '{}' has no wallpapers; fetching them", name);
-        match cx.task_pool().submit(Lane::Heavy, move || {
+        match cx.task_pool().submit(Class::Background, move || {
                 let n = theme::fetch_backgrounds_if_missing(&name);
                 log!("wm: fetched {} wallpaper(s) for '{}'", n, name);
                 n
@@ -6578,7 +6580,7 @@ impl App {
                             let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
                             path.join(format!("{timestamp}.png"))
                         } else { path.clone() };
-                        match cx.task_pool().submit(Lane::Heavy, move || {
+                        match cx.task_pool().submit(Class::Background, move || {
                             let Ok(bytes) = result.data else { return; };
                             let mut rgba = Vec::with_capacity(result.width * result.height * 4);
                             for y in 0..result.height {
@@ -6696,6 +6698,7 @@ impl App {
             call_id: format!("test-ask-{}", self.next_id),
             tool: "ask".into(),
             args: format!("{{\"text\":{}}}", text.serialize_json()),
+            caller: None,
         };
         let outcome = self.module_host.execute(cx, client, &call);
         log!("wm: ask-appcard {:?} -> client {} outcome {:?}", text, client, outcome.map(|o| matches!(o, ExecOutcome::Done(_))));
@@ -7419,6 +7422,8 @@ fn scan_theme_color(source: &str, key: &str) -> Option<Vec4f> {
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
         runtime_host::init(cx.get_data_dir(), None);
+        // The `sys` vocabulary into every card isolate, and its live-data pump.
+        octosense_l0_sys::ensure_registered();
         self.dev_generation = dev_mode::generation();
         // Host services must be registered before `agents::start()` spawns
         // `prepare_allowed`: that thread observes each agent's manifest and
@@ -7658,6 +7663,7 @@ impl MatchEvent for App {
                     key: KeyCode::KeyQ,
                     shift: true,
                     enabled: true,
+                    dock: false,
                     name: "Quit OctoSense".to_string(),
                 }],
             }],
@@ -7939,7 +7945,7 @@ impl MatchEvent for App {
 impl App {
     pub fn shell_script_mod(vm: &mut ScriptVm) -> ScriptValue {
         host::set_child_env("MAKEPAD_HOME", octosense::paths::home().as_os_str());
-        desktop_style::install(vm,desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Omarchy));
+        desktop_style::install(vm,desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Omarchy.sheet(false)));
         crate::makepad_widgets::script_mod(vm);
         charts::register(vm);
         octosense::icon_frame::script_mod(vm);
@@ -7950,15 +7956,7 @@ impl App {
         let theme_name = App::theme_name_from_env();
         let source = theme::load_theme_source(&theme_name);
         let eval_theme = |vm: &mut ScriptVm, name: &str, code: &str| -> bool {
-            let script_mod_id = ScriptMod {
-                cargo_manifest_path: env!("CARGO_MANIFEST_DIR").to_string(),
-                module_path: name.to_string(),
-                file: "theme.splash".to_string(),
-                line: 0,
-                column: 0,
-                code: code.to_string(),
-                values: vec![],
-            };
+            let script_mod_id = ScriptMod::new(env!("CARGO_MANIFEST_DIR"), &name, "theme.splash", 0, 0, &code, &[]);
             let value = vm.eval(script_mod_id);
             let errors = vm.take_errors();
             for e in &errors {
@@ -8860,6 +8858,13 @@ impl AppMain for App {
     }
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
+        // The cards' live data: the shell issues the fetches the `sys` methods queued (an
+        // isolate may not) and hands the answers back; a datum landing re-evaluates the
+        // bodies that bind it.
+        octosense_l0_sys::pump(cx);
+        if let Event::NetworkResponses(responses) = event {
+            octosense_l0_sys::handle_network_responses(cx, responses);
+        }
         if matches!(event, Event::MouseDown(_)) {
             self.mac_pressed = true;
             self.mac_press_focus = !cx.key_focus().is_empty();

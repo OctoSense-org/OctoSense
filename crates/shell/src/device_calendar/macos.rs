@@ -1,10 +1,7 @@
 //! EventKit adapter. Constructed only for a host-authorized command, on a
 //! bounded worker; tests never invoke EventKit or inspect personal calendars.
 use super::model::{Calendar, Command, EventData};
-use makepad_widgets::makepad_platform::{
-    makepad_objc_sys::{class, msg_send, objc_block, sel, sel_impl},
-    os::apple::apple_sys::*,
-};
+use makepad_widgets::makepad_platform::makepad_apple_sys::*;
 use serde_json::{json, Value};
 use std::{
     sync::{mpsc, Arc, Mutex},
@@ -29,8 +26,7 @@ unsafe fn string(object: ObjcId) -> String {
 }
 unsafe fn property(object: ObjcId, selector: Sel) -> String {
     string(
-        makepad_widgets::makepad_platform::makepad_objc_sys::__send_message(object, selector, ())
-            .unwrap(),
+        makepad_widgets::makepad_platform::makepad_objc_sys::__send_message_or_panic(object, selector, ()),
     )
 }
 

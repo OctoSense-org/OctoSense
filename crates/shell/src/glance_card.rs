@@ -522,23 +522,16 @@ static TAPS: std::sync::Mutex<Vec<Tap>> = std::sync::Mutex::new(Vec::new());
 /// acts only on calls from the isolate it owns.
 pub fn install_nav(vm: &mut ScriptVm) {
     let nav = {
-        let base = &mut *vm.bx;
-        let mut native = base.code.native.borrow_mut();
-        native.add_fn(&mut base.heap, script_args_def!(t = NIL, v = NIL), |vm, args| {
+        vm.new_fn(script_args_def!(t = NIL, v = NIL), |vm, args| {
             let t = script_value!(vm, args.t);
             let v = script_value!(vm, args.v);
-            let mut target = String::new();
-            vm.bx.heap.cast_to_string(t, &mut target);
-            let typed = (!v.is_nil()).then(|| {
-                let mut text = String::new();
-                vm.bx.heap.cast_to_string(v, &mut text);
-                text
-            });
-            queue_tap(Tap { heap: vm.bx.heap.heap_key(), target, typed });
+            let target = vm.cast_to_string(t);
+            let typed = (!v.is_nil()).then(|| vm.cast_to_string(v));
+            queue_tap(Tap { heap: vm.heap_key(), target, typed });
             NIL
         })
     };
-    vm.set_injected_global(id!(NAV), nav.into());
+    vm.set_injected_global(id!(NAV), nav);
 }
 
 /// The most `NAV` calls kept waiting: a card no surface reads cannot grow
@@ -664,11 +657,11 @@ struct WorkspaceChat {
 
 fn bounded_context(value: serde_json::Value) -> serde_json::Value {
     if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 12 * 1024) { value }
-    else { serde_json::json!({"omitted": "Exceeds card context limit"}) }
+    else { ::serde_json::json!({"omitted": "Exceeds card context limit"}) }
 }
 
 fn attach_mail_publication(binding: &mut crate::glance_chat::ContextBinding, source: &str, data: &serde_json::Value) {
-    let publication = bounded_context(serde_json::json!({"source":source, "data":data}));
+    let publication = bounded_context(::serde_json::json!({"source":source, "data":data}));
     binding.source_message["publication"] = publication;
     // Preserve the authoritative email/draft/lease when a large publication
     // would exceed the combined context budget. Never truncate its JSON/source.
@@ -684,7 +677,7 @@ impl WorkspaceChat {
         let thread = thread[..53].to_string();
         let declaration = format!("source workspace_conversation sys.chat(app: {}, thread: {}, fields: [entries, id, role, text])\nview root Surface {{ TextBody(text: \"\") }}",
             serde_json::to_string(&card.app).unwrap(), serde_json::to_string(&thread).unwrap());
-        Self { account, thread, declaration, publication: bounded_context(serde_json::json!({
+        Self { account, thread, declaration, publication: bounded_context(::serde_json::json!({
             "publisher": card.app, "card_id": card.card_id, "title": card.title, "summary": card.summary,
             "published_ms": card.published_ms, "data": card.l0.as_ref().map(|l| &l.data),
         })) }
@@ -694,7 +687,7 @@ impl WorkspaceChat {
             kind: octosense_l0_chat::ContextKind::Card,
             account: self.account.clone(), thread: self.thread.clone(),
             source_message: self.publication.clone(),
-            draft: bounded_context(serde_json::json!({"local_state": state})),
+            draft: bounded_context(::serde_json::json!({"local_state": state})),
         }
     }
     fn account_valid(&self, app: &str) -> bool {
@@ -744,7 +737,7 @@ impl L0Session {
 
     fn for_card(card: &crate::glance::GlanceCard) -> Self {
         let mut session = Self::new(&card.app, &card.l0.as_deref().cloned().unwrap_or(crate::glance::L0Source {
-            source: String::new(), data: serde_json::json!({}), mail: None,
+            source: String::new(), data: ::serde_json::json!({}), mail: None,
         }));
         session.opening_account = card.account.clone();
         session.open_url = Some(publication_open_url(card));
@@ -768,7 +761,7 @@ impl L0Session {
 
     pub(crate) fn chat_snapshot(&mut self) -> Result<serde_json::Value, String> {
         if let Some(chat) = &self.workspace_chat {
-            let data = crate::glance_chat::seed_bound(&self.app, &chat.declaration, &serde_json::json!({}), &self.store, &chat.binding(&self.store))?;
+            let data = crate::glance_chat::seed_bound(&self.app, &chat.declaration, &::serde_json::json!({}), &self.store, &chat.binding(&self.store))?;
             return Ok(data["workspace_conversation"].clone());
         }
         if let Some(mail) = &mut self.mail { mail.refresh(); }
@@ -820,7 +813,7 @@ impl L0Session {
                 kind: octosense_l0_chat::ContextKind::Card,
                 account: self.opening_account.clone().ok_or("Missing card account")?,
                 thread: octosense_l0_chat::thread_of(&source, &self.store, &data).ok_or("Missing card thread")?,
-                source_message: serde_json::json!({}), draft: serde_json::json!({}),
+                source_message: ::serde_json::json!({}), draft: ::serde_json::json!({}),
             }
         };
         binding.source_message["compose_reply"] = source_email.clone();
@@ -845,7 +838,7 @@ impl L0Session {
                 if let octoscript_ui_l0::NodeValue::Event(event) = arg {
                     let mut state = session.store.clone();
                     let outcome = octoscript_ui_l0::dispatch_reporting_with_origin(&session.source, &mut state, &node.key, event,
-                        Some(&serde_json::json!("")), data, octoscript_ui_l0::ValueOrigin::UserInput);
+                        Some(&::serde_json::json!("")), data, octoscript_ui_l0::ValueOrigin::UserInput);
                     if outcome.writes.iter().any(|write| write.helper == "sys.chat" && write.op == "append") { return true; }
                 }
             }
@@ -970,7 +963,7 @@ impl L0Session {
             // off the element as it would realize now.
             match node.as_ref().and_then(|n| node_arg(n, "value")) {
                 Some(NodeValue::Text(t)) | Some(NodeValue::Token(t)) => Some(serde_json::Value::String(t.clone())),
-                Some(NodeValue::Number(n)) => Some(serde_json::json!(n)),
+                Some(NodeValue::Number(n)) => Some(::serde_json::json!(n)),
                 _ => None,
             }
         };
@@ -1229,7 +1222,7 @@ script_mod! {
         width: Fill height: Fill flow: Overlay
         card := Splash { width: Fill height: Fill }
         // Host-owned isolate, outside the app's policy and script tree.
-        sheet := Splash { width: Fill height: Fill visible: false }
+        sheet := Splash { width: Fill height: Fill }
     }
 }
 
@@ -1454,7 +1447,12 @@ impl GlanceTiles {
             // Capture direct host children before evaluating any app source.
             // A nested app widget named `sheet` can never become host authority.
             tile.card = tile.frame.splash(cx, ids!(card));
-            if tile.workspace { tile.sheet = tile.frame.splash(cx, ids!(sheet)); }
+            if tile.workspace {
+                tile.sheet = tile.frame.splash(cx, ids!(sheet));
+                // Hidden until a host service raises it. A Splash takes only its walk from
+                // the DSL, so the starting state is set on its view here.
+                if let Some(mut s) = tile.sheet.borrow_mut() { s.view.visible = false; }
+            }
             let splash = tile.card.clone();
             tile.admitted_prompts = seat(cx, &splash, app, contained);
             if tile.workspace { splash.set_host_prompts(cx, self.foreground && tile.admitted_prompts); }
@@ -1559,7 +1557,7 @@ impl GlanceTiles {
 
 fn has_native_auth(widget: &WidgetRef) -> bool {
     if widget.borrow::<makepad_widgets::web_reader::WebReader>()
-        .is_some_and(|reader| reader.auth_browser_id().is_some()) { return true; }
+        .is_some_and(|reader| reader.auth_layer_id().is_some()) { return true; }
     let mut found = false;
     widget.children(&mut |_, child| { found |= has_native_auth(&child); });
     found
@@ -1961,7 +1959,7 @@ mod tests {
         use makepad_widgets::makepad_draw::cx_draw::CxDraw;
         let mut cx = tile_cx();
         cx.with_vm(|vm| {
-            desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Omarchy));
+            desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Omarchy.sheet(false)));
         });
         let mut tiles = GlanceTiles::scrolling();
         tiles.viewport_layout = true;
@@ -1986,7 +1984,7 @@ mod tests {
         };
         let mut identity = None;
         for dark in [false, true, false] {
-            let sheet = desktop_style::StyleSheet::load_with_appearance(desktop_style::DesktopStyle::Android, dark);
+            let sheet = desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(dark));
             crate::glance_style::select(&mut cx, &sheet);
             let card = tiles.open(&mut cx, "style-event", "test.style", false, &body);
             draw(&mut cx, &mut tiles); draw(&mut cx, &mut tiles);

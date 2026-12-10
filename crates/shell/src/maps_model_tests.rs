@@ -15,16 +15,12 @@ fn maps_model_with_limit(expression: &str, limit: usize) -> serde_json::Value {
         .split_once("\nstart_timeout(").unwrap().0;
     let mut host = ScriptVmHost::new((), ());
     let mut vm = ScriptVm {
-        host: &mut host,
+        host: host.host_context(),
         bx: Box::new(ScriptVmBase::new()),
     };
     vm.bx.captured_errors = Some(Vec::new());
     let result = vm.with_instruction_limit(limit, |vm| {
-        vm.eval(ScriptMod {
-            file: "maps_model_test.splash".into(),
-            code: format!("use mod.math.*\nuse mod.std.regex\n{source}\n{expression}\n;"),
-            ..Default::default()
-        })
+        vm.eval(ScriptMod::new("", "", "maps_model_test.splash", 0, 0, &(format!("use mod.math.*\nuse mod.std.regex\n{source}\n{expression}\n;")), &[]))
     });
     let errors = vm.take_errors();
     assert!(errors.is_empty(), "{errors:?}");

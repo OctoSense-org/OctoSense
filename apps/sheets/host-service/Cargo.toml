@@ -28,6 +28,7 @@ gridcraft-model = { workspace = true }
 gridcraft-xlsx = { workspace = true }
 # sheet.fill: the formula AST lowered onto the Splash kernel JIT (f64).
 makepad-script-compute = { workspace = true }
+makepad-script-compute-sched = { workspace = true }
 
 [dev-dependencies]
 # Generates and checks the skill's references (tests/skill.rs).

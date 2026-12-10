@@ -19,7 +19,7 @@ script_mod! {
                 }
                 body := Label {
                     width: Fill height: Fit
-                    draw_text.wrap: Words
+                   
                     draw_text.text_style: theme.font_regular{font_size: 15.0 line_spacing: 1.35}
                     draw_text.color: theme.color_text
                 }
@@ -30,7 +30,7 @@ script_mod! {
                 padding: 14
                 draw_bg +: {color: #3668e81c border_radius: 16}
                 speaker := Label {width: Fill height: Fit draw_text.text_style: theme.font_bold{font_size: 12}}
-                body := Label {width: Fill height: Fit draw_text.wrap: Words draw_text.text_style: theme.font_regular{font_size: 15 line_spacing: 1.4}}
+                body := Label {width: Fill height: Fit draw_text.text_style: theme.font_regular{font_size: 15 line_spacing: 1.4}}
             }
             // A Mac's rows: 13-point text, and a person's message that hugs
             // its words.
@@ -700,7 +700,7 @@ mod tests {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         let widget = cx.with_vm(|vm| {
             makepad_widgets::script_mod(vm);
-            desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Omarchy));
+            desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Omarchy.sheet(false)));
             vm.with_reload(makepad_widgets::script_mod);
             super::script_mod(vm);
             let value = script_eval!(vm, {use mod.widgets.* CardChat{}});
@@ -718,7 +718,7 @@ mod tests {
         widget.borrow_mut::<CardChat>().unwrap().rows = vec![MessageRow {speaker:"Assistant".into(),text:"Retained answer".into()}];
         let pass = DrawPass::new(&mut cx); let mut list = DrawList2d::new(&mut cx);
         for dark in [false,true,false] {
-            let sheet = desktop_style::StyleSheet::load_with_appearance(desktop_style::DesktopStyle::Android,dark);
+            let sheet = desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(dark));
             crate::glance_style::select(&mut cx,&sheet);
             widget.borrow_mut::<CardChat>().unwrap().set_ink(&mut cx,crate::shell::rgb(255,255,255));
             let (revision,_) = crate::glance_style::current(&mut cx);
@@ -774,7 +774,7 @@ mod tests {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         let widget = cx.with_vm(|vm| {
             makepad_widgets::script_mod(vm);
-            desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android));
+            desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(false)));
             vm.with_reload(makepad_widgets::script_mod);
             super::script_mod(vm);
             let value = script_eval!(vm, {use mod.widgets.* CardChat{}});
@@ -799,7 +799,7 @@ mod tests {
             }
         };
         for dark in [false, true, false] {
-            let sheet = desktop_style::StyleSheet::load_with_appearance(desktop_style::DesktopStyle::Android, dark);
+            let sheet = desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(dark));
             crate::glance_style::select(&mut cx, &sheet);
             widget.borrow_mut::<CardChat>().unwrap().set_ink(&mut cx, crate::shell::rgb(0, 0, 0));
             // Use the exact presentation object applied to the native editor,

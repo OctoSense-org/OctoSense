@@ -12,6 +12,13 @@ pub use host::{register_script_mods, AppShell, BODY_WIDGET};
 pub use app::l0_chat::set_folder as set_l0_chat_folder;
 #[cfg(target_os = "android")]
 mod monitor;
+pub use octoscript_widgets;
+/// The native host's composer, deep-link and browser events, as the host posts them.
+mod host_events;
+#[cfg(not(feature = "web-card"))]
+pub(crate) mod web_card_shim;
+#[cfg(not(feature = "web-card"))]
+use web_card_shim::*;
 
 use makepad_ai::*;
 use makepad_widgets::makepad_draw::svg::{
@@ -2134,7 +2141,7 @@ fn save_card_artifact(
         Ok(()) => log::info!("a2app: saved card '{name}' ({substrate}, {} bytes) → {}", body.len(), path.display()),
         Err(e) => log::warn!("a2app: save card '{name}' failed: {e}"),
     }
-    let record = serde_json::json!({
+    let record = ::serde_json::json!({
         "name": name,
         "substrate": substrate,
         "domain": domain,
@@ -5595,7 +5602,7 @@ impl Widget for ChatList {
                             // the rebuilds the flag exists to suppress.
                             self.rendered_cache.as_ref().map(|c| c.3).unwrap_or(0)
                         } else {
-                            cx.script_data_fetch_epoch()
+                            octosense_l0_sys::live_data_epoch()
                         };
                         let unchanged = matches!(
                             &self.rendered_cache,
@@ -5662,7 +5669,7 @@ impl Widget for ChatList {
                             // every frame forever.
                             // The draw has already consumed this epoch. The poll
                             // must not invalidate the same result a second time.
-                            self.last_fetch_epoch = cx.script_data_fetch_epoch();
+                            self.last_fetch_epoch = octosense_l0_sys::live_data_epoch();
                             self.rendered_cache = Some((
                                 item_id,
                                 msg.text.clone(),
@@ -5672,7 +5679,7 @@ impl Widget for ChatList {
                                 if self.driving_card {
                                     0
                                 } else {
-                                    cx.script_data_fetch_epoch()
+                                    octosense_l0_sys::live_data_epoch()
                                 },
                             ));
                         }
@@ -5708,7 +5715,7 @@ impl Widget for ChatList {
         // `Timer::default()` is empty, so the first event starts the loop and
         // every firing re-arms it.
         if self.epoch_poll.is_event(event).is_some() || self.epoch_poll.is_empty() {
-            let epoch = cx.script_data_fetch_epoch();
+            let epoch = octosense_l0_sys::live_data_epoch();
             if epoch != self.last_fetch_epoch {
                 self.last_fetch_epoch = epoch;
                 // A DRIVING card is not re-resolved, and this is the rule the app
@@ -8044,7 +8051,7 @@ fn run_blocking_solo_login(
                 let create_url = server_url
                     .join("api/auth/solo/create")
                     .map_err(|e| format!("solo create url: {e}"))?;
-                let body = serde_json::json!({
+                let body = ::serde_json::json!({
                     "name": pid.as_str(),
                     "username": pid.as_str(),
                     "email": format!("{}@octos.local", pid.as_str()),
@@ -8147,7 +8154,7 @@ impl MatchEvent for App {
         }
 
         for action in actions {
-            if let Some(state) = action.downcast_ref::<makepad_widgets::makepad_platform::event::NativeSystemBrowserNavigation>() {
+            if let Some(state) = action.downcast_ref::<crate::host_events::NativeSystemBrowserNavigation>() {
                 if !self.reader_url.is_empty() && state.browser_id == web_card_browser_id().0.get_value() {
                     let title = if state.error.is_some() { "Page couldn't load" }
                         else if state.loading { "Loading…" }
@@ -8424,7 +8431,7 @@ impl MatchEvent for App {
         // Never fires on desktop.
         for action in actions {
             if let Some(sub) = action
-                .downcast_ref::<makepad_widgets::makepad_platform::event::NativeComposerSubmit>()
+                .downcast_ref::<crate::host_events::NativeComposerSubmit>()
             {
                 let text = sub.text.clone();
                 self.submit_prompt(cx, text);
@@ -8432,7 +8439,7 @@ impl MatchEvent for App {
             // Deep link / share (e.g. a YouTube URL shared from another app): emit a
             // `deeplink` event to the web card, which plays it (octos.on("deeplink")).
             if let Some(dl) = action
-                .downcast_ref::<makepad_widgets::makepad_platform::event::NativeDeepLink>()
+                .downcast_ref::<crate::host_events::NativeDeepLink>()
             {
                 let payload = format!(
                     "\"{}\"",
@@ -8443,13 +8450,13 @@ impl MatchEvent for App {
             // Layer 3 — native composer "＋" / "⟳" controls (app management lives
             // in the composer now; the screen is otherwise just the a2app card).
             if action
-                .downcast_ref::<makepad_widgets::makepad_platform::event::NativeComposerNewApp>()
+                .downcast_ref::<crate::host_events::NativeComposerNewApp>()
                 .is_some()
             {
                 self.open_new_app(cx);
             }
             if action
-                .downcast_ref::<makepad_widgets::makepad_platform::event::NativeComposerSwitch>()
+                .downcast_ref::<crate::host_events::NativeComposerSwitch>()
                 .is_some()
             {
                 let n = self.apps.len();
@@ -8461,7 +8468,7 @@ impl MatchEvent for App {
             // pill + raised the keyboard; mark composer_shown so the app state
             // matches and a later sync_composer won't re-fold it mid-typing.
             if action
-                .downcast_ref::<makepad_widgets::makepad_platform::event::NativeComposerExpand>()
+                .downcast_ref::<crate::host_events::NativeComposerExpand>()
                 .is_some()
             {
                 self.composer_shown = true;
@@ -9003,6 +9010,9 @@ impl MatchEvent for App {
     }
 
     fn handle_startup(&mut self, cx: &mut Cx) {
+        // The cards' `sys` vocabulary and its live-data pump, before the first card evaluates.
+        octosense_l0_sys::ensure_registered();
+        makepad_widgets::widget_async::register_splash_isolate_mod(|vm| { octoscript_widgets::kit::script_mod(vm); });
         // Android: route the real `log` facade (transport/store crates) to
         // logcat — without this their records are dropped silently.
         octos_app_transport::install_android_logger();
@@ -9412,6 +9422,11 @@ impl AppMain for App {
     }
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
+        // Answers to the cards' live-data fetches (octosense-l0-sys issues them on the app's Cx).
+        octosense_l0_sys::pump(cx);
+        if let Event::NetworkResponses(responses) = event {
+            octosense_l0_sys::handle_network_responses(cx, responses);
+        }
         self.sync_reader(cx);
         if app::l0_card::L0_READER_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
             match event {
@@ -10048,7 +10063,7 @@ impl AppMain for App {
                                 #[cfg(target_os = "android")]
                                 if self.dev_round < 8 {
                                     let store = octoscript_ui_l0::InstanceStore::default();
-                                    let data = serde_json::json!({});
+                                    let data = ::serde_json::json!({});
                                     let critic = match crate::app::l0_card::render(cx, card, &data, &store) {
                                         Err(e) => Some(format!(
                                             "SELF-CHECK (rendered on the real device): your card FAILED to render — {e}. Fix the error and re-output the FULL card between BEGIN_CARD and END_CARD."
@@ -10084,7 +10099,7 @@ impl AppMain for App {
                                             } else {
                                                 0
                                             };
-                                            crate::app::l0_card::begin(src, serde_json::json!({}), item);
+                                            crate::app::l0_card::begin(src, ::serde_json::json!({}), item);
                                             // Arm the capture BEFORE the draw so this guaranteed
                                             // full redraw writes the frame (reliable even if the
                                             // UI then idles on cached images).
@@ -11280,7 +11295,7 @@ mod tests {
             .expect("weather-activity is registered");
 
         let store = octoscript_ui_l0::InstanceStore::default();
-        let guards = octoscript_ui_l0::guard_bindings(exemplar, &serde_json::json!({}), &store);
+        let guards = octoscript_ui_l0::guard_bindings(exemplar, &::serde_json::json!({}), &store);
 
         let mut branched: Vec<String> = guards
             .iter()

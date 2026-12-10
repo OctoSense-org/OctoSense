@@ -1842,7 +1842,7 @@ impl ShellSystemChat {
             return;
         }
         let (a, z) = self.select.range();
-        let on_selection = a < z && self.select.tracker.point_to_index(cx, p).is_some_and(|i| i >= a && i < z);
+        let on_selection = a < z && self.select.tracker.point_to_index(cx, p, DVec2::default()).is_some_and(|i| i >= a && i < z);
         if !on_selection {
             self.select.clear();
         }
