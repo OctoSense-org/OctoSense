@@ -198,7 +198,6 @@ fn calendar_saved_event_title_wraps_above_its_details_on_a_narrow_phone() {
 }
 
 #[test]
-#[ignore = "jit3 PORT GAP: the fork's Splash `sys` module (sys.request_location) is not on the jit line"]
 fn maps_location_request_checks_the_contained_app_capability() {
     let (mut cx, _tile, root, outer) = hosted_card();
     set_card_body(&mut cx, &root, outer, "View{}");
@@ -206,7 +205,7 @@ fn maps_location_request_checks_the_contained_app_capability() {
     let owner = cx.script_ref_vm_id(&source).unwrap();
     let heap = cx.with_script_vm_id(owner, |vm| vm.bx.heap.heap_key());
     let request = |cx: &mut Cx| cx.with_script_vm_id(owner, |vm| {
-        splash::register_agent_module(vm);
+        octosense_l0_sys::install(vm);
         vm.bx.captured_errors = Some(Vec::new());
         let result = script_eval!(vm, {sys.request_location()});
         let errors = vm.take_errors();
@@ -225,7 +224,7 @@ fn maps_location_request_checks_the_contained_app_capability() {
 
 #[test]
 fn youtube_retry_resets_only_the_exhausted_query() {
-    use makepad_widgets::makepad_platform::script::res::DataFetch;
+    use octosense_l0_sys::fetch::{self, DataFetch, MAX_RETRIES};
 
     let (mut cx, _tile, root, outer) = hosted_card();
     set_card_body(&mut cx, &root, outer, "View{}");
@@ -236,21 +235,18 @@ fn youtube_retry_resets_only_the_exhausted_query() {
     let pending = url("pending+query");
     let transient = url("transient+query");
     let loaded = url("loaded+query");
-    let terminal_request = LiveId::unique();
-    let pending_request = LiveId::unique();
-    let transient_request = LiveId::unique();
-    let loaded_request = LiveId::unique();
-    let resources = &cx.script_data.resources;
-    resources.begin_data_fetch(&terminal, terminal_request);
-    assert!(resources.fail_data_fetch_terminally(terminal_request));
-    resources.begin_data_fetch(&pending, pending_request);
-    resources.begin_data_fetch(&transient, transient_request);
-    assert!(resources.handle_data_fetch_error(transient_request));
-    resources.begin_data_fetch(&loaded, loaded_request);
-    assert!(resources.handle_data_fetch_response(loaded_request, b"cached result".to_vec()));
+    fetch::seed_failed(&terminal, MAX_RETRIES);
+    assert!(fetch::failed_terminally(&terminal));
+    fetch::seed_failed(&transient, 1);
+    assert!(!fetch::failed_terminally(&transient));
+    fetch::seed_loaded(&loaded, b"cached result");
 
-    cx.with_script_vm_id_trusted(owner, |vm| {
-        splash::register_agent_module(vm);
+    let pending_request = cx.with_script_vm_id(owner, |vm| {
+        octosense_l0_sys::install(vm);
+        // The ask only queues the request for the host's pump, which nothing here
+        // runs: no request leaves.
+        assert!(fetch::fetch_vm(vm, &pending).is_none());
+        let Some(DataFetch::Loading(pending_request)) = fetch::get(&pending) else { panic!("the pending query is in flight") };
         vm.bx.captured_errors = Some(Vec::new());
         script_eval!(vm, {sys.video_retry("terminal query")});
         script_eval!(vm, {sys.video_retry("pending query")});
@@ -258,13 +254,14 @@ fn youtube_retry_resets_only_the_exhausted_query() {
         script_eval!(vm, {sys.video_retry("loaded query")});
         let errors = vm.take_errors();
         assert!(errors.is_empty(), "{errors:?}");
+        pending_request
     });
-    let resources = &cx.script_data.resources;
-    assert!(resources.get_data_fetch(&terminal).is_none());
-    assert!(!resources.data_fetch_retries.borrow().contains_key(&terminal));
-    assert!(matches!(resources.get_data_fetch(&pending), Some(DataFetch::Loading(id)) if id == pending_request));
-    assert!(matches!(resources.get_data_fetch(&transient), Some(DataFetch::Error)));
-    assert!(matches!(resources.get_data_fetch(&loaded), Some(DataFetch::Loaded(data)) if data.as_slice() == b"cached result"));
+    assert!(fetch::get(&terminal).is_none());
+    assert_eq!(fetch::retries_used(&terminal), None);
+    assert!(matches!(fetch::get(&pending), Some(DataFetch::Loading(id)) if id == pending_request));
+    assert!(matches!(fetch::get(&transient), Some(DataFetch::Error)));
+    assert_eq!(fetch::retries_used(&transient), Some(1));
+    assert!(matches!(fetch::get(&loaded), Some(DataFetch::Loaded(data)) if data.as_slice() == b"cached result"));
 }
 
 #[test]

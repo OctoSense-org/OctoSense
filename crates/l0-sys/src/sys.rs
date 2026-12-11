@@ -1974,6 +1974,35 @@ pub fn install(vm: &mut ScriptVm) {
         },
     );
 
+    // sys.video_retry(query): retry an exhausted YouTube query without changing
+    // its words. In-flight and successful fetches stay shared; an old response
+    // cannot replace the new fetch because only a terminal failure is reset.
+    vm.add_method(
+        sys,
+        id_lut!(video_retry),
+        script_args_def!(query = NIL),
+        |vm, args| {
+            let v = script_value!(vm, args.query);
+            let query = vm.cast_to_string(v);
+            if query.trim().is_empty() {
+                return NIL;
+            }
+            let url = yt_search_url(&query);
+            if !splash_policy::url_allowed(vm.heap_key(), &url) {
+                return NIL;
+            }
+            if crate::fetch::failed_terminally(&url) {
+                crate::fetch::forget(&url);
+                if let Ok(mut slot) = YT_PARSED.write() {
+                    if slot.as_ref().is_some_and(|(cached_url, _)| cached_url == &url) {
+                        *slot = None;
+                    }
+                }
+            }
+            NIL
+        },
+    );
+
     // sys.videonum(query, 0, "count") -> how many results parsed. The shape
     // fetched_rows expects of a searchable list, beside sys.searchnum.
     vm.add_method(

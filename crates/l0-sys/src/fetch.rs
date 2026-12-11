@@ -228,6 +228,18 @@ pub fn seed_loaded(url: &str, bytes: &[u8]) {
     RETRIES.with(|r| r.borrow_mut().remove(url));
 }
 
+/// Put a failure in the cache as the answer for `url` (a test's seed), with `retries_used` of
+/// its retry budget spent: [`MAX_RETRIES`] makes it terminal, as a permanent status does.
+pub fn seed_failed(url: &str, retries_used: u8) {
+    FETCHES.with(|f| f.borrow_mut().insert(url.to_string(), DataFetch::Error));
+    RETRIES.with(|r| r.borrow_mut().insert(url.to_string(), (retries_used, std::time::Instant::now())));
+}
+
+/// How much of its retry budget `url` has spent; `None` when it never failed or was forgotten.
+pub fn retries_used(url: &str) -> Option<u8> {
+    RETRIES.with(|r| r.borrow().get(url).map(|(used, _)| *used))
+}
+
 /// How many URLs the cache knows (loaded, loading or failed).
 pub fn cached_count() -> usize {
     FETCHES.with(|f| f.borrow().len())
