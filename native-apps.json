@@ -466,7 +466,7 @@
       "crate": "octosense-app-hub-app",
       "source": {
         "git": "https://github.com/OctoSense-org/OctoSense-App-Hub",
-        "rev": "63f73c25978fbb6f843e8ebc4a9339e053670d6d",
+        "rev": "00a18bd1e4624e97cdbb466f07dc5c38a3547663",
         "local": null
       },
       "module": [
