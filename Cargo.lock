@@ -10757,7 +10757,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-contract"
 version = "1.12.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=ac5d575c7d7471e58075c72e51e30cdb5099a863#ac5d575c7d7471e58075c72e51e30cdb5099a863"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=8f1a67ba06446c4cce0ef4feb0dea80776b799d6#8f1a67ba06446c4cce0ef4feb0dea80776b799d6"
 dependencies = [
  "blake3",
  "serde",
@@ -10768,7 +10768,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-hub"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=ac5d575c7d7471e58075c72e51e30cdb5099a863#ac5d575c7d7471e58075c72e51e30cdb5099a863"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=8f1a67ba06446c4cce0ef4feb0dea80776b799d6#8f1a67ba06446c4cce0ef4feb0dea80776b799d6"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -10795,7 +10795,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-hub-app"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=ac5d575c7d7471e58075c72e51e30cdb5099a863#ac5d575c7d7471e58075c72e51e30cdb5099a863"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=8f1a67ba06446c4cce0ef4feb0dea80776b799d6#8f1a67ba06446c4cce0ef4feb0dea80776b799d6"
 dependencies = [
  "makepad-app-module",
  "makepad-widgets",
@@ -10823,7 +10823,7 @@ dependencies = [
 [[package]]
 name = "octosense-app-policy"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=ac5d575c7d7471e58075c72e51e30cdb5099a863#ac5d575c7d7471e58075c72e51e30cdb5099a863"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=8f1a67ba06446c4cce0ef4feb0dea80776b799d6#8f1a67ba06446c4cce0ef4feb0dea80776b799d6"
 dependencies = [
  "makepad-widgets",
  "octosense-app-contract",
@@ -10846,7 +10846,7 @@ dependencies = [
 [[package]]
 name = "octosense-appstore"
 version = "0.1.0"
-source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=ac5d575c7d7471e58075c72e51e30cdb5099a863#ac5d575c7d7471e58075c72e51e30cdb5099a863"
+source = "git+https://github.com/OctoSense-org/OctoSense-App-Hub?rev=8f1a67ba06446c4cce0ef4feb0dea80776b799d6#8f1a67ba06446c4cce0ef4feb0dea80776b799d6"
 dependencies = [
  "makepad-app-module",
  "makepad-widgets",
