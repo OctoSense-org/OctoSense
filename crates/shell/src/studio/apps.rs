@@ -548,8 +548,7 @@ impl StudioApp {
         // The admitted budget is a declaration since the ruling of 8 October
         // 2026; the jail, quota and memory cap are what is enforced.
         card.set_policy(cx, Some(Vec::new()), Some(spec.instruction_budget));
-        card.set_memory_bytes(cx, Some(spec.memory_bytes as usize));
-        card.set_text(cx, &spec.source);
+        super::set_text_capped(cx, &card, &spec.source, spec.memory_bytes as usize)?;
         let mut children = 0;
         if let Some(s) = card.borrow() {
             s.children(&mut |_, _| children += 1);

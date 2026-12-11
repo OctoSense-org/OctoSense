@@ -164,6 +164,68 @@ pub(crate) fn refuse_host_requests(cx: &mut Cx, splash: &SplashRef) {
     }
 }
 
+/// A body with no app code. The root view the runner opens stays empty, so a
+/// Splash that holds only this still counts as having no content.
+const LIBRARY_ONLY: &str = " ";
+
+/// The most the runtime's own library may retain in a new isolate. It holds
+/// about 21 MB today. A measurement above this is not the library alone, and
+/// nothing is seated on it: the ceiling keeps a wrong measurement from
+/// widening an app's cap.
+const LIBRARY_CEILING: usize = 64 * 1024 * 1024;
+
+/// Evaluates `body` in `splash` with the app's heap capped at `allowance`
+/// bytes above the runtime's own library.
+///
+/// `Splash::set_memory_bytes` caps the isolate's whole retained heap, and the
+/// library every isolate registers before app code (theme, widgets, prelude)
+/// lives in that heap. That library alone can be larger than an admitted
+/// allowance, and a cap below what the heap already holds refuses every
+/// allocation without an error: the body then runs with no `mod` in scope.
+/// So the library is loaded first, by a body with no app code and no cap; its
+/// retained size is measured; and the app's body is evaluated under library +
+/// allowance. The admitted bytes then bound what the app itself retains,
+/// whether the isolate registered its library when it was made or on first
+/// use. No app code runs before the cap is in place, and an isolate that
+/// cannot be measured evaluates nothing.
+///
+/// The measurement holds for this seating only. A theme or stylesheet change
+/// makes the Splash register the library again in the running isolate, under
+/// this cap, and the runtime charges that registration to the app.
+pub(crate) fn set_text_capped(
+    cx: &mut Cx,
+    splash: &SplashRef,
+    body: &str,
+    allowance: usize,
+) -> Result<(), String> {
+    // A reused Splash gives up its previous isolate, so the heap that is
+    // measured holds no earlier app's objects.
+    splash.set_text(cx, "");
+    if splash.isolate_heap_key(cx).is_some() {
+        return Err("studio_isolate_not_released".into());
+    }
+    splash.set_memory_bytes(cx, None);
+    splash.set_text(cx, LIBRARY_ONLY);
+    let mut library = None;
+    if let Some(heap) = splash.isolate_heap_key(cx) {
+        cx.with_vm_of_heap(heap, &mut |vm| {
+            // The collector sizes its own tables on its first run and they
+            // count as retained heap: collect before measuring, or they come
+            // out of the app's allowance at the first collection after it.
+            vm.gc();
+            vm.bx.heap.reconcile_heap_bytes();
+            library = Some(vm.bx.heap.accounted_heap_bytes());
+        });
+    }
+    let Some(library) = library.filter(|bytes| *bytes <= LIBRARY_CEILING) else {
+        splash.set_text(cx, "");
+        return Err("studio_isolate_unmeasured".into());
+    };
+    splash.set_memory_bytes(cx, Some(library.saturating_add(allowance)));
+    splash.set_text(cx, body);
+    Ok(())
+}
+
 /// Release everything the shell keeps for a studio isolate before its text
 /// is cleared, as `glance_card` does for a tile: answer queued host requests,
 /// drop pending taps and cancel the heap's service calls (App Hub's
@@ -541,8 +603,10 @@ impl Active {
         // Hosts and the instruction budget are declarations since the ruling
         // of 8 October 2026; the jail, quota and memory cap are what is enforced.
         splash.set_policy(cx, Some(Vec::new()), Some(5_000_000));
-        splash.set_memory_bytes(cx, Some(16 * 1024 * 1024));
-        splash.set_text(cx, &body);
+        if let Err(e) = set_text_capped(cx, &splash, &body, 16 * 1024 * 1024) {
+            let _ = std::fs::remove_dir_all(&jail);
+            return Err((pending, e));
+        }
         let mut children = 0;
         if let Some(s) = splash.borrow() {
             s.children(&mut |_, _| children += 1);
