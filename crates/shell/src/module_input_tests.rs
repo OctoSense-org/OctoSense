@@ -812,3 +812,32 @@ fn a_sheet_in_a_window_behind_leaves_the_keyboard_alone() {
     assert!(cx.has_key_focus(elsewhere));
     close(cx, host, vec![app], frame, &[1]);
 }
+
+/// The shell closes an open menu of the Sheets app when its window loses the
+/// focus or the bare desktop is pressed, and reports a close only when there
+/// was one.
+#[cfg(feature = "app-sheets")]
+#[test]
+fn a_sheets_menu_closes_when_its_window_loses_the_focus() {
+    let (mut cx, mut host) = setup();
+    create(&mut cx, &mut host, 1, &makepad_sheets::SHEETS_MODULE);
+    let is_open = |cx: &mut Cx, host: &mut ModuleHost, menu: &[LiveId]| {
+        host.dispatch(cx, 1, "reading the menu", |cx, root| root.drop_down(cx, menu).is_open()).unwrap()
+    };
+    let dismiss = |cx: &mut Cx, host: &mut ModuleHost| host.dispatch(cx, 1, "dismissing a menu", crate::App::close_sheets_menu).unwrap();
+    assert!(!dismiss(&mut cx, &mut host), "no menu is open");
+    for menu in [ids!(demo_picker), ids!(fx_menu)] {
+        host.dispatch(&mut cx, 1, "opening the menu", |cx, root| {
+            root.drop_down(cx, menu).borrow_mut().expect("Sheets has this menu").set_active(cx)
+        })
+        .unwrap();
+        assert!(is_open(&mut cx, &mut host, menu));
+        assert!(dismiss(&mut cx, &mut host));
+        assert!(!is_open(&mut cx, &mut host, menu));
+        assert!(!dismiss(&mut cx, &mut host), "closed once");
+    }
+    // Another module's root is left alone.
+    create(&mut cx, &mut host, 2, &MAIL);
+    assert_eq!(host.dispatch(&mut cx, 2, "dismissing a menu", crate::App::close_sheets_menu), Some(false));
+    assert!(host.teardown(&mut cx, 1) && host.teardown(&mut cx, 2));
+}

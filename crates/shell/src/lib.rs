@@ -1886,35 +1886,40 @@ impl App {
         self.focus_seen = focused;
     }
 
-    /// Process Sheets closes its menus on a WM focus-loss message. Its
-    /// in-process root has no corresponding module lifecycle hook yet, so
-    /// use its public menu operation instead of sending a synthetic Escape
-    /// that could cancel an edit or a dialog. Other module roots are untouched.
+    /// An in-process Sheets root has no module lifecycle hook for losing the
+    /// focus yet, so its open menu is closed here through the menu's own
+    /// public operation instead of a synthetic Escape, which could cancel an
+    /// edit or a dialog. Other module roots are untouched.
     fn dismiss_module_menu(&mut self, cx: &mut Cx, client: ClientId) -> bool {
         #[cfg(any(feature = "app-sheets", native_mobile))]
         if self.module_host.is_module(client) {
-            return self.module_host.dispatch(cx, client, "dismissing a menu", |cx, root| {
-                if root.borrow::<makepad_sheets::view::MpSheets>().is_none() {
-                    return false;
-                }
-                let open = [ids!(menu_layer), ids!(tab_menu_layer), ids!(cell_menu_layer)]
-                    .iter().any(|id| {
-                        let layer = root.widget(cx, *id);
-                        !layer.is_empty() && layer.visible()
-                    });
-                if !open {
-                    return false;
-                }
-                if let Some(mut sheets) = root.borrow_mut::<makepad_sheets::view::MpSheets>() {
-                    sheets.close_menus(cx);
-                    return true;
-                }
-                false
-            }).unwrap_or(false);
+            return self.module_host.dispatch(cx, client, "dismissing a menu", Self::close_sheets_menu).unwrap_or(false);
         }
         #[cfg(not(any(feature = "app-sheets", native_mobile)))]
         let _ = (cx, client);
         false
+    }
+
+    /// Closes the open menu of a Sheets root. False when `root` is not Sheets
+    /// or it has no menu open.
+    #[cfg(any(feature = "app-sheets", native_mobile))]
+    fn close_sheets_menu(cx: &mut Cx, root: &WidgetRef) -> bool {
+        if root.borrow::<makepad_sheets::view::MpSheets>().is_none() {
+            return false;
+        }
+        // Sheets' menus are its two drop-downs, the demo picker and the
+        // function list: it has no menu bar, tab menu or cell menu.
+        let mut closed = false;
+        for id in [ids!(demo_picker), ids!(fx_menu)] {
+            let menu = root.drop_down(cx, id);
+            if !menu.is_open() {
+                continue;
+            }
+            let Some(mut open) = menu.borrow_mut() else { continue };
+            open.set_closed(cx);
+            closed = true;
+        }
+        closed
     }
 
     /// A press on the bare desktop leaves the focus where it was, but closes the
