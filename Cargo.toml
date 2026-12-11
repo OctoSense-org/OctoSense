@@ -83,7 +83,7 @@ octosense-updater-ui = { path = "crates/updater-ui" }
 octosense-reference = { path = "apps/reference" }
 makepad-sheets = { git = "https://github.com/OctoSense-org/makepad.git", rev = "c21ebc45547127ddb2af3a45ab454d39d2801c37", default-features = false }
 makepad-terminal = { git = "https://github.com/OctoSense-org/makepad.git", rev = "c21ebc45547127ddb2af3a45ab454d39d2801c37" }
-octosense-app-hub-app = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "00a18bd1e4624e97cdbb466f07dc5c38a3547663" }
+octosense-app-hub-app = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "ac5d575c7d7471e58075c72e51e30cdb5099a863" }
 octosense-appcard = { path = "apps/appcard/module" }
 makepad-calculator = { git = "https://github.com/OctoSense-org/makepad.git", rev = "c21ebc45547127ddb2af3a45ab454d39d2801c37", default-features = false }
 makepad-clock = { git = "https://github.com/OctoSense-org/makepad.git", rev = "c21ebc45547127ddb2af3a45ab454d39d2801c37", default-features = false }
@@ -125,12 +125,12 @@ makepad-d3 = { git = "https://github.com/OctoSense-org/Octoscript-Makepad.git", 
 octoscript-node = { git = "https://github.com/OctoSense-org/Octoscript-Makepad.git", rev = "1c82b2a0e48cbd95ade94e10968dec2dfd38635a" }
 # --- App Hub's host service registry the Mail and llm services register
 # into; the same revision as App Hub's app crate (a native app, above).
-octosense-appstore = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "00a18bd1e4624e97cdbb466f07dc5c38a3547663" }
+octosense-appstore = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "ac5d575c7d7471e58075c72e51e30cdb5099a863" }
 # The app policy (resolution, isolate settings, the Splash adapter) and the
 # Hub client the Card runner resolves an app's policy with; the shell's
 # glance tiles run cards under it (crates/shell/src/glance_card.rs).
-octosense-app-policy = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "00a18bd1e4624e97cdbb466f07dc5c38a3547663" }
-octosense-app-hub = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "00a18bd1e4624e97cdbb466f07dc5c38a3547663" }
+octosense-app-policy = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "ac5d575c7d7471e58075c72e51e30cdb5099a863" }
+octosense-app-hub = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "ac5d575c7d7471e58075c72e51e30cdb5099a863" }
 # The app contract (ADR 0005), from crates.io by version: App Hub, the shell
 # and Rinx all depend on `octosense-app-contract = "1"`, so Cargo links ONE
 # 1.x for the whole build (Cargo.lock pins the exact version OctoSense ships)
@@ -445,7 +445,7 @@ octosense-llm-config = { path = "apps/ai-providers/config" }
 # [patch] sections do not reach a consumer workspace).
 [patch.crates-io]
 # Keep the contract identical to the pinned SDK for this release candidate.
-octosense-app-contract = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "00a18bd1e4624e97cdbb466f07dc5c38a3547663" }
+octosense-app-contract = { git = "https://github.com/OctoSense-org/OctoSense-App-Hub", rev = "ac5d575c7d7471e58075c72e51e30cdb5099a863" }
 nix = { git = "https://github.com/octos-org/octos.git", rev = "18fcd3f16e527d2b601d7ae244f056fb711bb6b8" }
 # HarmonyOS's app seccomp filter kills processes calling `openat2` (syscall 437)
 # with SIGSYS, just like Android. Route `target_env = "ohos"` through
