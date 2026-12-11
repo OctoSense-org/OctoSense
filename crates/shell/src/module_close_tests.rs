@@ -273,7 +273,7 @@ fn a_shell_quit_asks_every_instance_and_waits_for_the_refusals() {
 fn card_close_requests_wait_for_the_owning_window_and_current_decision() {
     use makepad_widgets::splash_host::take_splash_host_requests_for;
     let (mut cx, mut host) = setup();
-    host.apply_style(&mut cx, &desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Macos));
+    host.apply_style(&mut cx, &desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Macos.sheet(false)));
     let module = &octosense_app_hub_app::CARD_MODULE;
     for client in [1, 2] {
         let open = module.open_schema().validate(r#"{"app":"os.close-probe"}"#, &[]).unwrap();

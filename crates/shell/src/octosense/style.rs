@@ -592,7 +592,8 @@ mod tests {
                 let sheet = load_sheet(DesktopStyle::OctoSense, dark);
                 assert_eq!(sheet.name, if dark { "macos-dark" } else { "macos" });
                 assert_eq!(StyleSheet::parse(&sheet.to_json()), Some(sheet.clone()));
-                assert_eq!(UpstreamStyle::parse(&sheet.name), Some(UpstreamStyle::Macos));
+                // The family travels in the sheet; its name is the catalogue id of one appearance.
+                assert_eq!(sheet.family, UpstreamStyle::Macos);
                 assert_eq!(sheet.icons, icon_assets(UpstreamStyle::Macos));
                 desktop_style::install(vm, sheet);
                 vm.bx.captured_errors = Some(Vec::new());

@@ -10,7 +10,7 @@ fn maps_model(expression: &str) -> serde_json::Value {
     maps_model_with_limit(expression, 500_000)
 }
 
-fn maps_model_with_limit(expression: &str, limit: usize) -> serde_json::Value {
+fn maps_model_with_limit(expression: &str, limit: u64) -> serde_json::Value {
     let source = MAPS.split_once("// END shared app interface\n").unwrap().1
         .split_once("\nstart_timeout(").unwrap().0;
     let mut host = ScriptVmHost::new((), ());
@@ -486,7 +486,9 @@ fn maps_says_how_far_a_place_is() {
         r#"[distance_km(37.335, -121.885, 37.335, -121.885) == 0 distance_text(0.994) distance_text(0.996) distance_text(0.99499999)
             distance_text(9.96) coords_text(-0.00001, 51.47791)].to_json()"#,
     );
-    assert_eq!(edge, serde_json::json!([true, "990 m", "1 km", "1 km", "10 km", "0, 51.4779"]));
+    // 0.99499999 is under the half: `round` keeps a number's own precision,
+    // where single precision once took it for 0.995.
+    assert_eq!(edge, serde_json::json!([true, "990 m", "1 km", "990 m", "10 km", "0, 51.4779"]));
 }
 
 #[test]

@@ -681,6 +681,8 @@ impl Widget for DeviceCalendarReview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The widget library exports a `Calendar` widget too; the one here is the device's.
+    use super::super::model::Calendar;
     #[test]
     fn local_review_time_tracks_dst_and_keeps_zone() {
         use chrono::DateTime;

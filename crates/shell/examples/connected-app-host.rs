@@ -253,7 +253,9 @@ impl AppMain for App {
         makepad_widgets::widgets_mod(vm);
         octosense_shell::charts::register(vm);
         widget_async::set_splash_theme(widget_async::SplashTheme::Light);
-        octosense_markdown_editor::register();
+        // The GitHub Notes editor (crates/markdown-editor, on Rinx's article widgets) is not
+        // ported, so this host leaves its runtime feature unregistered, as the shell does
+        // (`apps::register_host_services`).
         octosense_oauth_service::sign_in_code::register();
         octosense_shell::connected_review::register();
         self::script_mod(vm)

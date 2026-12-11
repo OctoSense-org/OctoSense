@@ -1355,23 +1355,20 @@ mod nested_style_tests {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         cx.with_vm(makepad_widgets::script_mod);
         let outer = cx.alloc_splash_vm_with_network(false);
-        let inherited = cx.with_script_vm_id(outer, |vm| {
+        cx.with_script_vm_id(outer, |vm| {
             apply_module_style(vm, &desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(false)));
             #[cfg(feature = "app-hub")]
             octosense_app_hub_app::CARD_MODULE.register(vm);
-            desktop_style::current(vm).unwrap()
         });
-        let nested = cx.alloc_splash_vm_with_network(false);
+        // A Card app's isolate is allocated with the module's installed, as the
+        // module's Splash does, and wears the module sheet from there.
+        let nested = makepad_widgets::widget_async::with_isolate(&mut cx, outer, |cx| cx.alloc_splash_vm_with_network(false));
         cx.with_script_vm_id(nested, |vm| {
             vm.bx.captured_errors = Some(Vec::new());
-            // Splash replays the inherited stylesheet inside a fresh isolate.
+            // The first read registers the library on the inherited stylesheet.
             // Its resource module has already been stripped at allocation.
-            desktop_style::install(vm, inherited);
-            vm.with_reload(|vm| {
-                makepad_widgets::widgets_mod(vm);
-                desktop_style::apply_widgets(vm);
-            });
             let root = script_eval!(vm, {use mod.widgets.* Label{text: "Trail Notes"}});
+            assert_eq!(desktop_style::current_style(vm), desktop_style::DesktopStyle::Android, "the card wears the module's style");
             assert!(root.as_object().is_some());
             #[cfg(feature = "app-hub")]
             {

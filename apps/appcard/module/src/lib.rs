@@ -278,7 +278,7 @@ mod tests {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         cx.with_vm(makepad_widgets::script_mod);
         let vm_id = cx.alloc_splash_vm_with_network(false);
-        let parts = cx.with_script_vm_id_trusted(vm_id, |vm| {
+        let parts = cx.with_script_vm_id(vm_id, |vm| {
             APPCARD_MODULE.register(vm);
             let errors = vm.take_errors();
             assert!(errors.is_empty(), "register left script errors: {errors:?}");
@@ -300,7 +300,7 @@ mod tests {
         assert!(parts.root.borrow::<AppShell>().map(|s| s.has_app()).unwrap_or(false));
         assert!(parts.executor.manifest().tool("ask").is_some());
         let shutdown = parts.shutdown;
-        cx.with_script_vm_id_trusted(vm_id, |vm| shutdown(vm));
+        cx.with_script_vm_id(vm_id, |vm| shutdown(vm));
         drop(parts.root);
         drop(parts.executor);
         cx.free_splash_vm(vm_id);

@@ -1295,7 +1295,9 @@ mod tests {
         use makepad_widgets::*;
         if crate::module_host::run_with_isolated_module_data("apps::tests::bundled_apps_open_without_catalog_files_or_child_processes") { return; }
         let _one_rinx = crate::module_host::RINX_INSTANCE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let catalog = build_rows(bundled_catalog());
+        // `self::`: the block's `use makepad_widgets::*` above would otherwise take the
+        // property inspector's build_rows.
+        let catalog = self::build_rows(bundled_catalog());
         // The linked modules in link order (AppCard is opt-in, `app-appcard`,
         // not part of `mobile-apps`; `settings` is the phone product's), then
         // the system apps no native module of the same id replaces.

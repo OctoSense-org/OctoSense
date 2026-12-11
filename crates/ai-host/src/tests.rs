@@ -198,7 +198,7 @@ fn provider_import_caption_wraps_inside_a_phone_sheet() {
     let mut cx = Cx::new(Box::new(|_, _| {}));
     let root = cx.with_vm(|vm| {
         makepad_widgets::script_mod(vm);
-        desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android));
+        desktop_style::install(vm, desktop_style::StyleSheet::load(desktop_style::DesktopStyle::Android.sheet(false)));
         vm.with_reload(makepad_widgets::script_mod);
         vm.bx.captured_errors = Some(Vec::new());
         let value = vm.eval(ScriptMod {code:format!("use mod.prelude.widgets.*\nlet desk = {styles}let Caption = {caption}\nView{{width: Fill height: Fit padding: 16 flow: Down caption := Caption{{text: \"{text}\"}}}}"),..Default::default()});
@@ -219,7 +219,7 @@ fn provider_import_caption_wraps_inside_a_phone_sheet() {
         let caption = root.label(&cx,ids!(caption));
         assert_eq!(caption.text(),text);
         let area = caption.area().rect(&cx);
-        let text_rect = caption.borrow().unwrap().text_layout_rect;
+        let text_rect = caption.borrow().unwrap().text_layout_rect();
         assert!(area.size.x <= width-32.+0.1 && area.pos.x>=16.);
         assert!(text_rect.size.x <= area.size.x+0.5,"whole instruction fits at {width}: {text_rect:?}/{area:?}");
         if width==280. { assert!(area.size.y>20.,"narrow caption takes multiple lines"); }

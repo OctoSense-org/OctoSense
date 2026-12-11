@@ -185,7 +185,7 @@ let closed_tab = renders == before_tab_close && tab.find.error == ""
 [new_empty new_match repeated closed closed_tab].to_json()
 ;"#, function("optional"), function("panel_after_find"), function("find_text"), function("drop_find"), function("end_find"));
     let mut host = ScriptVmHost::new((), ());
-    let mut vm = ScriptVm { host: &mut host, bx: Box::new(ScriptVmBase::new()) };
+    let mut vm = ScriptVm { host: host.host_context(), bx: Box::new(ScriptVmBase::new()) };
     vm.bx.captured_errors = Some(Vec::new());
     let value = vm.with_instruction_limit(500_000, |vm| vm.eval(ScriptMod {
         file: "pdftools_find_order.splash".into(), code, ..Default::default()
