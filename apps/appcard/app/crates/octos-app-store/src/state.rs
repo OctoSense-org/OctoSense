@@ -13,9 +13,10 @@ use crate::tasks::{Task, ToolCall, ToolCallId};
 use crate::toasts::{Toast, ToastKind, ToastQueue};
 use crate::turns::Turn;
 use chrono::Utc;
-use octos_ui_protocol::app_ui::AppUiBackendEvent as UiNotification;
 // see octos-core ui_protocol.rs:62 (UiCursor), :69 (TurnId)
-use octos_ui_protocol::ui_protocol::{TaskRuntimeState, TurnId, UiContextState, UiCursor};
+use octos_ui_protocol::ui_protocol::{
+    TaskRuntimeState, TurnId, UiContextState, UiCursor, UiNotification,
+};
 use octos_core::{SessionKey, TaskId};
 use std::collections::HashMap;
 
@@ -409,6 +410,9 @@ fn apply_protocol(state: &mut AppState, cursor: Option<UiCursor>, n: UiNotificat
                 format!("Agent asks: {}", e.title),
             ));
         }
+        // The question was only ever a toast here, so its cancellation has
+        // no card to withdraw.
+        UiNotification::UserQuestionCancelled(_) => {}
         UiNotification::VisualGenerating(e) => {
             state.toasts.push(Toast::new(
                 ToastKind::Info,
@@ -512,7 +516,10 @@ fn apply_protocol(state: &mut AppState, cursor: Option<UiCursor>, n: UiNotificat
         // events above — octos-app has no peer pane, so the peer runs to
         // completion unopened rather than the app half-rendering one.
         UiNotification::PeerStaged(_) => {}
+        UiNotification::PeerUpdated(_) => {}
         UiNotification::PeerClosed(_) => {}
+        // A workspace peer's message to the session: the same missing pane.
+        UiNotification::PeerTeamMessageReceived(_) => {}
         // 2026-07 protocol catch-up: model-authored plan checklists have no
         // surface in octos-app (the AMA routes to app cards, not plans).
         UiNotification::PlanUpdated(_) => {}
