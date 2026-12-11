@@ -1126,8 +1126,10 @@ impl App {
         #[cfg(not(mobile_only))]
         self.mac_open_on_assigned_desktop(cx, app_id);
 
+        // Every build: a Creator Sandbox install needs no developer mode, and
+        // the receipt check refuses a developer install whose grant has lapsed.
         #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-        if app.bin == "studio-app" && cfg!(dev_mode) {
+        if app.bin == "studio-app" {
             if let Err(error) = host_tools::studio_bundles::request_launch_installed(&app.id) {
                 self.notify(cx, "Could not open developer app", &error);
             }
