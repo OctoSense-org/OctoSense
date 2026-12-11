@@ -20,10 +20,11 @@
 //!   is erased); a purge already running answers `peer_purge_in_progress`.
 //!   Both are retried ([`RETRY_WAITS`]).
 //! - **Done**: `purged`, `already_purged` and `peer_not_found` all mean no
-//!   peer is left; the record is dropped, and every live broker of the app
-//!   forgets it (a broker bound to it prepares a new peer next time).
-//!   Anything else keeps the record (the peer stays suspended) and is
-//!   returned as the error.
+//!   peer is left; the workspace the host made for it
+//!   ([`peer_record::workspace_path`]) is deleted, the record is dropped,
+//!   and every live broker of the app forgets it (a broker bound to it
+//!   prepares a new peer next time). Anything else keeps the record (the
+//!   peer stays suspended) and is returned as the error.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -122,7 +123,14 @@ pub async fn purge_app(connector: &dyn Connector, host: &PurgeHost, app_id: &str
                 candidates.push(label.clone());
             }
         }
-        match purge_one(link.as_mut(), host, &candidates, &namespace).await {
+        let purged = purge_one(link.as_mut(), host, &candidates, &namespace).await.and_then(|()| {
+            // octos erases a workspace it provisioned and keeps one the host
+            // supplied: the folder the host made for this peer goes here, so
+            // the account's next agent does not start in this one's files.
+            peer_record::remove_workspace(&host.state_dir, &namespace)
+                .map_err(|e| format!("its agent is erased, but its workspace could not be removed ({e}); the record is kept"))
+        });
+        match purged {
             Ok(()) => {
                 peer_record::remove(&host.state_dir, &namespace);
                 crate::broker::forget_purged(connector.kernel_id().as_deref(), app_id, &namespace);
