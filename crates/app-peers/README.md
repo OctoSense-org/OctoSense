@@ -70,10 +70,26 @@ record beside its kernel's core dir (`<core_dir>/../app-peers/<namespace>.peer`,
 written at once, mode 0600 in a 0700 directory; `src/peer_record.rs`), outside
 every app's reach. A standalone app sets `BrokerConfig::state_dir` to its own
 data dir. A new peer's workspace is the account's folder the host names
-(`ToolHost::agent_workspace`), else the kernel's own provisioned one; a resume
-names the recorded one, made again first if the account's folder was removed.
-A peer recorded without a workspace (older `.token` files) resumes with the
-account folder, else the kernel's, and the one the kernel takes is recorded.
+(`ToolHost::agent_workspace`), else a folder the broker makes beside the
+record (`<state dir>/workspaces/<namespace>/`, mode 0700, deleted when the peer
+is purged); only a broker with no `state_dir` leaves it to the kernel. A resume
+names the recorded one, made again first if that folder was removed. A peer
+recorded without a workspace (older `.token` files, or a workspace the kernel
+provisioned) resumes with the account folder, else the kernel's, and the one
+the kernel takes is recorded. Since octos#3392 the kernel refuses an explicit
+`session/open` `cwd` in its own state (`chat_workspace_reserved`), which is
+where a workspace it provisioned lies, so the broker opens such a peer's
+sessions without `cwd`. That resumes the peer where octos keeps transcripts in
+the profile store (`appui.sessions_in_cwd: false`, which the shell sets on
+Android; run on macOS with that setting, **unverified** on a device). With the
+per-folder store (octos's default, the desktop's) octos opens a session without
+`cwd` only until it has a transcript in its folder: a peer bound under an
+earlier kernel is refused at once, and one never opened before works until the
+kernel restarts. After that octos opens it in neither form
+(`session_open_required`): the broker says so and keeps the record, and nothing
+of the peer is removed. `peer/purge` (the account removed from the app, or the
+app uninstalled) still erases such a peer, and the account's next peer is a new
+one in a workspace octos opens.
 Their memory namespace is `app/<id>/acct-<tag>` (`broker::app_namespace`;
 `<id>` is the id the broker was launched with: `rinx` for Rinx,
 `card.os.mail` for Mail's script-app peer; `<tag>` is 16 hex digits of an

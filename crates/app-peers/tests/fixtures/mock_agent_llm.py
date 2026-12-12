@@ -27,7 +27,10 @@ Rules, looking at the request's messages and offered tools:
     registered on its session, else says "NO TERMINAL OFFERED";
   - "CALL_TOOL:<function>:<json args>": the same, spelled with a colon (the
     shell's relay test, G3), else say "NO TOOL <function>";
-  - a user text "QUESTION_ME" with ask_user_question offered: ask one question;
+  - a user text "QUESTION_ME" with ask_user_question offered: ask one question
+    (through octos's `run_tool` when only that gateway is offered: a peer
+    whose host sets no tool list sees a short fixed list and reaches the rest
+    by name, octos#2862);
   - a message naming a waiting peer with peer_respond offered: answer "42";
   - otherwise echo.
 The two-lane scenario (crates/shell/src/host_tools/scenario_tests.rs) has
@@ -109,6 +112,19 @@ def own_user_text(messages):
     return ""
 
 
+def question_call(tools, questions):
+    """Ask with ask_user_question the way this turn can reach it: offered by
+    name, or through octos's dispatch gateway `run_tool` when the kernel
+    offers only its short direct list (octos#2862). None when neither is
+    offered."""
+    args = {"questions": questions}
+    if "ask_user_question" in tools:
+        return {"tool": "ask_user_question", "args": args}
+    if "run_tool" in tools:
+        return {"tool": "run_tool", "args": {"name": "ask_user_question", "arguments": args}}
+    return None
+
+
 def scenario(messages, tools, last):
     """The two-lane scenario's rules; None when they do not apply."""
     own = own_user_text(messages)
@@ -137,11 +153,10 @@ def scenario(messages, tools, last):
             return {"tool": "news_share", "args": SCN_SHARE_ARGS}
         return {"text": "NO TOOL news_share AMONG " + ",".join(sorted(t for t in tools if t))}
     if "SCN_ASK" in own:
-        if "ask_user_question" in tools:
-            return {"tool": "ask_user_question", "args": {"questions": [{
-                "header": "Audience", "question": "Who should see the summary?",
-                "options": [{"label": "Team", "description": "the people on the story"}, {"label": "Everyone"}]}]}}
-        return {"text": "NO QUESTION TOOL AMONG " + ",".join(sorted(t for t in tools if t))}
+        ask = question_call(tools, [{
+            "header": "Audience", "question": "Who should see the summary?",
+            "options": [{"label": "Team", "description": "the people on the story"}, {"label": "Everyone"}]}])
+        return ask or {"text": "NO QUESTION TOOL AMONG " + ",".join(sorted(t for t in tools if t))}
     return None
 
 
@@ -212,10 +227,12 @@ def decide(body):
     if match and "peer_send_input" in tools:
         message = "QUESTION_HOLD" if match.group(1) else "QUESTION_ME"
         return {"tool": "peer_send_input", "args": {"slug": match.group(2), "message": message}}
-    if ("QUESTION_ME" in last_user or "QUESTION_HOLD" in last_user) and "ask_user_question" in tools:
-        return {"tool": "ask_user_question", "args": {"questions": [{
+    if "QUESTION_ME" in last_user or "QUESTION_HOLD" in last_user:
+        ask = question_call(tools, [{
             "header": "Number", "question": "Which number should I use?",
-            "options": [{"label": "42", "description": "the answer"}, {"label": "7"}]}]}}
+            "options": [{"label": "42", "description": "the answer"}, {"label": "7"}]}])
+        if ask:
+            return ask
     if "peer_respond" in tools and "QUESTION_HOLD" not in everything and "TELL_PEER_HOLD" not in everything:
         waiting = re.search(r"\b(rinx-[0-9a-f]{8,16})\b", last_user)
         if waiting and ("await" in last_user.lower() or "question" in last_user.lower() or "input" in last_user.lower()):

@@ -8,10 +8,9 @@
 
 use std::collections::HashMap;
 
-use octos_ui_protocol::app_ui::AppUiBackendEvent as UiNotification;
 use octos_ui_protocol::ui_protocol::{
-    methods, ApprovalRespondResult, DiffPreviewGetResult, RpcError, TaskOutputReadResult, UiCursor,
-    UiRpcResult,
+    methods, ApprovalRespondResult, DiffPreviewGetResult, RpcError, SessionOpenParams,
+    TaskOutputReadResult, UiCursor, UiNotification, UiRpcResult,
 };
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -61,7 +60,7 @@ pub(crate) struct SharedState {
     pub(crate) registry: std::sync::Arc<RpcRegistry>,
     /// The sessions opened on this connection, as last opened: the kernel
     /// transport opens them again (from their cursors) on a new kernel.
-    pub(crate) opened: HashMap<SessionKey, octos_ui_protocol::app_ui::AppUiOpenSession>,
+    pub(crate) opened: HashMap<SessionKey, SessionOpenParams>,
 }
 
 impl SharedState {
@@ -156,6 +155,9 @@ pub(crate) fn build_outbound(cmd: OutboundCommand, shared: &mut SharedState) -> 
             methods::SESSION_HYDRATE,
             to_value(&octos_ui_protocol::ui_protocol::SessionHydrateParams {
                 session_id: octos_core::SessionKey(session_id.clone()),
+                // A first read of the transcript, not a continuation of a
+                // bounded range; absent on the wire, as before.
+                message_cursor: None,
                 after: None,
                 include: vec!["messages".to_owned()],
             }),

@@ -5,8 +5,10 @@
 //!
 //! - binds the app's peer: `peer/prepare` with the app/account memory
 //!   namespace and `resume: true`, owned by the configured originator (the
-//!   host's system agent session, or a standalone app's own root session);
-//!   the kernel provisions the peer's workspace. A kernel without the
+//!   host's system agent session, or a standalone app's own root session),
+//!   in the account's folder when the tool host names one, else in a folder
+//!   the broker makes beside its peer records (the kernel provisions one
+//!   only for a broker that keeps no state). A kernel without the
 //!   host-owned app peer contract (octos UPCR-2026-034) is refused, never
 //!   substituted by an ordinary privileged session;
 //! - opens one kernel request context per client instance
@@ -669,14 +671,26 @@ struct PeerInfo {
     token: Option<String>,
 }
 
-/// `session/open` params for a bound session: the kernel's own workspace
-/// for it, so a scoped session resumes after a kernel restart.
+/// `session/open` params for a bound session: the workspace the kernel
+/// named for it, so a scoped session resumes after a kernel restart.
 fn open_params(session: &str, profile: &str, cwd: Option<&str>) -> Value {
     let mut params = json!({"session_id": session, "profile_id": profile});
     if let Some(cwd) = cwd {
         params["cwd"] = json!(cwd);
     }
     params
+}
+
+/// Why a bound session opened in neither form, as the person reads it. A
+/// kernel that keeps each session's transcript in its folder resumes one
+/// only by that folder's name (`session_open_required`), and it takes no
+/// name in its own state: a peer whose workspace the kernel provisioned
+/// stays closed there, with its memory and transcripts kept as they are.
+fn kernel_workspace_closed(refused: String) -> String {
+    if !refused.contains("session_open_required") {
+        return refused;
+    }
+    format!("This app's assistant cannot be opened: the assistant kernel no longer opens a session in the workspace it once provisioned for it ({refused}); nothing of it was removed")
 }
 
 struct State {
@@ -1033,18 +1047,39 @@ impl Inner {
 
     /// A resumed peer's workspace must exist (octos refuses a missing
     /// `cwd`): an account folder deleted with its account is made again,
-    /// by the host when it is still the account's folder.
-    fn ensure_workspace(&self, host: &dyn ToolHost, account: &str, cwd: &str) {
+    /// by the host when it is still the account's folder, and so is the
+    /// folder the host made for the peer itself ([`Self::new_peer_workspace`]),
+    /// found like its record under the account's `key`.
+    fn ensure_workspace(&self, host: &dyn ToolHost, account: &str, key: &str, cwd: &str) {
         let path = std::path::Path::new(cwd);
         if path.is_dir() {
             return;
         }
         let ours = host.agent_workspace(&self.cfg.app_id, account);
-        if ours.as_deref() == Some(path) && !path.is_dir() {
+        let host_made = self.cfg.state_dir.as_deref().is_some_and(|dir| crate::peer_record::is_workspace(dir, key, path));
+        if ours.as_deref() == Some(path) || host_made {
             if let Err(err) = crate::peer_record::private_dir(path) {
                 eprintln!("app-peers: could not recreate the workspace {cwd}: {err}");
             }
         }
+    }
+
+    /// The workspace a NEW peer is prepared with: the account's folder when
+    /// the tool host names one (ADR 0004 §11), else a folder the host makes
+    /// beside its peer records, under the record's `key`. The kernel is
+    /// left to provision one only when the host keeps no state: that folder
+    /// lies in the kernel's own state, and octos refuses to open a session
+    /// there (`chat_workspace_reserved`, octos#3392).
+    fn new_peer_workspace(&self, host: &dyn ToolHost, account: &str, key: &str) -> Result<Option<String>, String> {
+        if let Some(folder) = host.agent_workspace(&self.cfg.app_id, account) {
+            return Ok(Some(folder.to_string_lossy().into_owned()));
+        }
+        let Some(state_dir) = &self.cfg.state_dir else { return Ok(None) };
+        // Before the peer exists: a peer staged without a workspace would be
+        // bound to the kernel's folder for good.
+        crate::peer_record::make_workspace(state_dir, key)
+            .map(|folder| Some(folder.to_string_lossy().into_owned()))
+            .map_err(|err| format!("could not make the assistant's workspace for this app: {err}"))
     }
 
     fn tool_host(&self) -> Arc<dyn ToolHost> {
@@ -1509,6 +1544,21 @@ impl Inner {
         }
     }
 
+    /// `session/open` of a bound session (the peer's own, or a request
+    /// context's) in `cwd`, the workspace the kernel named for it. A folder
+    /// in the kernel's own state (the workspace it provisioned for a peer
+    /// made before the host supplied one) is refused as an explicit `cwd`
+    /// (`chat_workspace_reserved`, octos#3392); the session is then opened
+    /// without one. The kernel runs a bound session only in its bound
+    /// folder, so that open lands nowhere else.
+    async fn open_bound_session(self: &Arc<Self>, session: &str, cwd: Option<&str>) -> Result<Value, String> {
+        let open = |cwd: Option<&str>| self.request("session/open", open_params(session, &self.cfg.profile_id, cwd));
+        match open(cwd).await {
+            Err(refused) if cwd.is_some() && refused.contains("chat_workspace_reserved") => open(None).await.map_err(kernel_workspace_closed),
+            opened => opened,
+        }
+    }
+
     /// Create or resume the app's peer for the current account, and
     /// register its tools on this link (UPCR-2026-035's host obligation).
     async fn ensure_peer(self: &Arc<Self>) -> Result<(u64, PeerInfo), String> {
@@ -1584,17 +1634,18 @@ impl Inner {
             "resume": true,
         });
         // The agent's workspace is the account's folder (ADR 0004 §11) for
-        // a peer created now; a resume names the workspace the peer was
-        // created with (the kernel refuses any other). A record without one
-        // (a peer from before the record) tries the account folder, then
-        // the kernel's own workspace, and records whichever the kernel took.
+        // a peer created now, else a folder the host makes for it; a resume
+        // names the workspace the peer was created with (the kernel refuses
+        // any other). A record without one (a peer from before the record,
+        // or one the kernel provisioned) tries the account folder, then the
+        // kernel's own workspace, and records whichever the kernel took.
         let mut chosen_cwd = None;
         let mut unknown_cwd = false;
         if let Some(record) = &known {
             params["host_token"] = json!(record.token);
             match &record.cwd {
                 Some(cwd) => {
-                    self.ensure_workspace(host.as_ref(), &account, cwd);
+                    self.ensure_workspace(host.as_ref(), &account, &key, cwd);
                     params["cwd"] = json!(cwd);
                 }
                 None => {
@@ -1604,10 +1655,18 @@ impl Inner {
                     }
                 }
             }
-        } else if let Some(cwd) = host.agent_workspace(&self.cfg.app_id, &account) {
-            let cwd = cwd.to_string_lossy().into_owned();
-            params["cwd"] = json!(cwd);
-            chosen_cwd = Some(cwd);
+        } else {
+            match self.new_peer_workspace(host.as_ref(), &account, &key) {
+                Ok(Some(cwd)) => {
+                    params["cwd"] = json!(cwd);
+                    chosen_cwd = Some(cwd);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    self.fail(&err);
+                    return Err(err);
+                }
+            }
         }
         if let Some(lane) = &self.cfg.model_lane {
             params["model"] = json!(lane);
@@ -1691,11 +1750,7 @@ impl Inner {
         );
         let model = model_info(&result["model"]);
         // Open the peer session so the system agent can address it.
-        self.request(
-            "session/open",
-            open_params(&session, &self.cfg.profile_id, result["cwd"].as_str()),
-        )
-        .await?;
+        self.open_bound_session(&session, result["cwd"].as_str()).await?;
         let epoch = self.lock().link_epoch;
         // Register the app's tools on THIS link before any turn: the kernel
         // gives app memory, app context and app tools only to turns of the
@@ -3008,12 +3063,7 @@ impl ContextInner {
             .as_str()
             .ok_or("peer/context/open returned no session")?
             .to_owned();
-        inner
-            .request(
-                "session/open",
-                open_params(&session, &inner.cfg.profile_id, result["cwd"].as_str()),
-            )
-            .await?;
+        inner.open_bound_session(&session, result["cwd"].as_str()).await?;
         self.check(inner, None)?;
         inner.lock().routes.insert(
             session.clone(),
@@ -3568,6 +3618,17 @@ mod tests {
         assert!(long
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+    }
+
+    #[test]
+    fn only_a_refusal_for_lack_of_cwd_is_told_as_a_workspace_the_kernel_closed() {
+        let told = kernel_workspace_closed("refused (session_open_required)".into());
+        assert!(told.contains("the workspace it once provisioned") && told.contains("(refused (session_open_required))"), "{told}");
+        assert!(told.contains("nothing of it was removed"), "{told}");
+        // Anything else is not this case: passed on as it is.
+        for other in ["The assistant connection ended; try again", "refused (chat_workspace_reserved)", "session/open timed out"] {
+            assert_eq!(kernel_workspace_closed(other.into()), other);
+        }
     }
 
     #[test]

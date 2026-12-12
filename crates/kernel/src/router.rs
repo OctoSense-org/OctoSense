@@ -13,8 +13,10 @@
 //! - frames without an id to rewrite (a consumer's notification, its
 //!   response to a kernel request) pass through untouched.
 //!
-//! Only the system workspace is persisted: Web opens it with an explicit cwd,
-//! so native clients must send the same cwd when resuming after a restart.
+//! Only the system workspace is persisted. A saved one is sent as the system
+//! conversation's `cwd` unless it lies in the core dir or holds it: octos
+//! refuses such a `cwd` (`chat_workspace_reserved`), and a workspace in the
+//! core dir is the one the kernel itself chooses for an open without `cwd`.
 //!
 //! A **scoped** consumer (an app that is itself an octos client, through its
 //! kernel port; ADR 0003) is held to its [`Scope`]: each of its requests is
@@ -116,6 +118,24 @@ impl Router {
     pub(crate) fn new(core_dir: &std::path::Path) -> Self {
         Self { system_workspace_file: Some(core_dir.join(crate::network::SYSTEM_WORKSPACE_FILE)), ..Self::default() }
     }
+
+    /// The saved system workspace to send as the system conversation's
+    /// `cwd`: none when it lies in the core dir or holds it. The core dir is
+    /// the kernel's state home, and octos refuses an explicit `cwd` that
+    /// overlaps it.
+    fn system_workspace_hint(&self) -> Option<String> {
+        use std::path::Path;
+        let core_dir = self.system_workspace_file.as_ref()?.parent()?;
+        let workspace = crate::network::saved_system_workspace(core_dir)?;
+        // As named and as resolved: the workspace is saved resolved, while the
+        // core dir may be named through an alias (/tmp on macOS, /data/data
+        // on Android).
+        let overlap = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let reserved = overlap(&workspace, core_dir) || overlap(&resolved(&workspace), &resolved(core_dir));
+        (!reserved).then(|| workspace.to_string_lossy().into_owned())
+    }
+
     pub(crate) fn attach(&mut self, conn: ConnId) {
         self.conns.insert(conn);
     }
@@ -166,10 +186,7 @@ impl Router {
                 if params.get("session_id").and_then(Value::as_str) == Some(crate::SYSTEM_SESSION)
                     && !params.contains_key("cwd")
                 {
-                    if let Some(workspace) = self.system_workspace_file.as_ref()
-                        .and_then(|path| std::fs::read_to_string(path).ok())
-                        .filter(|path| std::path::Path::new(path).is_absolute())
-                    {
+                    if let Some(workspace) = self.system_workspace_hint() {
                         params.insert("cwd".into(), workspace.into());
                     }
                 }
@@ -682,5 +699,30 @@ mod tests {
         assert_eq!(r.consumer_frame(1, answer), Routed::Drop, "once");
         r.detach(1);
         assert!(r.asked.is_empty() && r.scopes.is_empty());
+    }
+
+    #[test]
+    fn a_saved_system_workspace_inside_the_core_dir_is_not_sent_as_cwd() {
+        let dir = std::env::temp_dir().join(format!("octos-router-workspace-{}", uuid::Uuid::new_v4().simple()));
+        let (core_dir, outside) = (dir.join("core"), dir.join("outside"));
+        std::fs::create_dir_all(&core_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let open = json!({"jsonrpc":"2.0","id":"1","method":"session/open",
+            "params":{"session_id":crate::SYSTEM_SESSION,"profile_id":"_main"}}).to_string();
+        let mut r = Router::new(&core_dir);
+        r.attach(1);
+        let mut cwd_sent_for = |saved: &std::path::Path| {
+            crate::network::save_system_workspace(&core_dir, saved).unwrap();
+            parse(&kernel(r.consumer_frame(1, &open)))["params"].get("cwd").cloned()
+        };
+        // The kernel's own choice, as `system_reference` saves it: resolved,
+        // while the core dir may be named through an alias (/tmp on macOS).
+        let resolved = std::fs::canonicalize(&core_dir).unwrap();
+        assert_eq!(cwd_sent_for(&resolved.join("profiles/_main/data/users/system/workspace")), None);
+        assert_eq!(cwd_sent_for(&core_dir.join("workspace")), None, "named the way the core dir is");
+        assert_eq!(cwd_sent_for(&dir), None, "a folder that holds the core dir is refused as well");
+        // A workspace elsewhere is still sent.
+        assert_eq!(cwd_sent_for(&outside), Some(json!(outside.to_string_lossy())));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
