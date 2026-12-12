@@ -7,7 +7,7 @@ description: App Studio: mockup, write, check, preview, test and install an offl
 
 Build offline Splash apps (`manifest.json` + `main.splash`) on this device while developer mode is on.
 
-`main.splash` is **Splash** (not SwiftUI, Kotlin, JS or Lua: no `VStack`, `struct`, `state {}`, `.padding()`). Only what `reference.md` lists exists. Read `reference.md` in chunks (`start_line`/`limit`, ~300 lines) and start from `template/`.
+`main.splash` is **Splash** (not SwiftUI, Kotlin, JS or Lua: no `VStack`, `struct`, `state {}`, `.padding()`). Only what `reference.md` lists exists. Read `reference.md` in chunks (`start_line`/`limit`, ~300 lines) and start from `template/main.splash` and `template/manifest.json`.
 
 ## A bundle
 
@@ -30,10 +30,12 @@ Build offline Splash apps (`manifest.json` + `main.splash`) on this device while
 - `studio.open {bundle_path}` or `{app_id}`: opens preview/install; returns `instance_id`.
 - `studio.inspect {instance_id, offset?}`: PNG `path`, selectors, `next_offset`, `snapshot_path`.
 - `studio.input {instance_id, widget_id, action, text?, delta_y?}`: `tap`, `text` or `scroll`.
-- `studio.close {instance_id}` / `studio.install {bundle_path}` / `studio.uninstall {app_id}`.
+- `studio.close {instance_id}`: closes your instance.
+- `studio.install {bundle_path}`: installs the bundle under its `dev.studio.*` id.
+- `studio.uninstall {app_id}`: removes one of your installs, data included.
 - `studio.image {prompt, size?, seed?, class?}` or `{job}`: generates mockup PNG or polls `job`.
 - `studio.render {source_path, data_path?, dark?}`: renders L0 glance card to PNG (not app bundles).
 
-## Example
+## Examples
 
 `studio.image {"prompt": "Apple Design Award iOS portrait UI mockup of a notes app, soft grouped canvas, elevated white cards, custom header pill, crisp typography", "size": "1024x1536", "class": "strong"}` -> poll if `running` -> `view_image` -> `write_file` -> `studio.bundle_check {"bundle_path": "my-notes"}` -> `studio.open` -> `studio.inspect` -> `view_image` (audit >= 95/100) -> `studio.input` -> `studio.close` -> `studio.install`.
