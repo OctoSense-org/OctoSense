@@ -28,10 +28,10 @@ let ui_muted = if ui_apple && !ui_desk { if ui_light { #x6c6c70 } else { #x98989
 // the Apple HIG semantic palette while keeping touch metrics.
 let ui_lum = dot(ui_page, #x36b61200)
 let ui_mac = ui_desk && (ui_lum > 0.86 || ui_lum < 0.25)
-let ui_link = if ui_mac { if ui_light { #x0060c0 } else { #x6cb8ff } } else if ui_apple { if ui_light { #x007aff } else { #x0a84ff } } else { mix(ui_ink, #x356bce, 0.25) }
-let ui_primary = if ui_desk { #x0071e3 } else if ui_apple { if ui_light { #x007aff } else { #x0a84ff } } else { #x285cd6 }
-let ui_success = if ui_mac { if ui_light { #x1a7030 } else { #x30d158 } } else if ui_apple { if ui_light { #x248a3d } else { #x30d158 } } else { mix(ui_ink, #x28a55b, 0.20) }
-let ui_danger = if ui_mac { if ui_light { #xc70012 } else { #xffa097 } } else if ui_apple { if ui_light { #xd70015 } else { #xff453a } } else { mix(ui_ink, #xe13b53, 0.20) }
+let ui_link = if ui_mac { if ui_light { #x0060c0 } else { #x6cb8ff } } else if ui_apple { if ui_light { #x0060c0 } else { #x6cb8ff } } else { mix(ui_ink, #x356bce, 0.25) }
+let ui_primary = if ui_desk || ui_apple { #x0071e3 } else { #x285cd6 }
+let ui_success = if ui_mac { if ui_light { #x1a7030 } else { #x30d158 } } else if ui_apple { if ui_light { #x1a7030 } else { #x30d158 } } else { mix(ui_ink, #x28a55b, 0.20) }
+let ui_danger = if ui_mac { if ui_light { #xc70012 } else { #xffa097 } } else if ui_apple { if ui_light { #xd70015 } else { #xffa097 } } else { mix(ui_ink, #xe13b53, 0.20) }
 // The Mac's surfaces: a sidebar and a toolbar a shade off the page, a selection
 // in the sidebar's own gray, a push button's face.
 let ui_sidebar = mix(ui_page, ui_ink, 0.03)

@@ -12,8 +12,8 @@ use octos_app_transport::{
     kernel, Capabilities, ConnectionState, LifecycleResult, OutboundCommand, ProfileId,
     SecretString, TransportConfig, TransportEvent,
 };
-use octos_ui_protocol::app_ui::AppUiOpenSession;
 use octos_core::SessionKey;
+use octos_ui_protocol::ui_protocol::SessionOpenParams;
 use tokio::sync::mpsc::Receiver;
 use url::Url;
 
@@ -60,7 +60,7 @@ async fn a_restarted_kernel_is_rejoined_and_the_session_reopened() {
     };
     let (commands, mut events) = kernel::spawn(cfg);
     let session = SessionKey("_main:api:test".into());
-    let open: AppUiOpenSession = serde_json::from_value(serde_json::json!({"session_id": session.0, "profile_id": "_main"})).unwrap();
+    let open: SessionOpenParams = serde_json::from_value(serde_json::json!({"session_id": session.0, "profile_id": "_main"})).unwrap();
     commands.send(OutboundCommand::OpenSession(open)).await.unwrap();
     until(&mut events, |e| matches!(e, TransportEvent::RpcResult(LifecycleResult::SessionOpen(_))).then_some(())).await;
     until(&mut events, |e| matches!(e, TransportEvent::ConnectionState(ConnectionState::Live)).then_some(())).await;

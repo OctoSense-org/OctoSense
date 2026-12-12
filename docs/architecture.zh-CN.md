@@ -490,7 +490,7 @@ sequenceDiagram
 下面每一项都是一个 ADR 决定，而 HEAD 上的代码没有照做。
 
 1. **声明了 `agent_workspace: "none"` 的原生 Agent 仍有工作区**。ADR 0004 §11 说这样的 Agent 不读取任何文件。但 `host_tools::agent_workspace_in` 会给每个拥有 `octos.*` 服务的原生应用分配账户文件夹作为 peer 的工作区，不管 `agent_workspace` 声明了什么；而 Shell 会在每个有工作区的 peer 上注册 `files.*`（Unix）。所以 App Hub、Calculator、Clock、Notes、Reminders、Weather 和 Terminal 都有一个文件夹和 `files.*`。这项声明只在两处起作用：脚本应用，以及用户的通道能否只读地查看该文件夹（`context_reads_account`）。
-2. **旧 peer 与两种哈希**。ADR 0004 §11 让账户文件夹成为每个 peer 的工作区。记录中没有工作区的 peer，若 octos 接受，就以账户文件夹恢复，否则以内核当初分配的工作区恢复。文件夹名（SHA-256）和记忆标签（FNV-1a，`account_tag`）仍是对同一个规范化账户的两种哈希。
+2. **旧 peer 与两种哈希**。ADR 0004 §11 让账户文件夹成为每个 peer 的工作区。记录中没有工作区的 peer，若 octos 接受，就以账户文件夹恢复，否则以内核当初分配的工作区恢复。自 octos#3392 起，octos 只接受不带 `cwd` 地打开位于内核分配工作区中的 session，而在按文件夹保存会话记录时（它的默认值，即桌面端），只在该 session 还没有记录时才接受：在旧内核下绑定过的 peer 在那里无法打开，记录仍然保留（见 `crates/app-peers/README.md`）。没有账户文件夹的 Agent 现在改用 broker 在记录旁创建的工作区。文件夹名（SHA-256）和记忆标签（FNV-1a，`account_tag`）仍是对同一个规范化账户的两种哈希。
 3. **平台密钥库中的应用机密**。ADR 0004 §11 要求在有系统钥匙串的平台上使用它。只有 macOS 和 iOS 用了钥匙串。Windows、Linux、Android 和 OpenHarmony 把每个密钥存成普通文件，除 Windows 外都仅所有者可读写（0600）。
 4. **频率限制与后台策略**。ADR 0004 §3 把两者列为中转的检查项；中转只执行预算。
 5. **事后控制**。ADR 0004 §8 承诺提供带撤销窗口的发送队列，并在审计中记录自动批准的参数。目前既没有队列也没有撤销，审计只保存参数摘要。

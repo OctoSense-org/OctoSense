@@ -19,14 +19,10 @@ use octos_app_transport::{
     kernel, ws, Capabilities, ConnectionState, LifecycleResult, OutboundCommand, TransportConfig,
     TransportEvent,
 };
-use octos_ui_protocol::app_ui::{
-    AppUiBackendEvent as UiNotification, AppUiInputItem as InputItem,
-    AppUiInterruptTurn as TurnInterruptParams, AppUiOpenSession as SessionOpenParams,
-    AppUiSubmitPrompt as TurnStartParams,
-};
 use octos_ui_protocol::ui_protocol::{
-    ApprovalDecision, ApprovalId, ApprovalRespondParams, PayloadV2, ReasoningEffortLevel,
-    TaskOutputReadParams, UiCursor,
+    ApprovalDecision, ApprovalId, ApprovalRespondParams, InputItem, PayloadV2,
+    ReasoningEffortLevel, SessionOpenParams, TaskOutputReadParams, TurnInterruptParams,
+    TurnStartParams, UiCursor, UiNotification,
 };
 use octos_core::SessionKey;
 use octos_ui_protocol::ui_protocol::TurnId;
@@ -951,7 +947,12 @@ impl OctosUiAgent {
             // surface in this app. (EnvelopeV2 is bridged above, not ignored.)
             | UiNotification::SkillActionJobUpdated(_)
             | UiNotification::PeerStaged(_)
-            | UiNotification::PeerClosed(_) => Vec::new(),
+            | UiNotification::PeerUpdated(_)
+            | UiNotification::PeerClosed(_)
+            | UiNotification::PeerTeamMessageReceived(_)
+            // A question is surfaced by the store as a toast; its
+            // cancellation has nothing to add to the chat.
+            | UiNotification::UserQuestionCancelled(_) => Vec::new(),
         }
     }
 }
@@ -966,6 +967,10 @@ impl Agent for OctosUiAgent {
         let profile_id = self.open_profile_id();
         self.post(OutboundCommand::OpenSession(SessionOpenParams {
             session_id: key,
+            // Opened by its id, never by a server ref; the mode is the
+            // server's default (Code), as before the field existed.
+            session_ref: None,
+            work_mode: None,
             // 2026-07 protocol catch-up: server-side session topic label and
             // per-session sandbox override — both server-defaulted when None.
             topic: None,
@@ -1009,6 +1014,8 @@ impl Agent for OctosUiAgent {
         // the session we're switching AWAY from.
         self.post(OutboundCommand::OpenSessionFresh(SessionOpenParams {
             session_id: key.clone(),
+            session_ref: None,
+            work_mode: None,
             topic: None,
             profile_id,
             cwd: self.workspace_cwd.clone(),

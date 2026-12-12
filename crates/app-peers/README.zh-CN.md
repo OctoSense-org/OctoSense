@@ -34,7 +34,7 @@ Broker 仍将宿主创建的上下文所请求的方法与公开接口相交。�
 
 Shell 在模块创建期间 `offer` 接口，应用用自己的实例 scope `claim`；创建结束撤回公开入口，已持有的服务随实例存活。实例关闭调用 `release`。没有服务时应用不能自行启动另一个内核来绕开宿主策略。
 
-Shell 的系统 session 是 `_main:api:octosense#system`。内核创建 peer 时发放的宿主令牌写入 `<core_dir>/../app-peers/<namespace>.peer`，目录模式 0700、文件模式 0600，位于应用范围外。记录同时保存工作目录，恢复时使用相同目录。
+Shell 的系统 session 是 `_main:api:octosense#system`。内核创建 peer 时发放的宿主令牌写入 `<core_dir>/../app-peers/<namespace>.peer`，目录模式 0700、文件模式 0600，位于应用范围外。记录同时保存工作目录，恢复时使用相同目录。新 peer 的工作目录是宿主给出的账户文件夹（`ToolHost::agent_workspace`）；宿主没有给出时，broker 在记录旁创建一个（`<state dir>/workspaces/<namespace>/`，模式 0700，peer 被清除时一并删除），只有未设置 `state_dir` 的 broker 才交给内核分配。自 octos#3392 起，内核拒绝在自身状态目录内显式指定 `session/open` 的 `cwd`（`chat_workspace_reserved`），而内核分配的工作目录正位于其中，所以 broker 会不带 `cwd` 打开这类旧 peer 的 session。在 octos 把会话记录存入 profile 存储时（`appui.sessions_in_cwd: false`，Shell 在 Android 上的设置；已在 macOS 上用该设置运行，设备上**未验证**），这样可以恢复该 peer；在按文件夹存储时（octos 的默认值，即桌面端），只有文件夹里还没有会话记录的 session 才能不带 `cwd` 打开：在旧内核下绑定过的 peer 会立即被拒绝，从未打开过的 peer 可以用到内核下次重启为止。此后 octos 两种方式都不接受（`session_open_required`），broker 会说明原因并保留记录，不删除该 peer 的任何数据。`peer/purge`（从应用中移除该账户，或卸载应用）仍然可以清除这样的 peer，该账户之后得到的是一个新的 peer，其工作目录是 octos 可以打开的。
 
 peer 的记忆命名空间为 `app/<id>/acct-<tag>`。账号标签是规范化账号的 FNV-1a 哈希，不是应用存储目录使用的 SHA-256 哈希。脚本 peer 使用 `card.<app id>`，不与原生模块共享身份或记忆。
 

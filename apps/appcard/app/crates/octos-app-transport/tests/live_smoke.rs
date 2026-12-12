@@ -66,6 +66,8 @@ async fn live_smoke_session_open_and_turn() {
     let session_id = SessionKey::new("smoke", &uuid_short());
     let open = SessionOpenParams {
         session_id: session_id.clone(),
+        session_ref: None,
+        work_mode: None,
         topic: None,
         profile_id: Some(profile.clone()),
         cwd: None,

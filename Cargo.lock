@@ -11015,7 +11015,7 @@ dependencies = [
  "markup5ever_rcdom 0.35.0+unofficial",
  "metrics",
  "oauth2",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-llm",
  "octos-memory",
  "octos-plugin",
@@ -11070,7 +11070,7 @@ dependencies = [
  "octos-app-render",
  "octos-app-store",
  "octos-app-transport",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-ui-protocol",
  "octoscript-node",
  "octoscript-ui-l0",
@@ -11100,7 +11100,7 @@ dependencies = [
  "chrono",
  "keyring",
  "log",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-ui-protocol",
  "serde",
  "serde_json",
@@ -11115,7 +11115,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "log",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-ui-protocol",
  "octosense-kernel",
  "reqwest 0.12.28",
@@ -11147,7 +11147,7 @@ dependencies = [
  "futures",
  "lru",
  "metrics",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-runtime-support",
  "octos-ui-protocol",
  "reqwest 0.12.28",
@@ -11198,7 +11198,7 @@ dependencies = [
  "oauth2",
  "octos-agent",
  "octos-bus",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-diagnostics",
  "octos-fleet",
  "octos-fleet-worker",
@@ -11252,20 +11252,6 @@ dependencies = [
 
 [[package]]
 name = "octos-core"
-version = "2.0.3-rc.13"
-source = "git+https://github.com/octos-org/octos.git?rev=b0759a57719fd35b3a2da1c5d969bc67538ed516#b0759a57719fd35b3a2da1c5d969bc67538ed516"
-dependencies = [
- "chrono",
- "eyre",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "octos-core"
 version = "2.1.0"
 source = "git+https://github.com/octos-org/octos.git?rev=e043308a13e7a222a423fa20e230460c776ed002#e043308a13e7a222a423fa20e230460c776ed002"
 dependencies = [
@@ -11282,7 +11268,7 @@ version = "2.1.0"
 source = "git+https://github.com/octos-org/octos.git?rev=e043308a13e7a222a423fa20e230460c776ed002#e043308a13e7a222a423fa20e230460c776ed002"
 dependencies = [
  "eyre",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-ui-protocol",
  "reqwest 0.12.28",
  "serde_json",
@@ -11294,7 +11280,7 @@ version = "2.1.0"
 source = "git+https://github.com/octos-org/octos.git?rev=e043308a13e7a222a423fa20e230460c776ed002#e043308a13e7a222a423fa20e230460c776ed002"
 dependencies = [
  "eyre",
- "octos-core 2.1.0",
+ "octos-core",
  "redb",
  "rusqlite",
  "serde",
@@ -11312,7 +11298,7 @@ dependencies = [
  "async-trait",
  "eyre",
  "octos-agent",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-fleet",
  "octos-llm",
  "octos-memory",
@@ -11338,7 +11324,7 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "metrics",
- "octos-core 2.1.0",
+ "octos-core",
  "redb",
  "reqwest 0.12.28",
  "secrecy",
@@ -11360,7 +11346,7 @@ dependencies = [
  "eyre",
  "fs2",
  "hnsw_rs",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-llm",
  "redb",
  "regex",
@@ -11423,7 +11409,7 @@ source = "git+https://github.com/octos-org/octos.git?rev=e043308a13e7a222a423fa2
 dependencies = [
  "base64 0.22.1",
  "eyre",
- "octos-core 2.1.0",
+ "octos-core",
  "serde",
  "serde_json",
  "tracing",
@@ -11475,7 +11461,7 @@ dependencies = [
  "oauth2",
  "octos-agent",
  "octos-bus",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-diagnostics",
  "octos-fleet",
  "octos-fleet-worker",
@@ -11538,7 +11524,7 @@ dependencies = [
  "futures",
  "octos-agent",
  "octos-bus",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-llm",
  "octos-memory",
  "octos-plugin",
@@ -11568,7 +11554,7 @@ dependencies = [
  "constant_time_eq 0.3.1",
  "eyre",
  "getrandom 0.2.17",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-ui-protocol",
  "redb",
  "rusqlite",
@@ -11603,7 +11589,7 @@ version = "2.1.0"
 source = "git+https://github.com/octos-org/octos.git?rev=e043308a13e7a222a423fa20e230460c776ed002#e043308a13e7a222a423fa20e230460c776ed002"
 dependencies = [
  "chrono",
- "octos-core 2.1.0",
+ "octos-core",
  "serde",
  "serde_json",
  "uuid",
@@ -11620,10 +11606,11 @@ dependencies = [
 [[package]]
 name = "octoscode-client"
 version = "0.1.0"
-source = "git+https://github.com/octos-org/octoscode-app.git?rev=a9aa91c2c40ee8b029360f16a245a63e00374c7a#a9aa91c2c40ee8b029360f16a245a63e00374c7a"
+source = "git+https://github.com/octos-org/octoscode-app.git?rev=f01a6565c7b6a795cdf27773af8d6a00838da2f2#f01a6565c7b6a795cdf27773af8d6a00838da2f2"
 dependencies = [
  "log",
- "octos-core 2.0.3-rc.13",
+ "octos-core",
+ "octos-ui-protocol",
  "octoscode-store",
  "octoscode-transport",
  "reqwest 0.12.28",
@@ -11636,14 +11623,15 @@ dependencies = [
 [[package]]
 name = "octoscode-module"
 version = "0.1.0"
-source = "git+https://github.com/octos-org/octoscode-app.git?rev=a9aa91c2c40ee8b029360f16a245a63e00374c7a#a9aa91c2c40ee8b029360f16a245a63e00374c7a"
+source = "git+https://github.com/octos-org/octoscode-app.git?rev=f01a6565c7b6a795cdf27773af8d6a00838da2f2#f01a6565c7b6a795cdf27773af8d6a00838da2f2"
 dependencies = [
  "chrono",
  "log",
  "makepad-app-module",
  "makepad-widgets",
  "makepad-wm-api",
- "octos-core 2.0.3-rc.13",
+ "octos-core",
+ "octos-ui-protocol",
  "octoscode-client",
  "octoscode-store",
  "octoscode-transport",
@@ -11663,7 +11651,7 @@ dependencies = [
 [[package]]
 name = "octoscode-store"
 version = "0.1.0"
-source = "git+https://github.com/octos-org/octoscode-app.git?rev=a9aa91c2c40ee8b029360f16a245a63e00374c7a#a9aa91c2c40ee8b029360f16a245a63e00374c7a"
+source = "git+https://github.com/octos-org/octoscode-app.git?rev=f01a6565c7b6a795cdf27773af8d6a00838da2f2#f01a6565c7b6a795cdf27773af8d6a00838da2f2"
 dependencies = [
  "log",
  "octoscode-transport",
@@ -11674,13 +11662,14 @@ dependencies = [
 [[package]]
 name = "octoscode-transport"
 version = "0.1.0"
-source = "git+https://github.com/octos-org/octoscode-app.git?rev=a9aa91c2c40ee8b029360f16a245a63e00374c7a#a9aa91c2c40ee8b029360f16a245a63e00374c7a"
+source = "git+https://github.com/octos-org/octoscode-app.git?rev=f01a6565c7b6a795cdf27773af8d6a00838da2f2#f01a6565c7b6a795cdf27773af8d6a00838da2f2"
 dependencies = [
  "android_logger",
  "chrono",
  "futures-util",
  "log",
- "octos-core 2.0.3-rc.13",
+ "octos-core",
+ "octos-ui-protocol",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -12067,7 +12056,7 @@ dependencies = [
  "libc",
  "log",
  "octos-cli",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-ui-protocol",
  "octosense-llm-config",
  "serde_json",

@@ -179,6 +179,21 @@ mod tests {
         );
     }
 
+    /// octos opens no session in its state home (the core dir), in a folder
+    /// below it or in one that holds it (`chat_workspace_reserved`,
+    /// octos#3392): a workspace the host makes must be none of these.
+    #[test]
+    fn a_workspace_the_shell_makes_is_neither_in_the_kernels_state_nor_around_it() {
+        let core_dir = std::path::Path::new("/data/octosense/octos-home/.octos");
+        let state_dir = host_state_dir(core_dir);
+        assert_eq!(state_dir, std::path::Path::new("/data/octosense/octos-home/app-peers"));
+        let workspace = crate::peer_record::workspace_path(&state_dir, "app/card.os.news/acct-0123456789abcdef");
+        assert_eq!(workspace, state_dir.join("workspaces/app_card.os.news_acct-0123456789abcdef"));
+        for folder in [workspace.as_path(), &workspace.join("contexts/ab12cd34-app-1")] {
+            assert!(!folder.starts_with(core_dir) && !core_dir.starts_with(folder), "{}", folder.display());
+        }
+    }
+
     #[test]
     fn the_newest_kept_token_is_the_system_sessions_credential() {
         let dir = std::env::temp_dir().join(format!("app-peers-tokens-{}", std::process::id()));

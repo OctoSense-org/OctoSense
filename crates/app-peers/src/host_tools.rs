@@ -1005,7 +1005,9 @@ pub trait ToolHost: Send + Sync {
     }
 
     /// The account's agent workspace (ADR 0004 §11), the `cwd` a NEW peer
-    /// is prepared with. `None`: the kernel provisions one.
+    /// is prepared with. `None`: the broker makes one beside its peer
+    /// records ([`crate::peer_record::workspace_path`]); a broker that keeps
+    /// no state leaves it to the kernel.
     fn agent_workspace(&self, _app_id: &str, _account: &str) -> Option<PathBuf> {
         None
     }

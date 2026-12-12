@@ -50,6 +50,15 @@ struct Script {
     /// the same one (no `cwd`: the kernel's `/kernel/ws`), and a `cwd` must
     /// exist. `None`: nothing is checked.
     bindings: Option<std::collections::HashMap<String, String>>,
+    /// Like octos since #3392: session/open refuses an explicit `cwd` in the
+    /// kernel's own state (here `/kernel/ws` and below) as
+    /// `chat_workspace_reserved`, and peer/context/open names the context's
+    /// folder there.
+    reserves_kernel_folders: bool,
+    /// Like octos keeping a session's transcript in its folder: a peer's
+    /// session or request context opens only with its `cwd`
+    /// (`session_open_required` without one).
+    opens_need_cwd: bool,
     /// Each connection's kernel-to-broker half (`None`: closed).
     out: Vec<Option<mpsc::UnboundedSender<String>>>,
     /// The next this-many peer/purges are refused `peer_purge_busy`.
@@ -214,10 +223,19 @@ impl Connector for FakeConnector {
                             );
                             let read_parent = params["read_parent"] == json!(true) && !script.lock().unwrap().no_read_parent;
                             let mut result = json!({"session_id": session, "created": true, "share_history": null, "read_parent": read_parent});
+                            if script.lock().unwrap().reserves_kernel_folders {
+                                result["cwd"] = json!(format!("/kernel/ws/contexts/{}", params["context_id"].as_str().unwrap()));
+                            }
                             if params.get("share_history").is_some() && !no_share {
                                 result["share_history"] = json!({"last_n": 20, "max_bytes": 16384});
                             }
                             send(reply(result));
+                        }
+                        "session/open" if params["cwd"].as_str().is_some_and(|cwd| cwd.starts_with("/kernel/ws")) && script.lock().unwrap().reserves_kernel_folders => {
+                            send(refuse("chat_workspace_reserved"));
+                        }
+                        "session/open" if params.get("cwd").is_none() && params["session_id"].as_str().is_some_and(|id| id.contains("#peer")) && script.lock().unwrap().opens_need_cwd => {
+                            send(refuse("session_open_required"));
                         }
                         "turn/start" if busy => {
                             let changed = script.lock().unwrap().after_busy.clone();
@@ -1437,6 +1455,171 @@ fn should_recreate_the_account_folder_before_resuming_when_it_was_removed() {
     assert_eq!(mode(&ws), 0o700);
     drop(broker);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The `cwd` of each `session/open` of the sessions whose id has `part`.
+fn opens_of(script: &Arc<Mutex<Script>>, part: &str) -> Vec<Option<String>> {
+    calls_of(script, "session/open")
+        .into_iter()
+        .filter(|(_, params)| params["session_id"].as_str().is_some_and(|id| id.contains(part)))
+        .map(|(_, params)| params["cwd"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// An app whose agent has no folder of its own (the tool host names none)
+/// gets one the host makes beside its record, per account: octos opens no
+/// session in a workspace it provisions in its own state (octos#3392).
+#[test]
+fn should_make_a_new_peers_workspace_beside_its_record_when_the_host_names_none() {
+    use octosense_app_peers::peer_record;
+    let dir = scratch("made-ws");
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    strict(&script, &[]);
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    let key = app_namespace("rinx", "@a:x");
+    let made = peer_record::workspace_path(&dir, &key);
+    assert_eq!(made, dir.join("workspaces").join(key.replace('/', "_")));
+    assert!(made.is_dir(), "made before the peer was prepared (the kernel refuses a missing cwd)");
+    #[cfg(unix)]
+    assert_eq!((mode(&dir.join("workspaces")), mode(&made)), (0o700, 0o700));
+    let prepare = calls_of(&script, "peer/prepare")[0].1.clone();
+    assert_eq!(prepare["cwd"], made.to_string_lossy().as_ref());
+    assert!(prepare.get("host_token").is_none(), "a new peer");
+    assert_eq!(peer_record::load(&dir, &key).unwrap().cwd.as_deref(), Some(&*made.to_string_lossy()), "recorded for the resume");
+    assert_eq!(opens_of(&script, "#peer-"), [Some(made.to_string_lossy().into_owned())], "opened in it, once");
+    // Another account of the app gets its own folder, not one inside the first.
+    broker.set_account(Some("@b:x"));
+    broker.bind().unwrap();
+    let other = peer_record::workspace_path(&dir, &app_namespace("rinx", "@b:x"));
+    assert_eq!(calls_of(&script, "peer/prepare")[1].1["cwd"], other.to_string_lossy().as_ref());
+    assert!(other.is_dir() && other != made && !other.starts_with(&made) && !made.starts_with(&other));
+    drop(broker);
+    // A later run resumes in the recorded folder.
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    strict(&script, &[(slug_of("@a:x").as_str(), &*made.to_string_lossy())]);
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    let prepares = calls_of(&script, "peer/prepare");
+    assert_eq!(prepares.len(), 1);
+    assert_eq!((&prepares[0].1["host_token"], &prepares[0].1["cwd"]), (&json!("fixture-host-token"), &json!(made.to_string_lossy())));
+    drop(broker);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The account's folder still wins where the tool host names one, and a
+/// broker that keeps no state (it could never resume) makes none.
+#[test]
+fn should_make_no_workspace_when_the_host_names_a_folder_or_keeps_no_state() {
+    let root = scratch("no-made-ws");
+    let dir = root.join("peers");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let host = Arc::new(RecordingHost::default());
+    *host.workspace.lock().unwrap() = Some(ws.clone());
+    let (broker, script) = new_broker_with(&ALL, Some(host), Some(dir.clone()));
+    strict(&script, &[]);
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    assert_eq!(calls_of(&script, "peer/prepare")[0].1["cwd"], ws.to_string_lossy().as_ref());
+    assert!(!dir.join("workspaces").exists());
+    drop(broker);
+
+    let (broker, script) = new_broker(&ALL);
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    assert!(calls_of(&script, "peer/prepare")[0].1.get("cwd").is_none(), "left to the kernel");
+    drop(broker);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A peer recorded without a workspace lives where it was made (the kernel
+/// resumes it nowhere else): it is not moved into a folder the host makes.
+#[test]
+fn should_keep_a_recorded_peer_in_the_kernels_workspace_when_the_host_names_none() {
+    let dir = scratch("kept-kernel-ws");
+    legacy_files(&dir, "@a:x", None);
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    strict(&script, &[(short_slug_of("@a:x").as_str(), "/kernel/ws")]);
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    let prepares = calls_of(&script, "peer/prepare");
+    assert_eq!(prepares.len(), 1);
+    assert!(prepares[0].1.get("cwd").is_none() && prepares[0].1.get("host_token").is_some(), "{prepares:?}");
+    assert!(!dir.join("workspaces").exists(), "no folder is made for a peer that has one");
+    let record = octosense_app_peers::peer_record::load(&dir, &app_namespace("rinx", "@a:x")).unwrap();
+    assert_eq!(record.cwd.as_deref(), Some("/kernel/ws"), "the kernel's answer is recorded");
+    drop(broker);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn should_recreate_the_workspace_the_host_made_before_resuming_when_it_was_removed() {
+    let dir = scratch("recreate-made");
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    strict(&script, &[]);
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    drop(broker);
+    let made = octosense_app_peers::peer_record::workspace_path(&dir, &app_namespace("rinx", "@a:x"));
+    std::fs::remove_dir_all(&made).unwrap();
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    strict(&script, &[(slug_of("@a:x").as_str(), &*made.to_string_lossy())]);
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    assert!(made.is_dir(), "recreated");
+    #[cfg(unix)]
+    assert_eq!(mode(&made), 0o700);
+    drop(broker);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// octos#3392 refuses an explicit `cwd` in the kernel's own state, which is
+/// where a workspace the kernel provisioned lies. Such a peer's session and
+/// its request contexts are then opened without `cwd`: bound sessions run
+/// only in their bound folders.
+#[test]
+fn should_open_a_peer_in_the_kernels_own_folder_without_cwd_when_octos_reserves_it() {
+    let (broker, script) = new_broker(&ALL);
+    script.lock().unwrap().reserves_kernel_folders = true;
+    broker.set_account(Some("@a:x"));
+    wait_for("the peer", || broker.availability() == Availability::Ready);
+    assert_eq!(opens_of(&script, "#peer-"), [Some("/kernel/ws".to_owned()), None], "refused by name, then opened without");
+    let ctx = broker.open_context(spec("@a:x", "app#1", &ALL)).unwrap();
+    let (sink, rx) = collect();
+    ctx.call(ContextOp::Turn { text: "hi".into() }, sink).unwrap();
+    assert_eq!(complete(&rx).unwrap()["text"], "Hello there");
+    let opens = opens_of(&script, "#peerctx-");
+    assert_eq!(opens.len(), 2, "{opens:?}");
+    assert!(opens[0].as_deref().is_some_and(|cwd| cwd.starts_with("/kernel/ws/contexts/")) && opens[1].is_none(), "{opens:?}");
+}
+
+/// Where octos keeps a session's transcript in its folder it opens the
+/// session only by that folder's name, so a peer in the kernel's own folder
+/// opens in neither form. The person is told what happened, and the record
+/// is kept: the peer, its memory and its transcripts are still the kernel's.
+#[test]
+fn should_say_so_and_keep_the_record_when_octos_opens_a_peer_in_neither_form() {
+    let dir = scratch("neither-form");
+    legacy_files(&dir, "@a:x", None);
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    {
+        let mut script = script.lock().unwrap();
+        script.reserves_kernel_folders = true;
+        script.opens_need_cwd = true;
+    }
+    broker.set_account(Some("@a:x"));
+    let err = broker.bind().unwrap_err();
+    assert!(err.contains("the workspace it once provisioned") && err.contains("session_open_required") && err.contains("nothing of it was removed"), "{err}");
+    // Every attempt (the account being set starts one too) tries both forms.
+    let opens = opens_of(&script, "#peer-");
+    assert!(!opens.is_empty() && opens.chunks(2).all(|attempt| attempt == [Some("/kernel/ws".to_owned()), None]), "{opens:?}");
+    assert!(broker.peer().is_none());
+    assert!(position(&script, "peer/purge").is_none() && position(&script, "turn/start").is_none());
+    let record = octosense_app_peers::peer_record::load(&dir, &app_namespace("rinx", "@a:x")).unwrap();
+    assert_eq!((record.token.as_str(), record.cwd.as_deref()), ("fixture-host-token", Some("/kernel/ws")));
+    drop(broker);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// ADR 0004 §11: a workspace the startup check refused stays refused for a
@@ -2730,6 +2913,70 @@ fn removing_an_account_purges_its_recorded_peer_and_drops_the_record() {
     let before = calls_of(&script, "peer/purge").len();
     assert!(purge(&script, &dir, "rinx", Some("@nobody:x")).erased.is_empty());
     assert_eq!(calls_of(&script, "peer/purge").len(), before);
+}
+
+/// octos erases a workspace it provisioned and keeps one the host supplied,
+/// so the folder the host made for a purged peer is deleted here: the
+/// account's next agent must not start in the old one's files.
+#[test]
+fn purging_a_peer_deletes_the_workspace_the_host_made_for_it_and_no_other() {
+    use octosense_app_peers::peer_record;
+    let dir = scratch("purge-made-ws");
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    broker.set_account(Some("@purge-a:x"));
+    wait_for("ready", || broker.availability() == Availability::Ready);
+    broker.set_account(Some("@purge-b:x"));
+    broker.bind().unwrap();
+    let (key_a, key_b) = (app_namespace("rinx", "@purge-a:x"), app_namespace("rinx", "@purge-b:x"));
+    let (ws_a, ws_b) = (peer_record::workspace_path(&dir, &key_a), peer_record::workspace_path(&dir, &key_b));
+    std::fs::write(ws_a.join("notes.txt"), "the agent's").unwrap();
+    std::fs::write(ws_b.join("notes.txt"), "another account's").unwrap();
+    let done = purge(&script, &dir, "rinx", Some("@purge-a:x"));
+    assert!(done.ok(), "{done:?}");
+    assert!(!ws_a.exists(), "the purged peer's files are gone");
+    assert_eq!(std::fs::read_to_string(ws_b.join("notes.txt")).unwrap(), "another account's");
+    assert!(peer_record::load(&dir, &key_a).is_none() && peer_record::load(&dir, &key_b).is_some());
+    // The account's next peer starts in an empty folder.
+    broker.set_account(Some("@purge-a:x"));
+    broker.bind().unwrap();
+    assert!(calls_of(&script, "peer/prepare").last().unwrap().1.get("host_token").is_none(), "a new peer");
+    assert_eq!(std::fs::read_dir(&ws_a).unwrap().count(), 0);
+    drop(broker);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A workspace that could not be deleted keeps the record, so a later purge
+/// finishes it (the kernel then has no such peer, which counts as gone).
+#[cfg(unix)]
+#[test]
+fn a_purge_that_cannot_delete_the_workspace_keeps_the_record_for_a_later_one() {
+    use octosense_app_peers::peer_record;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("purge-ws-kept");
+    let (broker, script) = new_broker_with(&ALL, None, Some(dir.clone()));
+    broker.set_account(Some("@purge-a:x"));
+    wait_for("ready", || broker.availability() == Availability::Ready);
+    let key = app_namespace("rinx", "@purge-a:x");
+    let made = peer_record::workspace_path(&dir, &key);
+    let lock = |mode: u32| std::fs::set_permissions(dir.join("workspaces"), std::fs::Permissions::from_mode(mode)).unwrap();
+    lock(0o500);
+    if std::fs::create_dir(dir.join("workspaces/probe")).is_ok() {
+        // Permissions do not hold this user back (root): nothing to show.
+        lock(0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let done = purge(&script, &dir, "rinx", Some("@purge-a:x"));
+    lock(0o700);
+    assert_eq!(done.failed.len(), 1, "{done:?}");
+    assert!(done.failed[0].1.contains("its workspace could not be removed"), "{done:?}");
+    assert!(made.is_dir() && peer_record::load(&dir, &key).is_some(), "kept for a later purge");
+    let done = purge(&script, &dir, "rinx", Some("@purge-a:x"));
+    assert!(done.ok(), "{done:?}");
+    assert_eq!(done.erased, std::slice::from_ref(&key));
+    assert!(!made.exists() && peer_record::load(&dir, &key).is_none());
+    drop(broker);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `peer_purge_busy` (a turn did not stop in time) is retried; past the

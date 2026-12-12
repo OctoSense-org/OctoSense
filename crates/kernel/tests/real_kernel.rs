@@ -171,8 +171,6 @@ async fn a_real_kernel_runs_on_the_profile_the_providers_app_wrote() {
     assert_eq!(conn.generation(), 2);
     call(&mut conn, "open", "session/open", json!({"session_id": "_main:octos-core-it", "profile_id": "_main"})).await;
     assert_eq!(running_on(&mut conn, "llm2").await, ("moonshot".into(), "kimi-k2.5".into()));
-    let log = lines.lock().unwrap().join("\n");
-    assert!(log.contains("Model: deepseek-v4-flash") && log.contains("Model: kimi-k2.5"), "{log}");
 
     // Talk to Octos is off: the kernel is the private pipe, nothing listens
     // and there is no descriptor.

@@ -11,6 +11,14 @@
 //! Brokers before this kept `<ns>.token` and `<ns>.cwd` side by side (the
 //! second written separately, and sometimes not at all); [`load`] still
 //! reads them, and the next [`save`] replaces them with the record.
+//!
+//! The state dir also holds the workspace the host makes for a peer whose
+//! app has no folder for its agent ([`workspace_path`]):
+//!
+//! ```text
+//! <state dir>/workspaces/           mode 0700
+//!     <namespace, '/' → '_'>/       mode 0700: one peer's workspace
+//! ```
 
 use std::path::{Path, PathBuf};
 
@@ -112,6 +120,46 @@ pub fn remove(dir: &Path, namespace: &str) {
     }
 }
 
+/// The folder under a state dir that holds the workspaces the host makes.
+const WORKSPACES_DIR: &str = "workspaces";
+
+/// The workspace the host makes for `namespace`'s peer when the app has no
+/// folder for its agent: one folder per (app, account), beside the records
+/// and so outside the kernel's own state, where octos opens no session
+/// (`chat_workspace_reserved`, octos#3392).
+pub fn workspace_path(dir: &Path, namespace: &str) -> PathBuf {
+    dir.join(WORKSPACES_DIR).join(stem(namespace))
+}
+
+/// [`workspace_path`], created owner-only like the state dir above it.
+pub fn make_workspace(dir: &Path, namespace: &str) -> std::io::Result<PathBuf> {
+    private_dir(dir)?;
+    private_dir(&dir.join(WORKSPACES_DIR))?;
+    let path = workspace_path(dir, namespace);
+    private_dir(&path)?;
+    Ok(path)
+}
+
+/// Whether `path` is [`workspace_path`] of `namespace`. A record keeps the
+/// path as octos resolved it, while the state dir may be named through an
+/// alias (`/tmp` on macOS), so the resolved form counts too. The workspace
+/// itself may be gone: only the folder above it is resolved.
+pub fn is_workspace(dir: &Path, namespace: &str, path: &Path) -> bool {
+    let named = workspace_path(dir, namespace);
+    let resolved = std::fs::canonicalize(dir.join(WORKSPACES_DIR)).map(|root| root.join(stem(namespace)));
+    path == named || resolved.is_ok_and(|resolved| path == resolved)
+}
+
+/// Delete the workspace the host made for `namespace`'s peer, with all the
+/// agent left in it (octos keeps a workspace the host supplied when it
+/// purges the peer). Nothing to delete is not an error.
+pub fn remove_workspace(dir: &Path, namespace: &str) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(workspace_path(dir, namespace)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// The namespaces with a record (or legacy token) under `dir` whose
 /// namespace starts with `prefix` (for example `app/<app id>/acct-`, every
 /// account of one app).
@@ -148,6 +196,83 @@ mod tests {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
         assert_eq!(namespaces_under(&dir, "app/rinx/acct-"), ["app/rinx/acct-0123456789abcdef", "app/rinx/acct-fedcba9876543210"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const ALICE: &str = "app/rinx/acct-0123456789abcdef";
+    const BOB: &str = "app/rinx/acct-fedcba9876543210";
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("peer-record-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_made_workspace_is_one_owner_only_folder_per_namespace_beside_the_records() {
+        let dir = scratch("made");
+        let made = make_workspace(&dir, ALICE).unwrap();
+        assert_eq!(made, dir.join("workspaces/app_rinx_acct-0123456789abcdef"));
+        assert_eq!(made, workspace_path(&dir, ALICE));
+        assert!(made.is_dir());
+        #[cfg(unix)]
+        assert_eq!([mode(&dir), mode(&dir.join("workspaces")), mode(&made)], [0o700; 3]);
+        // Another account's is a sibling: neither holds the other.
+        let other = make_workspace(&dir, BOB).unwrap();
+        assert!(other != made && !other.starts_with(&made) && !made.starts_with(&other));
+        // Making it again (a resume) keeps what the agent left in it.
+        std::fs::write(made.join("notes.txt"), "kept").unwrap();
+        assert_eq!(make_workspace(&dir, ALICE).unwrap(), made);
+        assert_eq!(std::fs::read_to_string(made.join("notes.txt")).unwrap(), "kept");
+        // The records beside it are still found: a folder is not a record.
+        save(&dir, ALICE, &PeerRecord { token: "t".into(), ..PeerRecord::default() }).unwrap();
+        assert_eq!(namespaces_under(&dir, "app/rinx/acct-"), [ALICE]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_workspace_takes_the_named_and_the_resolved_path_of_that_namespace_only() {
+        // The state dir named through an alias, as `/tmp` is on macOS.
+        let real = scratch("resolved");
+        std::fs::create_dir_all(&real).unwrap();
+        let alias = scratch("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let named = make_workspace(&alias, ALICE).unwrap();
+        let resolved = std::fs::canonicalize(&named).unwrap();
+        assert_ne!(named, resolved);
+        assert!(is_workspace(&alias, ALICE, &named) && is_workspace(&alias, ALICE, &resolved));
+        // A removed workspace is still this namespace's: a resume makes it again.
+        remove_workspace(&alias, ALICE).unwrap();
+        assert!(!named.exists() && is_workspace(&alias, ALICE, &resolved));
+        // Never another namespace's folder, nor one above or below.
+        assert!(!is_workspace(&alias, BOB, &resolved));
+        assert!(!is_workspace(&alias, ALICE, &resolved.join("contexts")));
+        assert!(!is_workspace(&alias, ALICE, resolved.parent().unwrap()));
+        assert!(!is_workspace(&alias, ALICE, &real));
+        let _ = std::fs::remove_file(&alias);
+        let _ = std::fs::remove_dir_all(real);
+    }
+
+    #[test]
+    fn remove_workspace_deletes_that_namespaces_folder_only_and_takes_a_missing_one() {
+        let dir = scratch("removed");
+        let made = make_workspace(&dir, ALICE).unwrap();
+        let other = make_workspace(&dir, BOB).unwrap();
+        std::fs::create_dir_all(made.join("contexts/one")).unwrap();
+        std::fs::write(made.join("contexts/one/notes.txt"), "the agent's").unwrap();
+        save(&dir, ALICE, &PeerRecord { token: "t".into(), ..PeerRecord::default() }).unwrap();
+        remove_workspace(&dir, ALICE).unwrap();
+        assert!(!made.exists(), "with all that was in it");
+        assert!(other.is_dir() && load(&dir, ALICE).is_some(), "nothing else goes");
+        remove_workspace(&dir, ALICE).unwrap();
+        remove_workspace(&scratch("never-made"), ALICE).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 }
