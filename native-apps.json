@@ -293,7 +293,7 @@
     {
       "id": "octoscode",
       "crate": "octoscode-module",
-      "source": { "git": "https://github.com/octos-org/octoscode-app.git", "rev": "a9aa91c2c40ee8b029360f16a245a63e00374c7a", "local": null },
+      "source": { "git": "https://github.com/octos-org/octoscode-app.git", "rev": "f01a6565c7b6a795cdf27773af8d6a00838da2f2", "local": null },
       "module": "octoscode_module::OCTOSCODE_MODULE",
       "bin": null,
       "default_features": false,
