@@ -179,6 +179,23 @@ jobs:
             desktop-file-utils libfuse2 squashfs-tools
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked --version 0.11.8
+      - name: An AppRun everyone may execute, in cargo-packager's cache
+        if: runner.os == 'Linux'
+        # cargo-packager 0.11.8 downloads AppRun into its cache with mode
+        # 0764 and copies it into the AppDir as it is. appimagetool, which the
+        # packager's unpinned linuxdeploy AppImage plugin brings, refuses an
+        # AppRun that group and others cannot execute. The packager leaves a
+        # file that is already in its cache alone, so put the same file there
+        # first, checked against its hash and executable for everyone.
+        env:
+          APPRUN_URL: https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          APPRUN_SHA256: f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f
+        run: |
+          tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 --output "$tools/AppRun-x86_64" "$APPRUN_URL"
+          echo "$APPRUN_SHA256  $tools/AppRun-x86_64" | sha256sum --check --strict
+          chmod 0755 "$tools/AppRun-x86_64"
       - name: Neutral build paths
         # Crates embed their CARGO_MANIFEST_DIR as strings, which
         # --remap-path-prefix does not reach: build where no user directory
