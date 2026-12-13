@@ -42,6 +42,12 @@ def stage_entry_ability(project, home, dev_mode):
     target.write_text(source)
 
 
+def stage_keyboard(project, home):
+    # Never discard callback context when the pinned bridge changes.
+    subprocess.run(['patch', '--batch', '--forward', '-F', '0', '-p1', '-i',
+                    str(home / 'ohos/keyboard.patch')], cwd=project, check=True)
+
+
 def stage_portable_module(project):
     """Use the gallery's system save dialog and compress native libraries."""
     path = project / 'entry/src/main/module.json5'
@@ -150,8 +156,7 @@ def main():
     stage_entry_ability(project, home, args.dev_mode)
     if args.portable_hap:
         stage_portable_module(project)
-    subprocess.run(['patch', '--batch', '--forward', '-p1', '-i',
-                    str(home / 'ohos/keyboard.patch')], cwd=project, check=True)
+    stage_keyboard(project, home)
     app_path = project / 'AppScope/app.json5'
     app = read_json5(app_path)
     app['app']['bundleName'] = args.bundle_id
