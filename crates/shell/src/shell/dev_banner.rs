@@ -140,7 +140,13 @@ impl ShellDevBanner {
             strip
         } else {
             self.shown = None;
-            rect(screen.pos.x, screen.pos.y + screen.size.y - 12.0, screen.size.x, 12.0)
+            let bottom_inset = cx.display_context.safe_area_insets.bottom.max(18.0);
+            rect(
+                screen.pos.x,
+                screen.pos.y + screen.size.y - bottom_inset - 6.0,
+                screen.size.x,
+                bottom_inset + 6.0,
+            )
         };
 
         self.draw_studio_voice_pill(cx, screen, strip, &tok);
@@ -170,7 +176,8 @@ impl ShellDevBanner {
         };
         let active_activity = crate::system_chat::active_turn_activity();
 
-        let dark_bg = alpha(rgb(0x0F, 0x17, 0x2A), 0.92);
+        let dark_bg = alpha(rgb(0x16, 0x20, 0x33), 0.95);
+        let rim = alpha(rgb(0x94, 0xA3, 0xB8), 0.48);
         let white = rgb(0xF8, 0xFA, 0xFC);
         let sky = rgb(0x0E, 0xA5, 0xE9);
         let sky_soft = rgb(0x38, 0xBD, 0xF8);
@@ -188,6 +195,7 @@ impl ShellDevBanner {
                 (screen.size.x - margin * 2.0).max(160.0),
                 h,
             );
+            self.d.rounded(cx, rect(pill.pos.x - 1.0, pill.pos.y - 1.0, pill.size.x + 2.0, pill.size.y + 2.0), 23.0, rim);
             self.d.rounded(cx, pill, 22.0, dark_bg);
             self.voice_pill = Some(pill);
 
@@ -324,6 +332,7 @@ impl ShellDevBanner {
                 (screen.size.x - margin * 2.0).max(160.0),
                 h,
             );
+            self.d.rounded(cx, rect(pill.pos.x - 1.0, pill.pos.y - 1.0, pill.size.x + 2.0, pill.size.y + 2.0), 23.0, rim);
             self.d.rounded(cx, pill, 22.0, dark_bg);
 
             let back_w = self.d.measure(cx, true, small, back_label) + 22.0;
@@ -366,6 +375,7 @@ impl ShellDevBanner {
                 back_w,
                 h,
             );
+            self.d.rounded(cx, rect(back_pill.pos.x - 1.0, back_pill.pos.y - 1.0, back_pill.size.x + 2.0, back_pill.size.y + 2.0), 21.0, rim);
             self.d.rounded(cx, back_pill, 20.0, dark_bg);
             self.d.label(cx, back_pill, true, small, white, HAlign::Center, back_label);
             self.studio_return_pill = Some(back_pill);
@@ -380,6 +390,7 @@ impl ShellDevBanner {
                     w,
                     h,
                 );
+                self.d.rounded(cx, rect(pill.pos.x - 1.0, pill.pos.y - 1.0, pill.size.x + 2.0, pill.size.y + 2.0), 21.0, rim);
                 self.d.rounded(cx, pill, 20.0, dark_bg);
                 self.d.rounded(cx, rect(pill.pos.x + 13.0, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
                 self.d.label(

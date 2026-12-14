@@ -652,8 +652,6 @@ enum HitAction {
     RefineSpeak,
     RefineStopVoice,
     RefineCancelVoice,
-    ToggleCodeDrawer,
-    CodeDrawerPage(i32),
     OpenAssistant,
     OpenAiProviders,
     StopAiBuild,
@@ -732,10 +730,6 @@ pub struct StudioAppView {
     #[rust]
     publish_project_id: Option<String>,
     #[rust]
-    code_drawer_open: bool,
-    #[rust]
-    code_page: usize,
-    #[rust]
     selected_preflight_idx: Option<usize>,
     #[rust]
     preview_focus_orb: bool,
@@ -807,8 +801,6 @@ pub struct StudioAppView {
     opened_from_my_work: bool,
     #[rust]
     cached_preflight: Option<(String, u32, Option<String>, PreflightReport)>,
-    #[rust]
-    cached_code_lines: Option<(String, u32, Option<String>, Vec<String>)>,
     #[rust]
     last_chat_gen: u64,
     #[rust]
@@ -967,7 +959,6 @@ impl StudioAppView {
 
     fn invalidate_caches(&mut self) {
         self.cached_preflight = None;
-        self.cached_code_lines = None;
     }
 
     fn ensure_motion_frame(&mut self, cx: &mut Cx) {
@@ -1162,23 +1153,6 @@ impl StudioAppView {
             report.clone(),
         ));
         report
-    }
-
-    fn code_lines_for(&mut self, project: &StudioProject) -> Vec<String> {
-        if let Some((ref id, ver, ref var, ref lines)) = self.cached_code_lines {
-            if *id == project.id && ver == project.version && *var == project.style_variant {
-                return lines.clone();
-            }
-        }
-        let src = store::read_project_source(project);
-        let lines: Vec<String> = src.lines().map(str::to_string).collect();
-        self.cached_code_lines = Some((
-            project.id.clone(),
-            project.version,
-            project.style_variant.clone(),
-            lines.clone(),
-        ));
-        lines
     }
 
     fn show_toast(&mut self, cx: &mut Cx, text: impl Into<String>, is_error: bool) {
@@ -2995,64 +2969,6 @@ impl StudioAppView {
             cx_chip += cw + 6.0;
         }
         y += 40.0;
-
-        // Optional collapsible Paged Code Inspector drawer (cached — zero disk I/O per frame!)
-        if self.code_drawer_open {
-            let all_lines = self.code_lines_for(project);
-            const PAGE_SIZE: usize = 12;
-            let total_lines = all_lines.len().max(1);
-            let max_page = total_lines.saturating_sub(1) / PAGE_SIZE;
-            let page = self.code_page.min(max_page);
-            let start = page * PAGE_SIZE;
-            let end = (start + PAGE_SIZE).min(all_lines.len());
-            let code_h = 252.0;
-            if self.rect_visible(y, code_h) {
-                let code_r = rect(x, y, w, code_h);
-                self.d.rounded(cx, code_r, 18.0, rgb(0x0F, 0x17, 0x2A));
-                let hdr = format!(
-                    "src/main.splash  \u{00b7}  Lines {}\u{2013}{} of {}",
-                    start + 1,
-                    end.max(1),
-                    total_lines
-                );
-                self.d.label_elided(
-                    cx,
-                    rect(x + 14.0, y + 10.0, (w - 134.0).max(80.0), 22.0),
-                    true,
-                    11.0,
-                    rgb(0x38, 0xBD, 0xF8),
-                    HAlign::Left,
-                    &hdr,
-                );
-                let next_r = rect(x + w - 54.0, y + 9.0, 42.0, 22.0);
-                let prev_r = rect(next_r.pos.x - 48.0, y + 9.0, 42.0, 22.0);
-                self.d.rounded(cx, prev_r, 11.0, alpha(white, if page > 0 { 0.16 } else { 0.06 }));
-                self.d.label(cx, prev_r, true, 10.5, alpha(white, if page > 0 { 0.92 } else { 0.35 }), HAlign::Center, "\u{2039} Prev");
-                if page > 0 {
-                    self.push_hit(prev_r, HitAction::CodeDrawerPage(-1));
-                }
-                self.d.rounded(cx, next_r, 11.0, alpha(white, if page < max_page { 0.16 } else { 0.06 }));
-                self.d.label(cx, next_r, true, 10.5, alpha(white, if page < max_page { 0.92 } else { 0.35 }), HAlign::Center, "Next \u{203a}");
-                if page < max_page {
-                    self.push_hit(next_r, HitAction::CodeDrawerPage(1));
-                }
-                for (li, line) in all_lines[start..end].iter().enumerate() {
-                    let row_y = y + 38.0 + (li as f64) * 16.5;
-                    let ln = format!("{:>3}", start + li + 1);
-                    self.d.label(cx, rect(x + 10.0, row_y, 26.0, 16.0), false, 10.0, rgb(0x64, 0x74, 0x8B), HAlign::Right, &ln);
-                    self.d.label_elided(
-                        cx,
-                        rect(x + 42.0, row_y, w - 54.0, 16.0),
-                        false,
-                        10.5,
-                        rgb(0xE2, 0xE8, 0xF0),
-                        HAlign::Left,
-                        line,
-                    );
-                }
-            }
-            y += code_h + 12.0;
-        }
         y + 12.0
     }
 
@@ -3391,12 +3307,11 @@ impl StudioAppView {
 
         // Row 5: Interactive "Play While AI Builds" Quick Bar
         let act_y = y + 172.0;
-        let a_gap = 6.0;
-        let aw = (bar_w - a_gap * 3.0) / 4.0;
-        let actions: [(&str, HitAction); 4] = [
+        let a_gap = 8.0;
+        let aw = (bar_w - a_gap * 2.0) / 3.0;
+        let actions: [(&str, HitAction); 3] = [
             ("Style \u{21bb}", HitAction::CyclePreviewStyle),
             ("\u{4e2d} / EN", HitAction::PolishChip("中文 / EN")),
-            ("</> Code", HitAction::ToggleCodeDrawer),
             ("Full \u{2922}", HitAction::FullScreenPreview),
         ];
         for (i, (albl, act)) in actions.into_iter().enumerate() {
@@ -5625,47 +5540,35 @@ impl StudioAppView {
             self.push_hit(mic_r, HitAction::RefineSpeak);
         }
 
-        // Second pill: `×` cancel while recording, OR `Aa` Type button when idle!
-        let aux_r = rect(mic_r.pos.x + 50.0, y + 14.0, 36.0, 38.0);
-        if recording {
-            self.d.rounded(cx, aux_r, 19.0, alpha(rgb(0xEF, 0x44, 0x44), 0.28));
-            self.d.label(cx, aux_r, true, 15.0, rgb(0xFC, 0xA5, 0xA5), HAlign::Center, "\u{00d7}");
-            self.push_hit(aux_r, HitAction::RefineCancelVoice);
+        // Right action button: `×` cancel while recording, `AI Log` while building, or `Aa` Type when idle.
+        let right_w = if self.is_project_building(&project.id) && !recording {
+            66.0
         } else {
-            self.d.rounded(cx, aux_r, 19.0, alpha(white, 0.13));
-            self.d.label(cx, aux_r, true, 12.5, white, HAlign::Center, "Aa");
-            self.push_hit(aux_r, HitAction::FocusRefineInput);
+            46.0
+        };
+        let right_r = rect(x + w - right_w - 10.0, y + 13.0, right_w, 40.0);
+        if recording {
+            self.d.rounded(cx, right_r, 20.0, alpha(rgb(0xEF, 0x44, 0x44), 0.28));
+            self.d.label(cx, right_r, true, 16.0, rgb(0xFC, 0xA5, 0xA5), HAlign::Center, "\u{00d7}");
+            self.push_hit(right_r, HitAction::RefineCancelVoice);
+        } else if self.is_project_building(&project.id) {
+            self.draw_grad_pill(cx, right_r, 20.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x4F, 0x46, 0xE5));
+            self.d.label(cx, right_r, true, 11.5, white, HAlign::Center, "AI Log");
+            self.push_hit(right_r, HitAction::OpenAssistant);
+        } else {
+            self.d.rounded(cx, right_r, 20.0, alpha(white, 0.14));
+            self.d.label(cx, right_r, true, 13.0, white, HAlign::Center, "Aa");
+            self.push_hit(right_r, HitAction::FocusRefineInput);
         }
 
-        // Right Publish -> CTA + </> code drawer toggle
-        let pub_w = 88.0;
-        let pub_r = rect(x + w - pub_w - 10.0, y + 12.0, pub_w, 42.0);
-        self.draw_grad_pill(cx, pub_r, 21.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
-        self.d.label(cx, pub_r, true, 13.0, white, HAlign::Center, "Publish \u{2192}");
-        self.push_hit(pub_r, HitAction::SetStage(ProjectStage::Publish));
-
-        let code_r = rect(pub_r.pos.x - 42.0, y + 14.0, 36.0, 38.0);
-        self.d.rounded(
-            cx,
-            code_r,
-            18.0,
-            if self.code_drawer_open {
-                alpha(cyan, 0.30)
-            } else {
-                alpha(white, 0.12)
-            },
-        );
-        self.d.label(cx, code_r, true, 11.5, alpha(white, 0.88), HAlign::Center, "</>");
-        self.push_hit(code_r, HitAction::ToggleCodeDrawer);
-
-        // Center waveform + status label
-        let cx_mid = aux_r.pos.x + 44.0;
-        let mid_w = (code_r.pos.x - cx_mid - 6.0).max(36.0);
+        // Wide center waveform + prompt / status area (zero Publish or Code clutter!)
+        let cx_mid = mic_r.pos.x + 56.0;
+        let mid_w = (right_r.pos.x - cx_mid - 10.0).max(64.0);
         let level = match &snap {
             VoiceSnapshot::Recording { level, .. } => (*level).max(0.30),
             _ => 0.30 + (t * 2.2).sin().abs() * 0.25,
         };
-        let weights = [0.35f32, 0.72, 1.0, 0.82, 0.50, 0.35];
+        let weights = [0.35f32, 0.72, 1.0, 0.82, 0.50, 0.35, 0.65, 0.42];
         for (i, w_s) in weights.iter().enumerate() {
             let wobble = (t * 4.0 + (i as f32) * 1.1).sin() * 0.22 + 0.78;
             let bh = (5.0 + level * *w_s * wobble * 16.0).clamp(5.0, 20.0) as f64;
@@ -5681,21 +5584,21 @@ impl StudioAppView {
         } else if let Some(step) = agent_step {
             format!("AI: {step}")
         } else {
-            "Speak or type\u{2026}".to_string()
+            "Speak or type a change\u{2026}".to_string()
         };
         self.d.label_elided(
             cx,
             rect(cx_mid, y + 36.0, mid_w, 20.0),
             false,
-            11.5,
-            alpha(white, 0.84),
+            12.0,
+            alpha(white, 0.86),
             HAlign::Left,
             &status_txt,
         );
         if self.is_project_building(&project.id) {
             self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::OpenAssistant);
         } else if !recording && !transcribing {
-            self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::RefineSpeak);
+            self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::FocusRefineInput);
         } else if transcribing {
             self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::RefineCancelVoice);
         }
@@ -6316,7 +6219,6 @@ impl StudioAppView {
                 self.pending_delete_id = None;
                 self.input_focus = InputFocus::None;
                 self.selected_preflight_idx = None;
-                self.code_page = 0;
                 cx.hide_text_ime();
                 if let Some(p) = self.projects.iter().find(|p| p.id == id).cloned() {
                     self.idea_draft = p.idea.clone();
@@ -6885,17 +6787,6 @@ impl StudioAppView {
             }
             HitAction::RefineCancelVoice => {
                 voice_input::cancel(cx);
-            }
-            HitAction::ToggleCodeDrawer => {
-                self.code_drawer_open = !self.code_drawer_open;
-                self.code_page = 0;
-            }
-            HitAction::CodeDrawerPage(delta) => {
-                if delta < 0 {
-                    self.code_page = self.code_page.saturating_sub((-delta) as usize);
-                } else {
-                    self.code_page = self.code_page.saturating_add(delta as usize);
-                }
             }
             HitAction::OpenAssistant => {
                 store::request_shell_action(ShellAction::OpenAssistant);
