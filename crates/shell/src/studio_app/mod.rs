@@ -6341,10 +6341,18 @@ impl StudioAppView {
                 self.discard_unsaved_draft_if_empty();
                 self.input_focus = InputFocus::None;
                 cx.hide_text_ime();
+                self.preview_detail = None;
+                self.focus_running = false;
                 self.reset_scroll();
-                self.screen = Screen::Home;
-                self.trigger_screen_anim(cx, -14.0);
-                self.trigger_micro_fx(cx, 650);
+                if self.opened_from_my_work {
+                    self.opened_from_my_work = false;
+                    self.screen = Screen::MyWork;
+                    self.trigger_screen_anim(cx, -14.0);
+                } else {
+                    self.screen = Screen::Home;
+                    self.trigger_screen_anim(cx, -14.0);
+                    self.trigger_micro_fx(cx, 650);
+                }
             }
             HitAction::SetStage(stage) => {
                 self.input_focus = InputFocus::None;
@@ -7078,6 +7086,39 @@ impl StudioAppView {
         cx.redraw_area(self.area);
     }
 
+    fn handle_back_navigation(&mut self, cx: &mut Cx) -> bool {
+        if self.input_focus != InputFocus::None {
+            self.execute_action(cx, HitAction::CancelTextInput);
+            return true;
+        }
+        if self.preview_detail.is_some() {
+            self.execute_action(cx, HitAction::ClosePreviewDetail);
+            return true;
+        }
+        match self.screen.clone() {
+            Screen::FullScreenPreview { .. } => {
+                self.execute_action(cx, HitAction::ExitFullScreenToEditor);
+                true
+            }
+            Screen::TemplatePreview { .. } => {
+                self.execute_action(cx, HitAction::ExitFullScreenToTemplates);
+                true
+            }
+            Screen::Workspace { .. } => {
+                self.execute_action(cx, HitAction::BackToHome);
+                true
+            }
+            Screen::MyWork | Screen::PublishOverview => {
+                self.reset_scroll();
+                self.screen = Screen::Home;
+                self.trigger_screen_anim(cx, -14.0);
+                cx.redraw_area(self.area);
+                true
+            }
+            Screen::Home => false,
+        }
+    }
+
     fn hit_at(&self, pos: Vec2d) -> Option<HitAction> {
         // Reverse order so top-most controls (toast, buttons inside cards) win over card backgrounds.
         self.hits
@@ -7602,6 +7643,14 @@ impl Widget for StudioAppView {
                     cx.redraw_area(self.area);
                 }
             }
+            Event::BackPressed { handled } => {
+                if !handled.get() && self.handle_back_navigation(cx) {
+                    handled.set(true);
+                }
+            }
+            Event::KeyDown(ke) if self.input_focus == InputFocus::None && ke.key_code == KeyCode::Escape => {
+                let _ = self.handle_back_navigation(cx);
+            }
             Event::KeyDown(ke) if self.input_focus != InputFocus::None => match ke.key_code {
                 KeyCode::Backspace => {
                     match self.input_focus {
@@ -7889,5 +7938,92 @@ mod tests {
         assert!(p0 >= 0.10 && p0 < p0_later);
         assert!(p0_later < p2 && p2 < p4);
         assert!(p4 <= 0.97);
+    }
+
+    #[test]
+    fn back_pressed_exits_fullscreen_preview_and_template_preview_back_to_my_work_and_templates() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = cx.with_vm(|vm| {
+            makepad_widgets::script_mod(vm);
+            makepad_wm_theme::apply(vm);
+            STUDIO_CREATOR_MODULE.register(vm);
+            let value = script_eval!(vm, {
+                use mod.widgets.*
+                StudioAppView{}
+            });
+            WidgetRef::script_from_value(vm, value)
+        });
+
+        // Seed a project opened from My Work and placed into FullScreenPreview.
+        {
+            let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+            view.initialized = true;
+            view.projects.push(store::build_from_template_custom(
+                "focus_timer",
+                None,
+                Some("那种电子表"),
+            ));
+            let pid = view.projects[0].id.clone();
+            view.opened_from_my_work = true;
+            view.screen = Screen::FullScreenPreview { project_id: pid };
+        }
+
+        // 1st Back: FullScreenPreview -> Workspace
+        let back1 = Event::BackPressed {
+            handled: std::cell::Cell::new(false),
+        };
+        widget.handle_event(&mut cx, &back1, &mut Scope::empty());
+        assert!(matches!(back1, Event::BackPressed { handled } if handled.get()));
+        assert!(matches!(
+            widget.borrow::<StudioAppView>().unwrap().screen,
+            Screen::Workspace { .. }
+        ));
+
+        // 2nd Back: Workspace (opened from My Work) -> MyWork
+        let back2 = Event::BackPressed {
+            handled: std::cell::Cell::new(false),
+        };
+        widget.handle_event(&mut cx, &back2, &mut Scope::empty());
+        assert!(matches!(back2, Event::BackPressed { handled } if handled.get()));
+        assert!(matches!(
+            widget.borrow::<StudioAppView>().unwrap().screen,
+            Screen::MyWork
+        ));
+
+        // 3rd Back: MyWork -> Home (Templates)
+        let back3 = Event::BackPressed {
+            handled: std::cell::Cell::new(false),
+        };
+        widget.handle_event(&mut cx, &back3, &mut Scope::empty());
+        assert!(matches!(back3, Event::BackPressed { handled } if handled.get()));
+        assert!(matches!(
+            widget.borrow::<StudioAppView>().unwrap().screen,
+            Screen::Home
+        ));
+
+        // Back from TemplatePreview -> Home (Templates)
+        {
+            let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+            view.screen = Screen::TemplatePreview {
+                template_id: "pulsewire",
+                style_variant: None,
+            };
+        }
+        let back4 = Event::BackPressed {
+            handled: std::cell::Cell::new(false),
+        };
+        widget.handle_event(&mut cx, &back4, &mut Scope::empty());
+        assert!(matches!(back4, Event::BackPressed { handled } if handled.get()));
+        assert!(matches!(
+            widget.borrow::<StudioAppView>().unwrap().screen,
+            Screen::Home
+        ));
+
+        // Back on Home (top-level) is unhandled so phone returns to Home screen.
+        let back5 = Event::BackPressed {
+            handled: std::cell::Cell::new(false),
+        };
+        widget.handle_event(&mut cx, &back5, &mut Scope::empty());
+        assert!(matches!(back5, Event::BackPressed { handled } if !handled.get()));
     }
 }

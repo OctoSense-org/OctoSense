@@ -300,7 +300,7 @@ impl StudioAppView {
         let content_w = (screen.size.x - pad * 2.0).min(560.0).max(280.0);
         let left = screen.pos.x + (screen.size.x - content_w) * 0.5;
 
-        let top_bar_h = 40.0;
+        let top_bar_h = 44.0;
         let top_bar_y = screen.pos.y + safe_top;
         let tab_bar_h = 54.0;
         let tab_bar_y = screen.pos.y + screen.size.y - safe_bottom - tab_bar_h;
@@ -429,7 +429,7 @@ impl StudioAppView {
         let content_w = (screen.size.x - pad * 2.0).min(560.0).max(280.0);
         let left = screen.pos.x + (screen.size.x - content_w) * 0.5;
 
-        let top_bar_h = 40.0;
+        let top_bar_h = 44.0;
         let top_bar_y = screen.pos.y + safe_top;
         // Studio creation chrome sits at the VERY bottom (below the app's own 4-tab bar!)
         let cta_bar_h = 68.0;
@@ -532,9 +532,9 @@ impl StudioAppView {
         };
 
         // Left: `< Templates`
-        let back_w = 104.0;
-        let back_r = rect(x, y + 4.0, back_w, h - 8.0);
-        self.draw_card_box(cx, back_r, 16.0, pill_bg, th.border, false);
+        let back_w = 108.0;
+        let back_r = rect(x, y + 2.0, back_w, h - 4.0);
+        self.draw_card_box(cx, back_r, 18.0, pill_bg, th.border, false);
         self.d.label(
             cx,
             back_r,
@@ -548,11 +548,11 @@ impl StudioAppView {
 
         // Far right: live `中/EN` toggle pill right on Template Preview!
         let loc_w = 56.0;
-        let loc_r = rect(x + w - loc_w, y + 4.0, loc_w, h - 8.0);
+        let loc_r = rect(x + w - loc_w, y + 2.0, loc_w, h - 4.0);
         self.draw_card_box(
             cx,
             loc_r,
-            16.0,
+            18.0,
             if zh { th.accent_a } else { th.card_fill() },
             if zh { th.accent_a } else { th.border },
             zh,
@@ -571,13 +571,13 @@ impl StudioAppView {
         // Center: Live 5-style switcher pill (now works on ALL 8 templates!)
         let mid_x = back_r.pos.x + back_w + 6.0;
         let mid_w = (loc_r.pos.x - mid_x - 6.0).max(76.0);
-        let mid_r = rect(mid_x, y + 4.0, mid_w, h - 8.0);
+        let mid_r = rect(mid_x, y + 2.0, mid_w, h - 4.0);
         let variants = templates::styles_for_template(archetype);
         if let Some(v) = variant {
             if !variants.is_empty() {
                 let idx = variants.iter().position(|it| it.id == v.id).unwrap_or(0) + 1;
                 let lbl = format!("{} {idx}/{} \u{21bb}", v.short_label, variants.len());
-                self.draw_card_box(cx, mid_r, 16.0, th.card_fill(), th.border, false);
+                self.draw_card_box(cx, mid_r, 18.0, th.card_fill(), th.border, false);
                 self.d.label_elided(
                     cx,
                     rect(mid_r.pos.x + 8.0, mid_r.pos.y, mid_w - 16.0, mid_r.size.y),
@@ -810,22 +810,22 @@ impl StudioAppView {
         } else {
             "\u{2039} Studio"
         };
-        let back_w = 102.0;
-        let back_r = rect(x, y + 4.0, back_w, h - 8.0);
-        self.draw_card_box(cx, back_r, 16.0, pill_bg, th.border, false);
+        let back_w = 108.0;
+        let back_r = rect(x, y + 2.0, back_w, h - 4.0);
+        self.draw_card_box(cx, back_r, 18.0, pill_bg, th.border, false);
         self.d.label(cx, back_r, true, 12.0, pill_fg, HAlign::Center, back_lbl);
         self.push_hit(back_r, HitAction::ExitFullScreenToTemplates);
 
         // Far right: `Edit` + compact green `Run ▶`
         let edit_w = 54.0;
-        let edit_r = rect(x + w - edit_w, y + 4.0, edit_w, h - 8.0);
-        self.draw_card_box(cx, edit_r, 16.0, th.accent_a, th.accent_a, false);
+        let edit_r = rect(x + w - edit_w, y + 2.0, edit_w, h - 4.0);
+        self.draw_card_box(cx, edit_r, 18.0, th.accent_a, th.accent_a, false);
         self.d.label(cx, edit_r, true, 11.5, th.on_accent(), HAlign::Center, "Edit");
         self.push_hit(edit_r, HitAction::ExitFullScreenToEditor);
 
         let run_w = 58.0;
-        let run_r = rect(edit_r.pos.x - run_w - 5.0, y + 4.0, run_w, h - 8.0);
-        self.draw_grad_pill(cx, run_r, 16.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
+        let run_r = rect(edit_r.pos.x - run_w - 5.0, y + 2.0, run_w, h - 4.0);
+        self.draw_grad_pill(cx, run_r, 18.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
         self.d.label(cx, run_r, true, 11.0, rgb(0xFF, 0xFF, 0xFF), HAlign::Center, "Run \u{25b6}");
         self.push_hit(run_r, HitAction::InstallToHome);
 
@@ -833,7 +833,7 @@ impl StudioAppView {
         let variants = templates::styles_for_template(archetype);
         let mid_x = back_r.pos.x + back_w + 6.0;
         let mid_w = (run_r.pos.x - mid_x - 6.0).max(56.0);
-        let mid_r = rect(mid_x, y + 4.0, mid_w, h - 8.0);
+        let mid_r = rect(mid_x, y + 2.0, mid_w, h - 4.0);
         if self.is_project_building(&project.id) {
             let secs = self
                 .ai_build_started

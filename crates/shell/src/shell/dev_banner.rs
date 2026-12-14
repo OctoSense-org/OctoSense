@@ -22,6 +22,7 @@ pub enum BannerHit {
     None,
     Strip,
     TurnOff,
+    ReturnToStudio,
     VoiceStart { app_id: String, title: String },
     VoiceStop,
     VoiceCancel,
@@ -65,7 +66,9 @@ pub struct ShellDevBanner {
     strip: Option<Rect>,
     #[rust]
     off: Option<Rect>,
-    /// Floating Voice Refine pill hit targets drawn over open Studio apps.
+    /// Floating Studio return & Voice Refine pill hit targets drawn over open Studio apps.
+    #[rust]
+    studio_return_pill: Option<Rect>,
     #[rust]
     voice_pill: Option<Rect>,
     #[rust]
@@ -80,9 +83,10 @@ impl ShellDevBanner {
     pub fn off_hit(&self, p: Vec2d) -> bool {
         self.off.is_some_and(|r| contains(r, p))
     }
-    /// Whether a press at `p` is anywhere on the banner or its Voice Refine pill.
+    /// Whether a press at `p` is anywhere on the banner or its Studio overlay pills.
     pub fn claims(&self, p: Vec2d) -> bool {
         self.strip.is_some_and(|r| contains(r, p))
+            || self.studio_return_pill.is_some_and(|r| contains(r, p))
             || self.voice_pill.is_some_and(|r| contains(r, p))
     }
     /// Resolve which banner or Voice Refine control sits at `p`.
@@ -94,6 +98,9 @@ impl ShellDevBanner {
             if contains(*r, p) {
                 return hit.clone();
             }
+        }
+        if self.studio_return_pill.is_some_and(|r| contains(r, p)) {
+            return BannerHit::ReturnToStudio;
         }
         if self.voice_pill.is_some_and(|r| contains(r, p)) {
             return BannerHit::Strip;
@@ -107,6 +114,7 @@ impl ShellDevBanner {
     fn draw_banner(&mut self, cx: &mut Cx2d, screen: Rect) {
         self.strip = None;
         self.off = None;
+        self.studio_return_pill = None;
         self.voice_pill = None;
         self.voice_hits.clear();
         let tok = self.d.tokens(self.tokens);
@@ -139,13 +147,18 @@ impl ShellDevBanner {
     }
 
     fn draw_studio_voice_pill(&mut self, cx: &mut Cx2d, screen: Rect, strip: Rect, tok: &ShellTokens) {
-        if crate::system_chat::is_open() || !voice_input::supported() {
+        if crate::system_chat::is_open() {
             return;
         }
         let Some((app_id, title)) = voice_input::active_studio() else {
             return;
         };
-        let snap = voice_input::snapshot();
+        let voice_ok = voice_input::supported();
+        let snap = if voice_ok {
+            voice_input::snapshot()
+        } else {
+            VoiceSnapshot::Idle
+        };
         let is_studio_voice = match &snap {
             VoiceSnapshot::Preparing { target }
             | VoiceSnapshot::Recording { target, .. }
@@ -164,6 +177,7 @@ impl ShellDevBanner {
         let red = rgb(0xEF, 0x44, 0x44);
         let px = tok.font.body;
         let small = tok.font.body_small;
+        let back_label = "\u{2039} Studio";
 
         if is_studio_voice {
             let h = 44.0;
@@ -253,6 +267,12 @@ impl ShellDevBanner {
                     );
                 }
                 VoiceSnapshot::Feedback { text, is_error, .. } => {
+                    let back_w = self.d.measure(cx, true, small, back_label) + 22.0;
+                    let back_r = rect(pill.pos.x + 7.0, pill.pos.y + 7.0, back_w, h - 14.0);
+                    self.d.rounded(cx, back_r, 15.0, alpha(white, 0.14));
+                    self.d.label(cx, back_r, true, small, white, HAlign::Center, back_label);
+                    self.voice_hits.push((back_r, BannerHit::ReturnToStudio));
+
                     let open_view = !is_error || active_activity.is_some();
                     let btn_label = if open_view { "View" } else { "Dismiss" };
                     let view_w = self.d.measure(cx, true, small, btn_label) + 24.0;
@@ -277,9 +297,10 @@ impl ShellDevBanner {
                         if open_view { BannerHit::OpenAssistant } else { BannerHit::VoiceCancel },
                     ));
                     let color = if is_error { rgb(0xFC, 0xA5, 0xA5) } else { white };
+                    let tx = back_r.pos.x + back_r.size.x + 10.0;
                     self.d.label_elided(
                         cx,
-                        rect(pill.pos.x + 14.0, pill.pos.y, (view_r.pos.x - pill.pos.x - 22.0).max(0.0), h),
+                        rect(tx, pill.pos.y, (view_r.pos.x - tx - 10.0).max(0.0), h),
                         false,
                         small,
                         color,
@@ -292,10 +313,10 @@ impl ShellDevBanner {
             return;
         }
 
-        // Live refinement status bar (full width with View CTA) while the
-        // agent is queued, connecting, or running; compact Voice Refine pill when idle.
+        // Live refinement status bar (full width with ‹ Studio + View CTA) while the
+        // agent is queued, connecting, or running; dual floating pills when idle.
         if let Some(activity) = active_activity {
-            let h = 42.0;
+            let h = 44.0;
             let margin = 12.0;
             let pill = rect(
                 screen.pos.x + margin,
@@ -303,7 +324,13 @@ impl ShellDevBanner {
                 (screen.size.x - margin * 2.0).max(160.0),
                 h,
             );
-            self.d.rounded(cx, pill, 21.0, dark_bg);
+            self.d.rounded(cx, pill, 22.0, dark_bg);
+
+            let back_w = self.d.measure(cx, true, small, back_label) + 22.0;
+            let back_r = rect(pill.pos.x + 6.0, pill.pos.y + 6.0, back_w, h - 12.0);
+            self.d.rounded(cx, back_r, 16.0, alpha(white, 0.14));
+            self.d.label(cx, back_r, true, small, white, HAlign::Center, back_label);
+
             let view_w = self.d.measure(cx, true, small, "View") + 24.0;
             let view_r = rect(
                 pill.pos.x + pill.size.x - view_w - 6.0,
@@ -311,13 +338,16 @@ impl ShellDevBanner {
                 view_w,
                 h - 12.0,
             );
-            self.d.rounded(cx, view_r, 15.0, sky);
+            self.d.rounded(cx, view_r, 16.0, sky);
             self.d.label(cx, view_r, true, small, white, HAlign::Center, "View");
-            self.d.rounded(cx, rect(pill.pos.x + 14.0, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
+
+            let dot_x = back_r.pos.x + back_r.size.x + 10.0;
+            self.d.rounded(cx, rect(dot_x, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
             let label = format!("Refining {title} \u{00b7} {activity}");
+            let tx = dot_x + 15.0;
             self.d.label_elided(
                 cx,
-                rect(pill.pos.x + 30.0, pill.pos.y, (view_r.pos.x - pill.pos.x - 38.0).max(0.0), h),
+                rect(tx, pill.pos.y, (view_r.pos.x - tx - 10.0).max(0.0), h),
                 true,
                 small,
                 white,
@@ -325,30 +355,45 @@ impl ShellDevBanner {
                 &label,
             );
             self.voice_pill = Some(pill);
+            self.voice_hits.push((back_r, BannerHit::ReturnToStudio));
             self.voice_hits.push((pill, BannerHit::OpenAssistant));
         } else {
-            let h = 38.0;
-            let label = "Voice Refine";
-            let w = self.d.measure(cx, true, small, label) + 40.0;
-            let pill = rect(
-                screen.pos.x + screen.size.x - w - 12.0,
+            let h = 40.0;
+            let back_w = self.d.measure(cx, true, small, back_label) + 28.0;
+            let back_pill = rect(
+                screen.pos.x + 12.0,
                 strip.pos.y - h - 10.0,
-                w,
+                back_w,
                 h,
             );
-            self.d.rounded(cx, pill, 19.0, dark_bg);
-            self.d.rounded(cx, rect(pill.pos.x + 13.0, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
-            self.d.label(
-                cx,
-                rect(pill.pos.x + 26.0, pill.pos.y, w - 34.0, h),
-                true,
-                small,
-                white,
-                HAlign::Left,
-                label,
-            );
-            self.voice_pill = Some(pill);
-            self.voice_hits.push((pill, BannerHit::VoiceStart { app_id, title }));
+            self.d.rounded(cx, back_pill, 20.0, dark_bg);
+            self.d.label(cx, back_pill, true, small, white, HAlign::Center, back_label);
+            self.studio_return_pill = Some(back_pill);
+            self.voice_hits.push((back_pill, BannerHit::ReturnToStudio));
+
+            if voice_ok {
+                let label = "Voice Refine";
+                let w = self.d.measure(cx, true, small, label) + 40.0;
+                let pill = rect(
+                    screen.pos.x + screen.size.x - w - 12.0,
+                    strip.pos.y - h - 10.0,
+                    w,
+                    h,
+                );
+                self.d.rounded(cx, pill, 20.0, dark_bg);
+                self.d.rounded(cx, rect(pill.pos.x + 13.0, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
+                self.d.label(
+                    cx,
+                    rect(pill.pos.x + 26.0, pill.pos.y, w - 34.0, h),
+                    true,
+                    small,
+                    white,
+                    HAlign::Left,
+                    label,
+                );
+                self.voice_pill = Some(pill);
+                self.voice_hits.push((pill, BannerHit::VoiceStart { app_id, title }));
+            }
         }
     }
 }

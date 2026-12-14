@@ -944,12 +944,27 @@ impl App {
         }
         for instance in studio::apps::take_launches() {
             let Some((app_id, title)) = studio::apps::launch_info(&instance) else { continue };
+            let origin_studio = self.state.as_ref().and_then(|s| {
+                let c = s.phone.client?;
+                s.clients
+                    .get(&c)
+                    .is_some_and(|slot| slot.app == "studio" && slot.closing.is_none())
+                    .then_some(c)
+            });
             let app = apps::studio_row(app_id.unwrap_or_else(|| format!("studio-instance:{instance}")),
                 title, vec![format!("--studio-instance={instance}")]);
             let client = self.next_id;
             self.launch_module_as(cx, &studio::module::STUDIO_MODULE, &app);
             if self.state.as_ref().is_some_and(|state| state.clients.contains_key(&client)) {
                 self.studio_clients.insert(instance, client);
+                if let Some(origin) = origin_studio {
+                    if origin != client {
+                        if let Some(state) = self.state.as_mut() {
+                            state.phone.return_to =
+                                Some(mobile_back::ReturnTo { app: client, origin });
+                        }
+                    }
+                }
             } else {
                 studio::apps::shutdown(cx, &instance);
             }
@@ -1155,6 +1170,13 @@ impl App {
             existing.sort_unstable();
             let existing = existing.first().copied();
             if let Some(client) = existing {
+                let origin_studio = self.state.as_ref().and_then(|s| {
+                    let c = s.phone.client?;
+                    s.clients
+                        .get(&c)
+                        .is_some_and(|slot| slot.app == "studio" && slot.closing.is_none())
+                        .then_some(c)
+                });
                 #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
                 if app.bin == "studio-app" && cfg!(dev_mode) {
                     if let Ok(bundle) = host_tools::studio_bundles::installed(&app.id, None) {
@@ -1172,6 +1194,14 @@ impl App {
                     }
                 }
                 self.activate_client(cx, client);
+                if app.bin == "studio-app" {
+                    if let Some(origin) = origin_studio {
+                        if origin != client {
+                            self.state_mut().phone.return_to =
+                                Some(mobile_back::ReturnTo { app: client, origin });
+                        }
+                    }
+                }
                 return;
             }
         }
@@ -4640,6 +4670,27 @@ impl App {
                 voice_input::cancel(cx);
                 dev_mode::turn_off("banner");
                 self.dev_mode_changed(cx);
+                true
+            }
+            shell::dev_banner::BannerHit::ReturnToStudio => {
+                let studio_client = self.state.as_ref().and_then(|s| {
+                    s.clients
+                        .iter()
+                        .find(|(_, slot)| {
+                            !slot.warm
+                                && !slot.pane
+                                && !slot.is_preview
+                                && slot.closing.is_none()
+                                && slot.app == "studio"
+                        })
+                        .map(|(id, _)| *id)
+                });
+                if let Some(client) = studio_client {
+                    self.activate_client(cx, client);
+                } else {
+                    self.launch_app(cx, "studio");
+                }
+                self.redraw_all(cx);
                 true
             }
             shell::dev_banner::BannerHit::VoiceStart { app_id, title } => {
