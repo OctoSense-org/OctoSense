@@ -118,20 +118,37 @@ impl ShellDevBanner {
         self.voice_pill = None;
         self.voice_hits.clear();
         let tok = self.d.tokens(self.tokens);
+        let bottom_inset = cx
+            .display_context
+            .safe_area_insets
+            .bottom
+            .max(if screen.size.y > 700.0 && screen.size.x < 600.0 { 18.0 } else { 0.0 });
         let strip = if let Some((active, profile)) = dev_mode::status() {
             let line = dev_mode::banner_text(&active);
             let lasts = dev_mode::lasts_text(&active, profile, dev_mode::now());
-            let strip = rect(screen.pos.x, screen.pos.y + screen.size.y - HEIGHT, screen.size.x, HEIGHT);
+            let strip_h = HEIGHT + bottom_inset;
+            let strip = rect(screen.pos.x, screen.pos.y + screen.size.y - strip_h, screen.size.x, strip_h);
+            let content_strip = rect(strip.pos.x, strip.pos.y, strip.size.x, HEIGHT);
             // A warning colour no theme uses for chrome, so it never blends in.
             let ground = rgb(0xE0, 0x8A, 0x00);
             let ink = rgb(0x1A, 0x12, 0x00);
             self.d.solid(cx, strip, ground);
             let px = tok.font.body;
             let off_w = self.d.measure(cx, true, px, OFF_LABEL) + 24.0;
-            let off = rect(strip.pos.x + strip.size.x - off_w - 8.0, strip.pos.y + 4.0, off_w, HEIGHT - 8.0);
+            let off = rect(
+                content_strip.pos.x + content_strip.size.x - off_w - 8.0,
+                content_strip.pos.y + 4.0,
+                off_w,
+                HEIGHT - 8.0,
+            );
             self.d.solid(cx, off, ink);
             self.d.label(cx, off, true, px, ground, HAlign::Center, OFF_LABEL);
-            let text = rect(strip.pos.x + 12.0, strip.pos.y, (off.pos.x - strip.pos.x - 24.0).max(0.0), HEIGHT);
+            let text = rect(
+                content_strip.pos.x + 12.0,
+                content_strip.pos.y,
+                (off.pos.x - content_strip.pos.x - 24.0).max(0.0),
+                HEIGHT,
+            );
             let full = format!("{line} · {lasts}");
             self.d.label_elided(cx, text, true, px, ink, HAlign::Left, &full);
             self.strip = Some(strip);
@@ -140,12 +157,12 @@ impl ShellDevBanner {
             strip
         } else {
             self.shown = None;
-            let bottom_inset = cx.display_context.safe_area_insets.bottom.max(18.0);
+            let safe_b = bottom_inset.max(18.0);
             rect(
                 screen.pos.x,
-                screen.pos.y + screen.size.y - bottom_inset - 6.0,
+                screen.pos.y + screen.size.y - safe_b - 6.0,
                 screen.size.x,
-                bottom_inset + 6.0,
+                safe_b + 6.0,
             )
         };
 
@@ -184,7 +201,14 @@ impl ShellDevBanner {
         let red = rgb(0xEF, 0x44, 0x44);
         let px = tok.font.body;
         let small = tok.font.body_small;
+        let is_zh = title.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
         let back_label = "\u{2039} Studio";
+        let cancel_label = if is_zh { "取消" } else { "Cancel" };
+        let refine_label = if is_zh { "优化" } else { "Refine" };
+        let view_label = if is_zh { "查看" } else { "View" };
+        let dismiss_label = if is_zh { "关闭" } else { "Dismiss" };
+        let start_mic_label = if is_zh { "正在启动麦克风\u{2026}" } else { "Starting mic\u{2026}" };
+        let transcribing_label = if is_zh { "正在识别语音\u{2026}" } else { "Transcribing voice\u{2026}" };
 
         if is_studio_voice {
             let h = 44.0;
@@ -201,10 +225,10 @@ impl ShellDevBanner {
 
             match snap {
                 VoiceSnapshot::Preparing { .. } => {
-                    let cancel_w = self.d.measure(cx, true, small, "Cancel") + 22.0;
+                    let cancel_w = self.d.measure(cx, true, small, cancel_label) + 22.0;
                     let cancel = rect(pill.pos.x + 7.0, pill.pos.y + 7.0, cancel_w, h - 14.0);
                     self.d.rounded(cx, cancel, 15.0, alpha(white, 0.14));
-                    self.d.label(cx, cancel, true, small, white, HAlign::Center, "Cancel");
+                    self.d.label(cx, cancel, true, small, white, HAlign::Center, cancel_label);
                     self.voice_hits.push((cancel, BannerHit::VoiceCancel));
                     let tx = cancel.pos.x + cancel.size.x + 12.0;
                     self.d.label_elided(
@@ -214,17 +238,17 @@ impl ShellDevBanner {
                         px,
                         alpha(white, 0.85),
                         HAlign::Left,
-                        "Starting mic\u{2026}",
+                        start_mic_label,
                     );
                 }
                 VoiceSnapshot::Recording { elapsed_ms, level, .. } => {
-                    let cancel_w = self.d.measure(cx, true, small, "Cancel") + 22.0;
+                    let cancel_w = self.d.measure(cx, true, small, cancel_label) + 22.0;
                     let cancel = rect(pill.pos.x + 7.0, pill.pos.y + 7.0, cancel_w, h - 14.0);
                     self.d.rounded(cx, cancel, 15.0, alpha(white, 0.14));
-                    self.d.label(cx, cancel, true, small, white, HAlign::Center, "Cancel");
+                    self.d.label(cx, cancel, true, small, white, HAlign::Center, cancel_label);
                     self.voice_hits.push((cancel, BannerHit::VoiceCancel));
 
-                    let refine_w = self.d.measure(cx, true, small, "Refine") + 26.0;
+                    let refine_w = self.d.measure(cx, true, small, refine_label) + 26.0;
                     let refine = rect(
                         pill.pos.x + pill.size.x - refine_w - 7.0,
                         pill.pos.y + 6.0,
@@ -232,7 +256,7 @@ impl ShellDevBanner {
                         h - 12.0,
                     );
                     self.d.rounded(cx, refine, 16.0, sky);
-                    self.d.label(cx, refine, true, small, white, HAlign::Center, "Refine");
+                    self.d.label(cx, refine, true, small, white, HAlign::Center, refine_label);
                     self.voice_hits.push((refine, BannerHit::VoiceStop));
 
                     let mut mx = cancel.pos.x + cancel.size.x + 12.0;
@@ -258,10 +282,10 @@ impl ShellDevBanner {
                     }
                 }
                 VoiceSnapshot::Transcribing { .. } => {
-                    let cancel_w = self.d.measure(cx, true, small, "Cancel") + 22.0;
+                    let cancel_w = self.d.measure(cx, true, small, cancel_label) + 22.0;
                     let cancel = rect(pill.pos.x + 7.0, pill.pos.y + 7.0, cancel_w, h - 14.0);
                     self.d.rounded(cx, cancel, 15.0, alpha(white, 0.14));
-                    self.d.label(cx, cancel, true, small, white, HAlign::Center, "Cancel");
+                    self.d.label(cx, cancel, true, small, white, HAlign::Center, cancel_label);
                     self.voice_hits.push((cancel, BannerHit::VoiceCancel));
                     let tx = cancel.pos.x + cancel.size.x + 12.0;
                     self.d.label_elided(
@@ -271,7 +295,7 @@ impl ShellDevBanner {
                         px,
                         sky_soft,
                         HAlign::Left,
-                        "Transcribing voice\u{2026}",
+                        transcribing_label,
                     );
                 }
                 VoiceSnapshot::Feedback { text, is_error, .. } => {
@@ -282,7 +306,7 @@ impl ShellDevBanner {
                     self.voice_hits.push((back_r, BannerHit::ReturnToStudio));
 
                     let open_view = !is_error || active_activity.is_some();
-                    let btn_label = if open_view { "View" } else { "Dismiss" };
+                    let btn_label = if open_view { view_label } else { dismiss_label };
                     let view_w = self.d.measure(cx, true, small, btn_label) + 24.0;
                     let view_r = rect(
                         pill.pos.x + pill.size.x - view_w - 7.0,
@@ -340,7 +364,7 @@ impl ShellDevBanner {
             self.d.rounded(cx, back_r, 16.0, alpha(white, 0.14));
             self.d.label(cx, back_r, true, small, white, HAlign::Center, back_label);
 
-            let view_w = self.d.measure(cx, true, small, "View") + 24.0;
+            let view_w = self.d.measure(cx, true, small, view_label) + 24.0;
             let view_r = rect(
                 pill.pos.x + pill.size.x - view_w - 6.0,
                 pill.pos.y + 6.0,
@@ -348,11 +372,15 @@ impl ShellDevBanner {
                 h - 12.0,
             );
             self.d.rounded(cx, view_r, 16.0, sky);
-            self.d.label(cx, view_r, true, small, white, HAlign::Center, "View");
+            self.d.label(cx, view_r, true, small, white, HAlign::Center, view_label);
 
             let dot_x = back_r.pos.x + back_r.size.x + 10.0;
             self.d.rounded(cx, rect(dot_x, pill.pos.y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, sky_soft);
-            let label = format!("Refining {title} \u{00b7} {activity}");
+            let label = if is_zh {
+                format!("正在优化 {title} \u{00b7} {activity}")
+            } else {
+                format!("Refining {title} \u{00b7} {activity}")
+            };
             let tx = dot_x + 15.0;
             self.d.label_elided(
                 cx,
@@ -382,7 +410,7 @@ impl ShellDevBanner {
             self.voice_hits.push((back_pill, BannerHit::ReturnToStudio));
 
             if voice_ok {
-                let label = "Voice Refine";
+                let label = if is_zh { "语音微调" } else { "Voice Refine" };
                 let w = self.d.measure(cx, true, small, label) + 40.0;
                 let pill = rect(
                     screen.pos.x + screen.size.x - w - 12.0,

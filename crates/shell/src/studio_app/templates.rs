@@ -823,7 +823,17 @@ pub fn pick_variant_for_preset(template_id: &str, style: StylePreset, current_va
             .or_else(|| list.first()),
         StylePreset::LiquidOrb => list
             .iter()
-            .find(|v| Some(v.id) != current_variant && (v.id.contains("ocean") || v.id.contains("indigo") || v.id.contains("cyan") || v.id.contains("cobalt") || v.id.contains("bloom") || v.id.contains("ceramic")))
+            .find(|v| {
+                Some(v.id) != current_variant
+                    && (v.id.contains("ocean")
+                        || v.id.contains("indigo")
+                        || v.id.contains("cyan")
+                        || v.id.contains("cobalt")
+                        || v.id.contains("botanical")
+                        || v.id.contains("ceramic")
+                        || v.id.contains("sky_crystal")
+                        || v.id.contains("seine"))
+            })
             .or_else(|| list.iter().find(|v| Some(v.id) != current_variant))
             .or_else(|| list.first()),
         StylePreset::MinimalInk => list
@@ -869,6 +879,246 @@ pub fn localized_template_title(template_id: Option<&str>, fallback: &str, local
     }
 }
 
+/// Escape an arbitrary user-supplied string for safe inclusion inside a Splash
+/// double-quoted string literal (`let app_title = "..."`).
+pub fn escape_splash_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        "My App".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn is_flagship_template(template_id: Option<&str>) -> bool {
+    matches!(
+        template_id,
+        Some("wanderatlas" | "auraflow" | "hydrate_orb" | "skypulse" | "parislumiere" | "pulsewire")
+    )
+}
+
+/// Relative luminance per WCAG 2.1 (0.0 = black, 1.0 = white).
+pub fn srgb_luminance(rgb: (u8, u8, u8)) -> f64 {
+    let chan = |c: u8| {
+        let s = c as f64 / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * chan(rgb.0) + 0.7152 * chan(rgb.1) + 0.0722 * chan(rgb.2)
+}
+
+/// WCAG 2.1 contrast ratio between two sRGB colors (1.0 ..= 21.0).
+pub fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let l1 = srgb_luminance(a);
+    let l2 = srgb_luminance(b);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn mix_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| ((x as f64) * (1.0 - t) + (y as f64) * t).round().clamp(0.0, 255.0) as u8;
+    (lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2))
+}
+
+fn ensure_contrast(fg: (u8, u8, u8), bg: (u8, u8, u8), min_ratio: f64, prefer_light: bool) -> (u8, u8, u8) {
+    if contrast_ratio(fg, bg) >= min_ratio {
+        return fg;
+    }
+    let target = if prefer_light { (255, 255, 255) } else { (11, 17, 32) };
+    for step in 1..=40 {
+        let cand = mix_rgb(fg, target, step as f64 / 40.0);
+        if contrast_ratio(cand, bg) >= min_ratio {
+            return cand;
+        }
+    }
+    target
+}
+
+fn ensure_contrast_all(fg: (u8, u8, u8), bgs: &[(u8, u8, u8)], min_ratio: f64, prefer_light: bool) -> (u8, u8, u8) {
+    let ok = |c: (u8, u8, u8)| bgs.iter().all(|&bg| contrast_ratio(c, bg) >= min_ratio);
+    if ok(fg) {
+        return fg;
+    }
+    let target = if prefer_light { (255, 255, 255) } else { (11, 17, 32) };
+    for step in 1..=40 {
+        let cand = mix_rgb(fg, target, step as f64 / 40.0);
+        if ok(cand) {
+            return cand;
+        }
+    }
+    target
+}
+
+/// Complete WCAG-AA guarded semantic palette injected into all Splash bundles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedSplashPalette {
+    pub bg_canvas: (u8, u8, u8),
+    pub surface: (u8, u8, u8),
+    pub surface_alt: (u8, u8, u8),
+    pub ink: (u8, u8, u8),
+    pub muted: (u8, u8, u8),
+    pub border: (u8, u8, u8),
+    pub accent: (u8, u8, u8),
+    pub accent_alt: (u8, u8, u8),
+    pub on_accent: (u8, u8, u8),
+    pub on_ink: (u8, u8, u8),
+    pub done_bg: (u8, u8, u8),
+    pub done_border: (u8, u8, u8),
+    pub hover_bg: (u8, u8, u8),
+    pub badge_bg: (u8, u8, u8),
+    pub badge_fg: (u8, u8, u8),
+}
+
+/// Resolve a `StyleVariant` into 15 semantic tokens with mathematically
+/// guaranteed WCAG AA (>= 4.5:1) contrast on every text/surface and button pair.
+pub fn resolve_splash_palette(v: &StyleVariant) -> ResolvedSplashPalette {
+    let dark = v.is_dark;
+    // 1. Canvas & Surface: guard against poster/Bauhaus variants where `v.surface`
+    //    is a dark accent block on a light paper canvas, or where a dark variant
+    //    has a bright sky canvas (`pixel_diorama`).
+    let bg_canvas = if dark {
+        if srgb_luminance(v.canvas) > 0.10 {
+            mix_rgb(v.canvas, (11, 17, 32), 0.72)
+        } else {
+            v.canvas
+        }
+    } else if srgb_luminance(v.canvas) < 0.65 {
+        mix_rgb(v.canvas, (250, 248, 244), 0.75)
+    } else {
+        v.canvas
+    };
+
+    let surface = if dark {
+        if srgb_luminance(v.surface) > 0.09 {
+            mix_rgb(bg_canvas, (255, 255, 255), 0.07)
+        } else {
+            v.surface
+        }
+    } else if srgb_luminance(v.surface) < 0.72 {
+        // E.g. Bauhaus / Nouvelle Vague where `v.surface` is an ink/cobalt poster block.
+        mix_rgb(bg_canvas, (255, 255, 255), 0.78)
+    } else {
+        v.surface
+    };
+
+    let surface_alt = if dark {
+        let lifted = mix_rgb(surface, (255, 255, 255), 0.07);
+        if srgb_luminance(lifted) > 0.095 {
+            mix_rgb(surface, (11, 17, 32), 0.20)
+        } else {
+            lifted
+        }
+    } else {
+        let tinted = mix_rgb(surface, bg_canvas, 0.68);
+        if srgb_luminance(tinted) < 0.72 {
+            mix_rgb(surface, (15, 23, 42), 0.05)
+        } else if tinted == surface {
+            mix_rgb(surface, (15, 23, 42), 0.05)
+        } else {
+            tinted
+        }
+    };
+
+    let done_bg = if dark { (13, 43, 34) } else { (236, 253, 245) };
+    let done_border = if dark { (16, 185, 129) } else { (134, 239, 172) };
+
+    let bgs = [bg_canvas, surface, surface_alt, done_bg];
+    let ink = ensure_contrast_all(v.ink, &bgs, 7.0, dark);
+    let muted = ensure_contrast_all(v.muted, &bgs, 4.6, dark);
+    let on_ink = if dark { (11, 17, 32) } else { (255, 255, 255) };
+    let on_ink = ensure_contrast(on_ink, ink, 7.0, !dark);
+
+    let border = if dark {
+        ensure_contrast(v.border, surface, 1.45, true)
+    } else {
+        let mut b = mix_rgb(v.border, surface, 0.25);
+        if contrast_ratio(b, surface) < 1.18 {
+            b = mix_rgb(surface, ink, 0.14);
+        }
+        b
+    };
+
+    // Accent must be readable BOTH as accent text on `surface`/`surface_alt` AND
+    // as a button background with `on_accent` text (>= 4.5:1 in both roles!).
+    let on_accent = if dark { (11, 17, 32) } else { (255, 255, 255) };
+    let tune_accent = |raw: (u8, u8, u8)| -> (u8, u8, u8) {
+        let mut c = ensure_contrast_all(raw, &[surface, surface_alt], 4.6, dark);
+        if contrast_ratio(on_accent, c) < 4.6 {
+            c = ensure_contrast(c, on_accent, 4.6, dark);
+            c = ensure_contrast_all(c, &[surface, surface_alt], 4.6, dark);
+        }
+        c
+    };
+    let accent = tune_accent(v.accent_a);
+    let accent_alt = tune_accent(v.accent_b);
+
+    let hover_bg = if dark {
+        mix_rgb(surface_alt, (255, 255, 255), 0.10)
+    } else {
+        mix_rgb(surface_alt, (15, 23, 42), 0.08)
+    };
+
+    let badge_bg = if dark {
+        mix_rgb(surface, accent, 0.20)
+    } else {
+        mix_rgb(surface, accent, 0.13)
+    };
+    let badge_fg = ensure_contrast(accent, badge_bg, 4.6, dark);
+
+    ResolvedSplashPalette {
+        bg_canvas,
+        surface,
+        surface_alt,
+        ink,
+        muted,
+        border,
+        accent,
+        accent_alt,
+        on_accent,
+        on_ink,
+        done_bg,
+        done_border,
+        hover_bg,
+        badge_bg,
+        badge_fg,
+    }
+}
+
+fn replace_top_level_app_title(src: &str, escaped_title: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut replaced_title = false;
+    for (idx, line) in src.lines().enumerate() {
+        if idx == 0 && line.starts_with("// ") {
+            if let Some(dash) = line.find(" — ") {
+                out.push_str(&format!("// {escaped_title}{}\n", &line[dash..]));
+                continue;
+            }
+        }
+        if !replaced_title && line.trim_start().starts_with("let app_title = ") {
+            out.push_str(&format!("let app_title = \"{escaped_title}\"\n"));
+            replaced_title = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn generate_splash_source_with_variant(
     title: &str,
     template_id: Option<&str>,
@@ -885,52 +1135,118 @@ pub fn generate_splash_source_localized(
     variant_id: Option<&str>,
     locale: &str,
 ) -> String {
-    let safe_title = title.replace('"', "'");
+    let escaped_title = escape_splash_str(title);
     let is_zh = matches!(locale, "zh" | "bilingual");
-    let base = if is_zh && matches!(template_id, Some("pocket_ledger")) {
-        generate_pocket_ledger_splash_zh(&safe_title, locale == "bilingual")
+    let is_bilingual = locale == "bilingual";
+    let flagship = is_flagship_template(template_id);
+
+    let base = if flagship {
+        generate_splash_source(title, template_id, style)
+    } else if is_zh && matches!(template_id, Some("pocket_ledger")) {
+        generate_pocket_ledger_splash_zh(&escaped_title, is_bilingual)
     } else if is_zh && template_id.is_none() && style == StylePreset::TactileDark {
-        generate_pocket_ledger_splash_zh(&safe_title, locale == "bilingual")
+        generate_pocket_ledger_splash_zh(&escaped_title, is_bilingual)
     } else {
         let raw = generate_splash_source(title, template_id, style);
         if is_zh {
-            localize_splash_strings(&raw, &safe_title, locale == "bilingual")
+            localize_splash_strings(&raw, &escaped_title, is_bilingual)
         } else {
             raw
         }
     };
+
     let Some(tid) = template_id else {
         return base;
     };
     let Some(v) = find_style_variant(tid, variant_id) else {
         return base;
     };
+    let pal = resolve_splash_palette(v);
     let hex = |c: (u8, u8, u8)| format!("#x{:02x}{:02x}{:02x}", c.0, c.1, c.2);
     let mut out = format!(
         "// UX Style Variant: {} ({} - Judge {}/100) [locale: {}]\n",
         v.title, v.id, v.judge_score, locale
     );
-    // Retheme top-level palette constants when defined in flagship bundles so fullscreen install matches the selected style.
+    let lang_val = if is_zh { "zh" } else { "en" };
+    // Retheme top-level semantic constants cleanly with WCAG-AA guarded colors.
     for line in base.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("let bg_canvas = #x") {
-            out.push_str(&format!("let bg_canvas = {}\n", hex(v.canvas)));
+        if trimmed.starts_with("let app_title = ") {
+            out.push_str(&format!("let app_title = \"{escaped_title}\"\n"));
+        } else if trimmed.starts_with("let lang = ") {
+            out.push_str(&format!("let lang = \"{lang_val}\"\n"));
+        } else if trimmed.starts_with("let show_lang_toggle = ") {
+            out.push_str(&format!("let show_lang_toggle = {is_bilingual}\n"));
+        } else if trimmed.starts_with("let bg_canvas = #x") {
+            out.push_str(&format!("let bg_canvas = {}\n", hex(pal.bg_canvas)));
         } else if trimmed.starts_with("let bg = #x") {
-            out.push_str(&format!("let bg = {}\n", hex(v.canvas)));
+            out.push_str(&format!("let bg = {}\n", hex(pal.bg_canvas)));
         } else if trimmed.starts_with("let surface = #x") {
-            out.push_str(&format!("let surface = {}\n", hex(v.surface)));
+            out.push_str(&format!("let surface = {}\n", hex(pal.surface)));
+        } else if trimmed.starts_with("let surface_alt = #x") {
+            out.push_str(&format!("let surface_alt = {}\n", hex(pal.surface_alt)));
         } else if trimmed.starts_with("let card_bg = #x") {
-            out.push_str(&format!("let card_bg = {}\n", hex(v.surface)));
+            out.push_str(&format!("let card_bg = {}\n", hex(pal.surface)));
         } else if trimmed.starts_with("let ink = #x") {
-            out.push_str(&format!("let ink = {}\n", hex(v.ink)));
+            out.push_str(&format!("let ink = {}\n", hex(pal.ink)));
         } else if trimmed.starts_with("let muted = #x") {
-            out.push_str(&format!("let muted = {}\n", hex(v.muted)));
+            out.push_str(&format!("let muted = {}\n", hex(pal.muted)));
         } else if trimmed.starts_with("let border = #x") {
-            out.push_str(&format!("let border = {}\n", hex(v.border)));
+            out.push_str(&format!("let border = {}\n", hex(pal.border)));
+        } else if trimmed.starts_with("let accent = #x") {
+            out.push_str(&format!("let accent = {}\n", hex(pal.accent)));
+        } else if trimmed.starts_with("let accent_alt = #x") {
+            out.push_str(&format!("let accent_alt = {}\n", hex(pal.accent_alt)));
+        } else if trimmed.starts_with("let on_accent = #x") {
+            out.push_str(&format!("let on_accent = {}\n", hex(pal.on_accent)));
+        } else if trimmed.starts_with("let on_ink = #x") {
+            out.push_str(&format!("let on_ink = {}\n", hex(pal.on_ink)));
+        } else if trimmed.starts_with("let done_bg = #x") {
+            out.push_str(&format!("let done_bg = {}\n", hex(pal.done_bg)));
+        } else if trimmed.starts_with("let done_border = #x") {
+            out.push_str(&format!("let done_border = {}\n", hex(pal.done_border)));
+        } else if trimmed.starts_with("let hover_bg = #x") {
+            out.push_str(&format!("let hover_bg = {}\n", hex(pal.hover_bg)));
+        } else if trimmed.starts_with("let badge_bg = #x") {
+            out.push_str(&format!("let badge_bg = {}\n", hex(pal.badge_bg)));
+        } else if trimmed.starts_with("let badge_fg = #x") {
+            out.push_str(&format!("let badge_fg = {}\n", hex(pal.badge_fg)));
         } else {
             out.push_str(line);
             out.push('\n');
         }
+    }
+    // Secondary templates (`habit_grid`, `focus_timer`) inline light hex backgrounds directly on
+    // views; when a dark StyleVariant is active, remap ONLY their `draw_bg` light hex literals
+    // (never `draw_text.color: #xffffff`!) to the WCAG-AA dark palette so dark mode never inverts.
+    if !flagship && v.is_dark {
+        let dark_canvas = hex(pal.bg_canvas);
+        let dark_surface = hex(pal.surface);
+        let dark_surface_alt = hex(pal.surface_alt);
+        let dark_border = hex(pal.border);
+        let dark_done = hex(pal.done_bg);
+        let dark_badge = hex(pal.badge_bg);
+        let dark_badge_fg = hex(pal.badge_fg);
+        let dark_on_ink = hex(pal.on_ink);
+        out = out
+            .replace("draw_bg.color: #xf0fdf4", &format!("draw_bg.color: {dark_canvas}"))
+            .replace("draw_bg.color: #xf4f2ee", &format!("draw_bg.color: {dark_canvas}"))
+            .replace("draw_bg +: {color: #xffffff", &format!("draw_bg +: {{color: {dark_surface}"))
+            .replace("draw_bg +: {\n                    color: #xffffff", &format!("draw_bg +: {{\n                    color: {dark_surface}"))
+            .replace("else { #xffffff }", &format!("else {{ {dark_surface} }}"))
+            .replace("if on { ink } else { #xffffff }", &format!("if on {{ ink }} else {{ {dark_surface} }}"))
+            .replace("if preset_mins == mins { ink } else { #xffffff }", &format!("if preset_mins == mins {{ ink }} else {{ {dark_surface} }}"))
+            .replace("draw_text +: {color: if on { #xffffff } else { ink }", &format!("draw_text +: {{color: if on {{ {dark_on_ink} }} else {{ ink }}"))
+            .replace("draw_text +: {color: if preset_mins == mins { #xffffff } else { ink }", &format!("draw_text +: {{color: if preset_mins == mins {{ {dark_on_ink} }} else {{ ink }}"))
+            .replace("if h.done { #xecfdf5 }", &format!("if h.done {{ {dark_done} }}"))
+            .replace("else { #xf1f5f9 }", &format!("else {{ {dark_surface_alt} }}"))
+            .replace("draw_bg +: {color: #xd1fae5", &format!("draw_bg +: {{color: {dark_badge}"))
+            .replace("draw_bg +: {color: #xffedd5", &format!("draw_bg +: {{color: {dark_badge}"))
+            .replace("draw_text.color: #x065f46", &format!("draw_text.color: {dark_badge_fg}"))
+            .replace("border_color: #xd1fae5", &format!("border_color: {dark_border}"))
+            .replace("border_color: #xe2e8f0", &format!("border_color: {dark_border}"))
+            .replace("border_color: #xd6d3cd", &format!("border_color: {dark_border}"))
+            .replace("border_color: #xe4e0d8", &format!("border_color: {dark_border}"));
     }
     out
 }
@@ -1165,7 +1481,14 @@ pub fn slugify_app_id(title: &str) -> String {
 
 /// Generate a valid ADR 0005 / Studio offline `manifest.json`.
 pub fn generate_manifest(app_id: &str, title: &str, version: &str) -> Value {
-    let clean_title: String = title.trim().chars().take(64).collect();
+    let clean_title: String = title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
     let name = if clean_title.is_empty() {
         "My App".to_string()
     } else {
@@ -1211,13 +1534,13 @@ pub fn generate_splash_source(
     template_id: Option<&str>,
     style: StylePreset,
 ) -> String {
-    let safe_title = title.replace('"', "'");
+    let safe_title = escape_splash_str(title);
     match template_id {
-        Some("wanderatlas") => return FLAGSHIP_WANDERATLAS_SPLASH.replace("WanderAtlas", &safe_title),
-        Some("auraflow") | Some("hydrate_orb") => return FLAGSHIP_AURAFLOW_SPLASH.replace("AuraFlow", &safe_title),
-        Some("skypulse") => return FLAGSHIP_SKYPULSE_SPLASH.replace("SkyPulse", &safe_title),
-        Some("parislumiere") => return FLAGSHIP_PARISLUMIERE_SPLASH.replace("Paris Lumière", &safe_title).replace("Paris Lumiere", &safe_title),
-        Some("pulsewire") => return FLAGSHIP_PULSEWIRE_SPLASH.replace("PulseWire", &safe_title),
+        Some("wanderatlas") => return replace_top_level_app_title(FLAGSHIP_WANDERATLAS_SPLASH, &safe_title),
+        Some("auraflow") | Some("hydrate_orb") => return replace_top_level_app_title(FLAGSHIP_AURAFLOW_SPLASH, &safe_title),
+        Some("skypulse") => return replace_top_level_app_title(FLAGSHIP_SKYPULSE_SPLASH, &safe_title),
+        Some("parislumiere") => return replace_top_level_app_title(FLAGSHIP_PARISLUMIERE_SPLASH, &safe_title),
+        Some("pulsewire") => return replace_top_level_app_title(FLAGSHIP_PULSEWIRE_SPLASH, &safe_title),
         Some("habit_grid") => return generate_habit_grid_splash(&safe_title),
         Some("pocket_ledger") => return generate_pocket_ledger_splash(&safe_title),
         Some("focus_timer") | Some("focus_pulse") => return generate_focus_timer_splash(&safe_title),

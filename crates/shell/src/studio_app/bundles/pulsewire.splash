@@ -1,77 +1,133 @@
-// PulseWire — Studio Offline Tech News & AI Intelligence Reader for OctoSense
-// Curated topic channels, instant filter search, story briefings & local bookmarks.
+// PulseWire — Flagship Offline Tech News & AI Intelligence Reader for OctoSense Studio
+// 100% offline-first, WCAG AA adaptive light/dark palette, safe Splash regex search, full EN/中文/Bilingual support.
+
+let app_title = "PulseWire"
+let lang = "en"
+let show_lang_toggle = false
+
+let bg_canvas = #xf5f7fb
+let surface = #xffffff
+let surface_alt = #xf1f5f9
+let ink = #x0f172a
+let muted = #x475569
+let border = #xe2e8f0
+let accent = #x4f46e5
+let accent_alt = #x0284c7
+let on_accent = #xffffff
+let on_ink = #xffffff
+let done_bg = #xecfdf5
+let done_border = #x86efac
+let hover_bg = #xe2e8f0
+let badge_bg = #xe0e7ff
+let badge_fg = #x3730a3
 
 let topic = "Top"
-let loading = false
-let source_badge = "Studio Wire"
 let selected_idx = -1
 let search_query = ""
 let saved_ids = []
+
+fn tr(en, zh){ if lang == "zh" { zh } else { en } }
+
+fn toggle_lang(){
+    lang = if lang == "zh" { "en" } else { "zh" }
+    save_state()
+    render_all()
+}
+
+fn topic_label(ch){
+    if ch == "Top" { return tr("Top", "头条") }
+    if ch == "AI" { return tr("AI", "AI 大模型") }
+    if ch == "Rust" { return tr("Rust", "系统 / Rust") }
+    if ch == "Hardware" { return tr("Hardware", "芯片硬件") }
+    if ch == "Saved" { return tr("Saved", "收藏") + " (" + saved_stories.len() + ")" }
+    ch
+}
+
+fn matches_query(haystack, raw_q){
+    let q = raw_q.trim()
+    if q == "" { return true }
+    if haystack.search(q) >= 0 { return true }
+    let clean = q.replace(regex("[.*+?^${}()|\\[\\]\\\\]", "g"), "")
+    if clean == "" { return false }
+    regex(clean, "i").test(haystack)
+}
 
 let all_stories = [
     {
         id: "seed-1",
         title: "Open-Weight Reasoning Models Hit 120 tok/s on Edge Silicon",
+        title_zh: "开源权重推理大模型在端侧芯片突破 120 tok/s",
         domain: "news.ycombinator.com",
         points: 482,
         comments: 142,
         author: "systems_dev",
         tag: "AI & Models",
+        tag_zh: "AI 大模型",
         channel: "AI",
         created: "2026-12-05"
     },
     {
         id: "seed-2",
         title: "Rust 1.97 Stabilizes Faster Incremental WebAssembly Component Builds",
+        title_zh: "Rust 1.97 稳定发布：WebAssembly 组件增量构建大幅提速",
         domain: "blog.rust-lang.org",
         points: 318,
         comments: 94,
         author: "rustacean",
         tag: "Systems & Rust",
+        tag_zh: "系统与 Rust",
         channel: "Rust",
         created: "2026-12-05"
     },
     {
         id: "seed-3",
         title: "Inside Modern Mobile GPU Shader Compilers and Tile Memory",
+        title_zh: "深度解析现代移动 GPU 着色器编译器与片上 Tile 内存",
         domain: "chipsandcheese.com",
         points: 245,
         comments: 67,
         author: "gpu_arch",
         tag: "Hardware",
+        tag_zh: "芯片硬件",
         channel: "Hardware",
         created: "2026-12-05"
     },
     {
         id: "seed-4",
         title: "Local-First Sync Engines Without Cloud Lock-In",
+        title_zh: "无云端锁定的本地优先同步引擎架构实践",
         domain: "inkandswitch.com",
         points: 190,
         comments: 51,
         author: "localfirst",
         tag: "Top Story",
+        tag_zh: "头条精选",
         channel: "Top",
         created: "2026-12-05"
     },
     {
         id: "seed-5",
         title: "Zero-Copy IPC Design for Real-Time Audio Pipelines",
+        title_zh: "面向实时音频管线的零拷贝 IPC 通信设计",
         domain: "lwn.net",
         points: 164,
         comments: 43,
         author: "kernel_eng",
         tag: "Systems & Rust",
+        tag_zh: "系统与 Rust",
         channel: "Rust",
         created: "2026-12-05"
     },
     {
         id: "seed-6",
         title: "Speculative Decoding on Unified Memory Mobile NPUs",
+        title_zh: "统一内存移动 NPU 上的投机解码加速剖析",
         domain: "arxiv.org",
         points: 279,
         comments: 88,
         author: "ml_infra",
         tag: "AI & Models",
+        tag_zh: "AI 大模型",
         channel: "AI",
         created: "2026-12-05"
     }
@@ -87,10 +143,13 @@ fn is_saved(id){
 
 fn load_state(){
     if fs.exists("pulsewire.json") {
-        let raw = fs.read("pulsewire.json").parse_json()
-        if raw != nil {
+        let raw = try { fs.read("pulsewire.json").parse_json() } catch { nil }
+        let ver = try { raw.schema } catch { 0 }
+        if raw != nil && ver == 2 {
             if raw.saved_ids != nil { saved_ids = raw.saved_ids }
             if raw.saved_stories != nil { saved_stories = raw.saved_stories }
+            let sl = try { raw.lang } catch { nil }
+            if show_lang_toggle && (sl == "en" || sl == "zh") { lang = sl }
         }
     }
     fetch_topic("Top")
@@ -98,6 +157,8 @@ fn load_state(){
 
 fn save_state(){
     fs.write("pulsewire.json", {
+        schema: 2,
+        lang: lang,
         saved_ids: saved_ids,
         saved_stories: saved_stories
     }.to_json())
@@ -106,6 +167,7 @@ fn save_state(){
 fn fetch_topic(t){
     topic = t
     selected_idx = -1
+    search_query = ""
     if t == "Saved" { render_all() return }
     if t == "Top" {
         stories = all_stories
@@ -119,15 +181,27 @@ fn fetch_topic(t){
     render_all()
 }
 
+fn clear_search(){
+    search_query = ""
+    ui.search_box.set_text("")
+    fetch_topic("Top")
+}
+
 fn run_search(){
-    let q = ui.search_box.text().trim().to_lowercase()
+    let q = ui.search_box.text().trim()
     search_query = q
     if q == "" { fetch_topic("Top") return }
     topic = "Search"
     selected_idx = -1
     let filtered = []
     for s in all_stories {
-        if s.title.to_lowercase().contains(q) || s.tag.to_lowercase().contains(q) || s.domain.to_lowercase().contains(q) {
+        let matched = matches_query(s.title, q)
+            || matches_query(s.title_zh, q)
+            || matches_query(s.tag, q)
+            || matches_query(s.tag_zh, q)
+            || matches_query(s.domain, q)
+            || matches_query(s.channel, q)
+        if matched {
             filtered.push(s)
         }
     }
@@ -143,6 +217,7 @@ fn toggle_bookmark(st){
         let next_st = []
         for s in saved_stories { if s.id != st.id { next_st.push(s) } }
         saved_stories = next_st
+        if topic == "Saved" { selected_idx = -1 }
     } else {
         saved_ids.push(st.id)
         let next_st = [st]
@@ -174,17 +249,6 @@ fn render_all(){
 }
 
 start_timeout(0.05, || load_state())
-
-let bg_canvas = #xf5f7fb
-let surface = #xffffff
-let ink = #x0f172a
-let muted = #x64748b
-let border = #xe2e8f0
-let indigo = #x4f46e5
-let sky = #x0ea5e9
-let soft_slate = #xf1f5f9
-let mint_bg = #xdcfce7
-let mint_fg = #x15803d
 
 let LeadHero = RoundedView{
     width: Fill height: Fit flow: Down padding: 20 spacing: 10
@@ -223,22 +287,30 @@ SolidView{
                 width: Fill height: 32 flow: Right spacing: 8 align: Align{y: 0.5}
                 RoundedView{
                     width: 28 height: 28 align: Align{x: 0.5 y: 0.5}
-                    show_bg: true draw_bg +: {color: ink border_radius: 7.0}
-                    Label{padding: 0 text: "⚡" draw_text.color: #x38bdf8 draw_text.text_style: theme.font_bold{font_size: 14}}
+                    show_bg: true draw_bg +: {color: accent border_radius: 7.0}
+                    Label{padding: 0 text: "⚡" draw_text.color: on_accent draw_text.text_style: theme.font_bold{font_size: 14}}
                 }
-                Label{width: Fit padding: 0 text: "PulseWire" draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 19}}
+                Label{width: Fill padding: 0 text: app_title draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 16}}
+                if show_lang_toggle {
+                    ButtonFlat{
+                        height: 28 padding: Inset{left: 9 right: 9}
+                        text: if lang == "zh" { "中/EN" } else { "EN/中" }
+                        on_click: || toggle_lang()
+                        draw_bg +: {color: badge_bg color_hover: hover_bg color_down: hover_bg color_focus: badge_bg border_radius: 7.0 border_size: 0.0}
+                        draw_text +: {color: badge_fg color_hover: ink color_down: ink color_focus: badge_fg text_style: theme.font_bold{font_size: 11}}
+                    }
+                }
                 RoundedView{
                     width: Fit height: 24 padding: Inset{left: 9 right: 9} align: Align{y: 0.5}
-                    show_bg: true draw_bg +: {color: mint_bg border_radius: 6.5}
-                    Label{padding: 0 text: "● " + source_badge draw_text.color: mint_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                    show_bg: true draw_bg +: {color: badge_bg border_radius: 6.5}
+                    Label{padding: 0 text: "● " + tr("Offline Wire", "离线精选") draw_text.color: badge_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
                 }
-                View{width: Fill height: 1}
                 ButtonFlat{
                     height: 30 padding: Inset{left: 10 right: 10}
-                    text: if loading { "…" } else { "↻" }
+                    text: "↻"
                     on_click: || fetch_topic(if topic == "Saved" || topic == "Search" { "Top" } else { topic })
-                    draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 7.5 border_size: 1.0 border_color: border}
-                    draw_text +: {color: ink text_style: theme.font_bold{font_size: 14}}
+                    draw_bg +: {color: surface_alt color_hover: hover_bg color_down: hover_bg color_focus: surface_alt border_radius: 7.5 border_size: 1.0 border_color: border}
+                    draw_text +: {color: ink color_hover: ink color_down: ink color_focus: ink text_style: theme.font_bold{font_size: 14}}
                 }
             }
 
@@ -246,15 +318,16 @@ SolidView{
             View{
                 width: Fill height: 36 flow: Right spacing: 8 align: Align{y: 0.5}
                 search_box := TextInput{
-                    width: Fill height: 34 empty_text: "Search tech, AI, Rust, silicon..."
+                    width: Fill height: 34 text: search_query empty_text: tr("Search tech, AI, Rust, silicon...", "搜索科技、AI、Rust、芯片...")
                     on_return: |_t| run_search()
-                    draw_bg +: {color: soft_slate color_hover: soft_slate color_focus: surface color_empty: soft_slate border_radius: 8.5 border_size: 1.0 border_color: border border_color_focus: sky}
-                    draw_text +: {color: ink color_hover: ink color_focus: ink color_empty: muted text_style.font_size: 12.5}
+                    draw_bg +: {color: surface_alt color_hover: surface_alt color_focus: surface color_down: surface color_empty: surface_alt border_radius: 8.5 border_size: 1.0 border_color: border border_color_focus: accent}
+                    draw_text +: {color: ink color_hover: ink color_focus: ink color_down: ink color_empty: muted color_empty_hover: muted color_empty_focus: muted text_style.font_size: 12.5}
+                    draw_cursor +: {color: accent}
                 }
                 ButtonFlat{
-                    height: 34 padding: Inset{left: 12 right: 12} text: "Search" on_click: || run_search()
-                    draw_bg +: {color: ink color_hover: #x1e293b border_radius: 8.5 border_size: 0.0}
-                    draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 12}}
+                    height: 34 padding: Inset{left: 12 right: 12} text: tr("Search", "搜索") on_click: || run_search()
+                    draw_bg +: {color: accent color_hover: accent_alt color_down: accent_alt color_focus: accent border_radius: 8.5 border_size: 0.0}
+                    draw_text +: {color: on_accent color_hover: on_accent color_down: on_accent color_focus: on_accent text_style: theme.font_bold{font_size: 12}}
                 }
             }
 
@@ -263,18 +336,18 @@ SolidView{
                 width: Fill height: 32 flow: Right spacing: 6 align: Align{y: 0.5}
                 for ch in ["Top", "AI", "Rust", "Hardware", "Saved"] {
                     let ch_name = ch
-                    let lbl = if ch_name == "Saved" { "Saved (" + saved_stories.len() + ")" } else { ch_name }
+                    let lbl = topic_label(ch_name)
                     if topic == ch_name {
                         ButtonFlat{
                             height: 28 padding: Inset{left: 12 right: 12} text: lbl on_click: || fetch_topic(ch_name)
-                            draw_bg +: {color: ink border_radius: 7.5 border_size: 0.0}
-                            draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 11.5}}
+                            draw_bg +: {color: ink color_hover: accent color_down: accent color_focus: ink border_radius: 7.5 border_size: 0.0}
+                            draw_text +: {color: on_ink color_hover: on_accent color_down: on_accent color_focus: on_ink text_style: theme.font_bold{font_size: 11.5}}
                         }
                     } else {
                         ButtonFlat{
                             height: 28 padding: Inset{left: 12 right: 12} text: lbl on_click: || fetch_topic(ch_name)
-                            draw_bg +: {color: soft_slate color_hover: #xe2e8f0 border_radius: 7.5 border_size: 1.0 border_color: border}
-                            draw_text +: {color: muted color_hover: ink text_style: theme.font_bold{font_size: 11.5}}
+                            draw_bg +: {color: surface_alt color_hover: hover_bg color_down: hover_bg color_focus: surface_alt border_radius: 7.5 border_size: 1.0 border_color: border}
+                            draw_text +: {color: muted color_hover: ink color_down: ink color_focus: muted text_style: theme.font_bold{font_size: 11.5}}
                         }
                     }
                 }
@@ -284,17 +357,30 @@ SolidView{
     SolidView{width: Fill height: 1 draw_bg.color: border}
 
     body := ScrollYView{
-        width: Fill height: Fill flow: Down padding: 16 spacing: 12
+        width: Fill height: Fill flow: Down padding: Inset{left: 16 right: 16 top: 16 bottom: 108} spacing: 12
         on_render: || {
             let list = current_list()
+
+            if topic == "Search" && search_query != "" {
+                RoundedView{
+                    width: Fill height: Fit flow: Right padding: Inset{left: 12 right: 10 top: 8 bottom: 8} spacing: 8 align: Align{y: 0.5}
+                    show_bg: true draw_bg +: {color: surface_alt border_radius: 8.5 border_size: 1.0 border_color: border}
+                    Label{width: Fill padding: 0 text: tr("Search: \"", "搜索：「") + search_query + tr("\" · ", "」· ") + list.len() + tr(" results", " 条结果") draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 11.5}}
+                    ButtonFlat{
+                        height: 24 padding: Inset{left: 9 right: 9} text: tr("Clear ×", "清除 ×") on_click: || clear_search()
+                        draw_bg +: {color: surface color_hover: hover_bg color_down: hover_bg color_focus: surface border_radius: 6.0 border_size: 1.0 border_color: border}
+                        draw_text +: {color: ink color_hover: ink color_down: ink color_focus: ink text_style: theme.font_bold{font_size: 11}}
+                    }
+                }
+            }
 
             if selected_idx >= 0 && selected_idx < list.len() {
                 let st = list[selected_idx]
                 ButtonFlat{
                     width: Fit height: 30 padding: Inset{left: 12 right: 12}
-                    text: "← Back to Wire" on_click: || close_story()
-                    draw_bg +: {color: surface color_hover: soft_slate border_radius: 7.5 border_size: 1.0 border_color: border}
-                    draw_text +: {color: ink text_style: theme.font_bold{font_size: 12}}
+                    text: tr("← Back to Wire", "← 返回资讯流") on_click: || close_story()
+                    draw_bg +: {color: surface color_hover: hover_bg color_down: hover_bg color_focus: surface border_radius: 7.5 border_size: 1.0 border_color: border}
+                    draw_text +: {color: ink color_hover: ink color_down: ink color_focus: ink text_style: theme.font_bold{font_size: 12}}
                 }
                 RoundedView{
                     width: Fill height: Fit flow: Down padding: 18 spacing: 11
@@ -303,40 +389,52 @@ SolidView{
                         width: Fill height: Fit flow: Right spacing: 8 align: Align{y: 0.5}
                         RoundedView{
                             width: Fit height: 22 padding: Inset{left: 9 right: 9} align: Align{y: 0.5}
-                            show_bg: true draw_bg +: {color: #xe0e7ff border_radius: 5.5}
-                            Label{padding: 0 text: st.tag + " · BRIEFING" draw_text.color: indigo draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                            show_bg: true draw_bg +: {color: badge_bg border_radius: 5.5}
+                            Label{padding: 0 text: tr(st.tag, st.tag_zh) + tr(" · BRIEFING", " · 简报") draw_text.color: badge_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
                         }
                         Label{width: Fill padding: 0 text: st.created draw_text.color: muted draw_text.text_style.font_size: 11.5}
                     }
-                    Label{width: Fill padding: 0 text: st.title draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 19}}
-                    Label{width: Fill padding: 0 text: st.domain + "  ·  " + st.points + " pts  ·  " + st.comments + " comments" draw_text.color: muted draw_text.text_style.font_size: 12}
+                    Label{width: Fill padding: 0 text: tr(st.title, st.title_zh) draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 19}}
+                    Label{width: Fill padding: 0 text: st.domain + "  ·  " + st.points + tr(" pts  ·  ", " 赞  ·  ") + st.comments + tr(" comments", " 条评论") draw_text.color: muted draw_text.text_style.font_size: 12}
                     SolidView{width: Fill height: 1 draw_bg.color: border}
-                    Label{padding: 0 text: "SIGNAL OVERVIEW" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11}}
+                    Label{padding: 0 text: tr("SIGNAL OVERVIEW", "要点概览") draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11}}
                     Label{
                         width: Fill padding: 0
-                        text: "Trending on the live Hacker News engineering wire from " + st.domain + " with " + st.points + " upvotes and " + st.comments + " replies."
+                        text: tr("Trending on the curated engineering wire from ", "来自 ") + st.domain + tr(" with ", " 的精选工程趋势，当前已获 ") + st.points + tr(" upvotes and ", " 次赞同与 ") + st.comments + tr(" replies.", " 条技术讨论。")
                         draw_text.color: ink draw_text.text_style.font_size: 13
                     }
                     RoundedView{
                         width: Fill height: Fit flow: Down padding: 12 spacing: 6
-                        show_bg: true draw_bg +: {color: bg_canvas border_radius: 8.0 border_size: 1.0 border_color: border}
-                        Label{padding: 0 text: "KEY METRICS" draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 10.5}}
-                        Label{width: Fill padding: 0 text: "• Upvotes: " + st.points + " points on Hacker News" draw_text.color: ink draw_text.text_style.font_size: 12.5}
-                        Label{width: Fill padding: 0 text: "• Discussion: " + st.comments + " engineering comments" draw_text.color: ink draw_text.text_style.font_size: 12.5}
-                        Label{width: Fill padding: 0 text: "• Domain: " + st.domain + " (submitted by " + st.author + ")" draw_text.color: ink draw_text.text_style.font_size: 12.5}
+                        show_bg: true draw_bg +: {color: surface_alt border_radius: 8.0 border_size: 1.0 border_color: border}
+                        Label{padding: 0 text: tr("KEY METRICS", "核心指标") draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        Label{width: Fill padding: 0 text: tr("• Upvotes: ", "• 热度赞同：") + st.points + tr(" points on engineering wire", " 分") draw_text.color: ink draw_text.text_style.font_size: 12.5}
+                        Label{width: Fill padding: 0 text: tr("• Discussion: ", "• 深度评论：") + st.comments + tr(" engineering comments", " 条工程讨论") draw_text.color: ink draw_text.text_style.font_size: 12.5}
+                        Label{width: Fill padding: 0 text: tr("• Domain: ", "• 来源域名：") + st.domain + tr(" (submitted by ", "（作者 ") + st.author + tr(")", "）") draw_text.color: ink draw_text.text_style.font_size: 12.5}
                     }
                     RoundedView{
                         width: Fill height: Fit flow: Down padding: 12 spacing: 6
-                        show_bg: true draw_bg +: {color: #xeef2ff border_radius: 8.0 border_size: 1.0 border_color: #xc7d2fe}
-                        Label{padding: 0 text: "LIVE APP HUB EDITION" draw_text.color: indigo draw_text.text_style: theme.font_bold{font_size: 10.5}}
-                        Label{width: Fill padding: 0 text: "Install PulseWire from OctoSense App Hub for live Hacker News Algolia sync and one-tap external source links." draw_text.color: ink draw_text.text_style.font_size: 12}
+                        show_bg: true draw_bg +: {color: badge_bg border_radius: 8.0 border_size: 1.0 border_color: border}
+                        Label{padding: 0 text: tr("LIVE APP HUB EDITION", "App Hub 实时联网版") draw_text.color: badge_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        Label{width: Fill padding: 0 text: tr("Publish or install via OctoSense App Hub for live Algolia sync and one-tap external source links.", "通过 OctoSense App Hub 发布或安装即可开启实时资讯同步与一键外链阅读。") draw_text.color: badge_fg draw_text.text_style.font_size: 12}
                     }
                     ButtonFlat{
                         width: Fill height: 38
-                        text: if is_saved(st.id) { "★ Saved in Reading List" } else { "☆ Save to Reading List" }
+                        text: if is_saved(st.id) { tr("★ Saved in Reading List", "★ 已加入稍后阅读") } else { tr("☆ Save to Reading List", "☆ 加入稍后阅读") }
                         on_click: || toggle_bookmark(st)
-                        draw_bg +: {color: if is_saved(st.id) { #xfef3c7 } else { ink } color_hover: #x1e293b border_radius: 9.0 border_size: 0.0}
-                        draw_text +: {color: if is_saved(st.id) { #x92400e } else { #xffffff } text_style: theme.font_bold{font_size: 13}}
+                        draw_bg +: {
+                            color: if is_saved(st.id) { accent } else { ink }
+                            color_hover: if is_saved(st.id) { accent_alt } else { accent }
+                            color_down: if is_saved(st.id) { accent_alt } else { accent }
+                            color_focus: if is_saved(st.id) { accent } else { ink }
+                            border_radius: 9.0 border_size: 0.0
+                        }
+                        draw_text +: {
+                            color: if is_saved(st.id) { on_accent } else { on_ink }
+                            color_hover: on_accent
+                            color_down: on_accent
+                            color_focus: if is_saved(st.id) { on_accent } else { on_ink }
+                            text_style: theme.font_bold{font_size: 13}
+                        }
                     }
                 }
             }
@@ -344,8 +442,8 @@ SolidView{
             if selected_idx < 0 || selected_idx >= list.len() {
                 if list.len() == 0 {
                     Card{
-                        Label{padding: 0 text: if topic == "Saved" { "No saved stories yet." } else { "No matching stories found." } draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 15}}
-                        Label{width: Fill padding: 0 text: "Tap ☆ on any headline to keep it in your local reading list." draw_text.color: muted draw_text.text_style.font_size: 12.5}
+                        Label{width: Fill padding: 0 text: if topic == "Saved" { tr("No saved stories yet.", "暂无收藏资讯。") } else { tr("No matching stories found.", "未找到匹配资讯。") } draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 15}}
+                        Label{width: Fill padding: 0 text: if topic == "Saved" { tr("Tap ☆ on any headline to keep it in your local reading list.", "点击任意新闻右侧的 ☆ 即可存入本地稍后阅读列表。") } else { tr("Try searching for AI, Rust, GPU, or tap Clear above.", "试试搜索 AI、Rust、芯片，或点击上方「清除 ×」。") } draw_text.color: muted draw_text.text_style.font_size: 12.5}
                     }
                 }
 
@@ -357,25 +455,25 @@ SolidView{
                             RoundedView{
                                 width: Fit height: 22 padding: Inset{left: 9 right: 9} align: Align{y: 0.5}
                                 show_bg: true draw_bg +: {color: #x1d4ed8 border_radius: 5.5}
-                                Label{padding: 0 text: lead.tag + " · " + lead.points + " pts" draw_text.color: #xe0f2fe draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                                Label{padding: 0 text: tr(lead.tag, lead.tag_zh) + " · " + lead.points + tr(" pts", " 赞") draw_text.color: #xe0f2fe draw_text.text_style: theme.font_bold{font_size: 10.5}}
                             }
-                            Label{width: Fill padding: 0 text: lead.domain draw_text.color: #x94a3b8 draw_text.text_style.font_size: 11.5}
+                            Label{width: Fill padding: 0 text: lead.domain draw_text.color: #xcbd5e1 draw_text.text_style.font_size: 11.5}
                         }
-                        Label{width: Fill padding: 0 text: lead.title draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 20}}
-                        Label{padding: 0 text: "by " + lead.author + " · " + lead.comments + " comments · " + lead.created draw_text.color: #x94a3b8 draw_text.text_style.font_size: 12}
+                        Label{width: Fill padding: 0 text: tr(lead.title, lead.title_zh) draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 20}}
+                        Label{width: Fill padding: 0 text: tr("by ", "作者 ") + lead.author + " · " + lead.comments + tr(" comments", " 条评论") + " · " + lead.created draw_text.color: #xcbd5e1 draw_text.text_style.font_size: 12}
                         View{
                             width: Fill height: Fit flow: Right spacing: 8 padding: Inset{top: 4}
                             ButtonFlat{
-                                height: 34 padding: Inset{left: 16 right: 16} text: "Read Brief →" on_click: || open_story(0)
-                                draw_bg +: {color: #xffffff color_hover: #xe2e8f0 border_radius: 8.5 border_size: 0.0}
-                                draw_text +: {color: ink color_hover: ink text_style: theme.font_bold{font_size: 12.5}}
+                                height: 34 padding: Inset{left: 16 right: 16} text: tr("Read Brief →", "阅读简报 →") on_click: || open_story(0)
+                                draw_bg +: {color: #xffffff color_hover: #xe2e8f0 color_down: #xcbd5e1 color_focus: #xffffff border_radius: 8.5 border_size: 0.0}
+                                draw_text +: {color: #x0f172a color_hover: #x0f172a color_down: #x0f172a color_focus: #x0f172a text_style: theme.font_bold{font_size: 12.5}}
                             }
                             ButtonFlat{
                                 height: 34 padding: Inset{left: 12 right: 12}
-                                text: if is_saved(lead.id) { "★ Saved" } else { "☆ Save" }
+                                text: if is_saved(lead.id) { tr("★ Saved", "★ 已收藏") } else { tr("☆ Save", "☆ 收藏") }
                                 on_click: || toggle_bookmark(lead)
-                                draw_bg +: {color: #x232a4f color_hover: #x313a6b border_radius: 8.5 border_size: 1.0 border_color: #x46528a}
-                                draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 12}}
+                                draw_bg +: {color: #x232a4f color_hover: #x313a6b color_down: #x313a6b color_focus: #x232a4f border_radius: 8.5 border_size: 1.0 border_color: #x46528a}
+                                draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff text_style: theme.font_bold{font_size: 12}}
                             }
                         }
                     }
@@ -387,25 +485,40 @@ SolidView{
                         RoundedView{
                             width: Fill height: Fit flow: Right padding: 12 spacing: 11 align: Align{y: 0.5}
                             show_bg: true draw_bg +: {color: surface border_radius: 9.0 border_size: 1.0 border_color: border}
-                            RoundedView{
-                                width: 44 height: 38 align: Align{x: 0.5 y: 0.5}
-                                show_bg: true draw_bg +: {color: #xeef2ff border_radius: 7.5}
-                                Label{padding: 0 text: "" + st.points draw_text.color: indigo draw_text.text_style: theme.font_bold{font_size: 13}}
-                            }
                             GestureView{
                                 width: Fill height: Fit on_tap: |x, y| open_story(i)
                                 View{
-                                    width: Fill height: Fit flow: Down spacing: 3
-                                    Label{width: Fill padding: 0 text: st.title draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13.5}}
-                                    Label{width: Fill padding: 0 text: st.domain + " · " + st.comments + " comments" draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                                    width: Fill height: Fit flow: Right spacing: 11 align: Align{y: 0.5}
+                                    RoundedView{
+                                        width: 44 height: 38 align: Align{x: 0.5 y: 0.5}
+                                        show_bg: true draw_bg +: {color: badge_bg border_radius: 7.5}
+                                        Label{padding: 0 text: "" + st.points draw_text.color: badge_fg draw_text.text_style: theme.font_bold{font_size: 13}}
+                                    }
+                                    View{
+                                        width: Fill height: Fit flow: Down spacing: 3
+                                        Label{width: Fill padding: 0 text: tr(st.title, st.title_zh) draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 13.5}}
+                                        Label{width: Fill padding: 0 text: st.domain + " · " + st.comments + tr(" comments", " 条评论") draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                                    }
                                 }
                             }
                             ButtonFlat{
                                 width: 32 height: 32 padding: 0
                                 text: if is_saved(st.id) { "★" } else { "☆" }
                                 on_click: || toggle_bookmark(st)
-                                draw_bg +: {color: if is_saved(st.id) { #xfef3c7 } else { soft_slate } border_radius: 7.0 border_size: 0.0}
-                                draw_text +: {color: if is_saved(st.id) { #xd97706 } else { muted } text_style: theme.font_bold{font_size: 14}}
+                                draw_bg +: {
+                                    color: if is_saved(st.id) { accent } else { surface_alt }
+                                    color_hover: if is_saved(st.id) { accent_alt } else { hover_bg }
+                                    color_down: if is_saved(st.id) { accent_alt } else { hover_bg }
+                                    color_focus: if is_saved(st.id) { accent } else { surface_alt }
+                                    border_radius: 7.0 border_size: 0.0
+                                }
+                                draw_text +: {
+                                    color: if is_saved(st.id) { on_accent } else { muted }
+                                    color_hover: if is_saved(st.id) { on_accent } else { ink }
+                                    color_down: if is_saved(st.id) { on_accent } else { ink }
+                                    color_focus: if is_saved(st.id) { on_accent } else { muted }
+                                    text_style: theme.font_bold{font_size: 14}
+                                }
                             }
                         }
                     }

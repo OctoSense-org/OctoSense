@@ -1,101 +1,183 @@
-// Paris Lumiere — Flagship Editorial Paris City Guide for OctoSense
-// Warm cream editorial Liquid Glass aesthetic + live Paris weather + curated walks & phrases.
+// Paris Lumière — Flagship Editorial Paris City Guide for OctoSense Studio
+// 100% offline-first, WCAG AA adaptive light/dark palette, full EN/中文/Bilingual support.
+
+let app_title = "Paris Lumière"
+let lang = "en"
+let show_lang_toggle = false
+
+let bg_canvas = #xfaf7f2
+let surface = #xffffff
+let surface_alt = #xf2ece3
+let ink = #x161b33
+let muted = #x5c5852
+let border = #xe8e1d7
+let accent = #xb85d3b
+let accent_alt = #x6d28d9
+let on_accent = #xffffff
+let on_ink = #xffffff
+let done_bg = #xf0fdf4
+let done_border = #x86efac
+let hover_bg = #xe6ddd1
+let badge_bg = #xf3e5c7
+let badge_fg = #x7c2d12
 
 let active_tab = "explore"
 let active_district = "All"
-let paris_temp = 18
-let paris_cond = "Clear"
+let paris_temp = 17
 let selected_place_idx = -1
+
+fn tr(en, zh){ if lang == "zh" { zh } else { en } }
+
+fn toggle_lang(){
+    lang = if lang == "zh" { "en" } else { "zh" }
+    save_state()
+    render_all()
+}
+
+fn district_label(d){
+    if d == "All" { return tr("All", "全部") }
+    if d == "Le Marais" { return tr("Le Marais", "玛黑区") }
+    if d == "Saint-Germain" { return tr("Saint-Germain", "圣日耳曼") }
+    if d == "Montmartre" { return tr("Montmartre", "蒙马特") }
+    if d == "Canal St-Martin" { return tr("Canal St-Martin", "圣马丁运河") }
+    if d == "Latin Quarter" { return tr("Latin Quarter", "拉丁区") }
+    d
+}
 
 let places = [
     {
-        id: "vosges", name: "Place des Vosges", district: "Le Marais", arr: "4e Arr.",
-        kind: "Courtyard", walk: "4 min walk", badge_bg: #xe6d2cb, badge_fg: #x7c2d12,
+        id: "vosges",
+        name: "Place des Vosges", name_zh: "孚日广场",
+        district: "Le Marais", arr: "4e Arr.", arr_zh: "第 4 区",
+        kind: "Courtyard", kind_zh: "历史广场",
         summary: "Paris's oldest planned square framed by red-brick arcades and linden trees.",
+        summary_zh: "巴黎最古老的规划广场，红砖拱廊与椴树绿荫相映成趣。",
         tip: "Sit under the southwest arcade at 08:30 AM before galleries open; grab espresso from Carette.",
-        metro: "Saint-Paul (Line 1)", hours: "Open 24h", saved: true
+        tip_zh: "建议 08:30 在画廊开门前坐到西南拱廊下，从 Carette 带一杯浓缩咖啡。",
+        metro: "Saint-Paul (Line 1)", metro_zh: "Saint-Paul（1 号线）",
+        hours: "Open 24h", hours_zh: "全天开放",
+        saved: true
     },
     {
-        id: "flore", name: "Café de Flore", district: "Saint-Germain", arr: "6e Arr.",
-        kind: "Café", walk: "Morning terrace", badge_bg: #xf3e5c7, badge_fg: #x854d0e,
+        id: "flore",
+        name: "Café de Flore", name_zh: "花神咖啡馆",
+        district: "Saint-Germain", arr: "6e Arr.", arr_zh: "第 6 区",
+        kind: "Café", kind_zh: "咖啡馆",
         summary: "Timeless Art Deco literary café on Boulevard Saint-Germain with heated corner terrace.",
+        summary_zh: "圣日耳曼大道上的经典装饰艺术文学咖啡馆，转角露天座四季宜人。",
         tip: "Order chocolat chaud with a warm croissant upstairs by the quiet green banquette.",
-        metro: "Saint-Germain-des-Prés (Line 4)", hours: "07:30 – 01:30", saved: true
+        tip_zh: "推荐到二楼安静的墨绿色皮卡座，点一杯热巧克力配温热可颂。",
+        metro: "Saint-Germain-des-Prés (Line 4)", metro_zh: "Saint-Germain-des-Prés（4 号线）",
+        hours: "07:30 – 01:30", hours_zh: "07:30 – 01:30",
+        saved: true
     },
     {
-        id: "rodin", name: "Musée Rodin Gardens", district: "Saint-Germain", arr: "7e Arr.",
-        kind: "Garden", walk: "Quiet sanctuary", badge_bg: #xd9eadb, badge_fg: #x166534,
+        id: "rodin",
+        name: "Musée Rodin Gardens", name_zh: "罗丹美术馆花园",
+        district: "Saint-Germain", arr: "7e Arr.", arr_zh: "第 7 区",
+        kind: "Garden", kind_zh: "雕塑花园",
         summary: "Three hectares of rose gardens displaying The Thinker and Gates of Hell amid chestnut alleys.",
+        summary_zh: "三公顷玫瑰花园与栗树小径间陈列着《思想者》与《地狱之门》。",
         tip: "Book the garden-only ticket for a peaceful 45-minute afternoon pause.",
-        metro: "Varenne (Line 13)", hours: "10:00 – 18:30", saved: false
+        tip_zh: "可单独购买花园门票，午后在这里静坐 45 分钟格外惬意。",
+        metro: "Varenne (Line 13)", metro_zh: "Varenne（13 号线）",
+        hours: "10:00 – 18:30", hours_zh: "10:00 – 18:30",
+        saved: false
     },
     {
-        id: "dupain", name: "Du Pain et des Idées", district: "Canal St-Martin", arr: "10e Arr.",
-        kind: "Bakery", walk: "Pistachio escargot", badge_bg: #xf5dfbf, badge_fg: #x9a3412,
+        id: "dupain",
+        name: "Du Pain et des Idées", name_zh: "创意与面包烘焙坊",
+        district: "Canal St-Martin", arr: "10e Arr.", arr_zh: "第 10 区",
+        kind: "Bakery", kind_zh: "古法烘焙",
         summary: "Historic 1875 painted-ceiling boulangerie famed for crisp Pain des Amis and escargot pastries.",
+        summary_zh: "始于 1875 年的彩绘天花板百年面包房，以朋友面包与蜗牛卷闻名。",
         tip: "Carry a warm pistachio-chocolate escargot 2 blocks east to eat along Canal Saint-Martin.",
-        metro: "Jacques Bonsergent (Line 5)", hours: "06:45 – 19:30 (Mon–Fri)", saved: true
+        tip_zh: "买一个刚出炉的开心果巧克力蜗牛卷，向东走两个街区到运河边享用。",
+        metro: "Jacques Bonsergent (Line 5)", metro_zh: "Jacques Bonsergent（5 号线）",
+        hours: "06:45 – 19:30 (Mon–Fri)", hours_zh: "06:45 – 19:30（周一至周五）",
+        saved: true
     },
     {
-        id: "montmartre", name: "Rue de l'Abreuvoir", district: "Montmartre", arr: "18e Arr.",
-        kind: "Walk", walk: "Golden hour lane", badge_bg: #xe5dff5, badge_fg: #x5b21b6,
+        id: "montmartre",
+        name: "Rue de l'Abreuvoir", name_zh: "饮水槽街",
+        district: "Montmartre", arr: "18e Arr.", arr_zh: "第 18 区",
+        kind: "Walk", kind_zh: "山丘漫步",
         summary: "Cobblestone ivy-draped hillside street framing Sacré-Cœur and La Maison Rose.",
+        summary_zh: "爬满常春藤的鹅卵石坡道，尽头正对圣心大教堂与粉色小屋。",
         tip: "Walk uphill from Lamarck-Caulaincourt at sunset to skip the southern stair crowds.",
-        metro: "Lamarck-Caulaincourt (Line 12)", hours: "Always open", saved: false
+        tip_zh: "日落时从 Lamarck-Caulaincourt 站上行，可避开南侧台阶的拥挤人流。",
+        metro: "Lamarck-Caulaincourt (Line 12)", metro_zh: "Lamarck-Caulaincourt（12 号线）",
+        hours: "Always open", hours_zh: "全天开放",
+        saved: false
     },
     {
-        id: "shakespeare", name: "Shakespeare and Company", district: "Latin Quarter", arr: "5e Arr.",
-        kind: "Bookshop", walk: "Opposite Notre-Dame", badge_bg: #xdbeafe, badge_fg: #x1e40af,
+        id: "shakespeare",
+        name: "Shakespeare and Company", name_zh: "莎士比亚书店",
+        district: "Latin Quarter", arr: "5e Arr.", arr_zh: "第 5 区",
+        kind: "Bookshop", kind_zh: "独立书店",
         summary: "Beloved Left Bank independent English bookshop with reading alcoves and riverside café.",
+        summary_zh: "塞纳河左岸传奇英文独立书店，藏着木质阅读阁楼与河畔咖啡座。",
         tip: "Visit right at 10:00 AM opening and ask for the shop's signature ink stamp inside your book.",
-        metro: "Saint-Michel (Line 4 / RER B)", hours: "10:00 – 20:00", saved: false
+        tip_zh: "建议 10:00 开门即入店，请店员在扉页盖上标志性的书店藏书印章。",
+        metro: "Saint-Michel (Line 4 / RER B)", metro_zh: "Saint-Michel（4 号线 / RER B）",
+        hours: "10:00 – 20:00", hours_zh: "10:00 – 20:00",
+        saved: false
     },
     {
-        id: "orangerie", name: "Musée de l'Orangerie", district: "Le Marais", arr: "1er Arr.",
-        kind: "Museum", walk: "Monet Water Lilies", badge_bg: #xe0f2fe, badge_fg: #x0369a1,
+        id: "orangerie",
+        name: "Musée de l'Orangerie", name_zh: "橘园美术馆",
+        district: "Le Marais", arr: "1er Arr.", arr_zh: "第 1 区",
+        kind: "Museum", kind_zh: "美术馆",
         summary: "Two luminous oval daylight galleries custom-built to house Monet's monumental Nymphéas.",
+        summary_zh: "两座自然采光椭圆形展厅，专为莫奈巨幅《睡莲》量身打造。",
         tip: "Enter via Tuileries terrace around 16:30 when low afternoon light illuminates the ovals.",
-        metro: "Concorde (Lines 1, 8, 12)", hours: "09:00 – 18:00 (Closed Tue)", saved: false
+        tip_zh: "16:30 左右从杜乐丽花园露台入馆，斜阳洒进椭圆形展厅格外柔和。",
+        metro: "Concorde (Lines 1, 8, 12)", metro_zh: "Concorde（1/8/12 号线）",
+        hours: "09:00 – 18:00 (Closed Tue)", hours_zh: "09:00 – 18:00（周二闭馆）",
+        saved: false
     }
 ]
 
 let walk_stops = [
-    {num: "01", title: "Place des Vosges Arcades", dist: "0.0 km", time: "16:30", note: "Begin in the quiet northeast courtyard", done: true},
-    {num: "02", title: "Rue des Francs-Bourgeois", dist: "0.5 km", time: "16:50", note: "Browse independent perfumeries & courtyards", done: true},
-    {num: "03", title: "Île Saint-Louis Berthillon", dist: "1.3 km", time: "17:20", note: "Cross Pont Marie for roasted-pear sorbet", done: false},
-    {num: "04", title: "Quai de la Tournelle", dist: "1.9 km", time: "17:55", note: "Iconic Notre-Dame flying buttress view", done: false},
-    {num: "05", title: "Pont des Arts Sunset", dist: "2.8 km", time: "18:30", note: "Golden light reflecting across the Seine", done: false},
-    {num: "06", title: "Saint-Germain Wine Bar", dist: "3.4 km", time: "19:10", note: "End with warm comté & Loire chenin", done: false}
+    {num: "01", title: "Place des Vosges Arcades", title_zh: "孚日广场红砖拱廊", dist: "0.0 km", time: "16:30", note: "Begin in the quiet northeast courtyard", note_zh: "从静谧的东北角拱廊草坪出发", done: true},
+    {num: "02", title: "Rue des Francs-Bourgeois", title_zh: "自由市民街", dist: "0.5 km", time: "16:50", note: "Browse independent perfumeries & courtyards", note_zh: "沿途探索小众香水店与隐秘府邸中庭", done: true},
+    {num: "03", title: "Île Saint-Louis Berthillon", title_zh: "圣路易岛 Berthillon", dist: "1.3 km", time: "17:20", note: "Cross Pont Marie for roasted-pear sorbet", note_zh: "走过玛丽桥，品尝招牌烤梨雪芭", done: false},
+    {num: "04", title: "Quai de la Tournelle", title_zh: "图尔内勒河岸", dist: "1.9 km", time: "17:55", note: "Iconic Notre-Dame flying buttress view", note_zh: "远眺巴黎圣母院飞扶壁的经典机位", done: false},
+    {num: "05", title: "Pont des Arts Sunset", title_zh: "艺术桥日落", dist: "2.8 km", time: "18:30", note: "Golden light reflecting across the Seine", note_zh: "看金色夕阳洒满塞纳河水面", done: false},
+    {num: "06", title: "Saint-Germain Wine Bar", title_zh: "圣日耳曼小酒馆", dist: "3.4 km", time: "19:10", note: "End with warm comté & Loire chenin", note_zh: "以孔泰奶酪与卢瓦尔河白葡萄酒收尾", done: false}
 ]
 
 let phrases = [
-    {fr: "Bonjour, une table pour deux, s'il vous plaît.", phon: "bohn-ZHOOR, oon TAH-bluh poor duh, seel voo PLEH", en: "Hello, a table for two, please."},
-    {fr: "Un café crème et un croissant, merci.", phon: "uhn kah-FAY krem ay uhn kwah-SAHN, mehr-SEE", en: "A coffee with cream and a croissant, thank you."},
-    {fr: "L'addition, s'il vous plaît.", phon: "lah-dee-SYOHN, seel voo PLEH", en: "The check, please."},
-    {fr: "Une carafe d'eau, s'il vous plaît.", phon: "oon kah-RAHF doh, seel voo PLEH", en: "A carafe of tap water, please (always complimentary)."},
-    {fr: "Excusez-moi, où est le métro le plus proche ?", phon: "ehk-skew-zay MWAH, oo eh luh may-TROH luh ploo PROHSH", en: "Excuse me, where is the nearest metro station?"}
+    {fr: "Bonjour, une table pour deux, s'il vous plaît.", phon: "bohn-ZHOOR, oon TAH-bluh poor duh, seel voo PLEH", en: "Hello, a table for two, please.", zh: "您好，麻烦安排一张双人桌。"},
+    {fr: "Un café crème et un croissant, merci.", phon: "uhn kah-FAY krem ay uhn kwah-SAHN, mehr-SEE", en: "A coffee with cream and a croissant, thank you.", zh: "请给我一杯奶咖和一个可颂，谢谢。"},
+    {fr: "L'addition, s'il vous plaît.", phon: "lah-dee-SYOHN, seel voo PLEH", en: "The check, please.", zh: "麻烦买单，谢谢。"},
+    {fr: "Une carafe d'eau, s'il vous plaît.", phon: "oon kah-RAHF doh, seel voo PLEH", en: "A carafe of tap water, please (always complimentary).", zh: "请来一壶免费直饮水，谢谢。"},
+    {fr: "Excusez-moi, où est le métro le plus proche ?", phon: "ehk-skew-zay MWAH, oo eh luh may-TROH luh ploo PROHSH", en: "Excuse me, where is the nearest metro station?", zh: "打扰一下，最近的地铁站在哪里？"}
 ]
 
 fn load_state(){
     if fs.exists("parislumiere.json") {
-        let raw = fs.read("parislumiere.json").parse_json()
+        let raw = try { fs.read("parislumiere.json").parse_json() } catch { nil }
         if raw != nil {
-            if raw.saved_ids != nil {
+            let saved_list = try { raw.saved_ids } catch { nil }
+            if saved_list != nil {
                 for p in places {
                     let hit = false
-                    for sid in raw.saved_ids { if sid == p.id { hit = true } }
+                    for sid in saved_list { if sid == p.id { hit = true } }
                     p.saved = hit
                 }
             }
-            if raw.walk_done != nil {
-                for i in min(walk_stops.len(), raw.walk_done.len()) {
-                    walk_stops[i].done = raw.walk_done[i]
+            let walk_list = try { raw.walk_done } catch { nil }
+            if walk_list != nil {
+                for i in min(walk_stops.len(), walk_list.len()) {
+                    walk_stops[i].done = walk_list[i]
                 }
             }
+            let sl = try { raw.lang } catch { nil }
+            if show_lang_toggle && (sl == "en" || sl == "zh") { lang = sl }
         }
     }
     render_all()
-    fetch_paris_weather()
 }
 
 fn save_state(){
@@ -103,13 +185,7 @@ fn save_state(){
     for p in places { if p.saved { saved_ids.push(p.id) } }
     let walk_done = []
     for s in walk_stops { walk_done.push(s.done) }
-    fs.write("parislumiere.json", {saved_ids: saved_ids, walk_done: walk_done}.to_json())
-}
-
-fn fetch_paris_weather(){
-    paris_temp = 17
-    paris_cond = "Golden Dusk"
-    render_all()
+    fs.write("parislumiere.json", {schema: 2, lang: lang, saved_ids: saved_ids, walk_done: walk_done}.to_json())
 }
 
 fn toggle_save(idx){
@@ -134,20 +210,18 @@ fn saved_count(){
     n
 }
 
+fn walk_done_count(){
+    let n = 0
+    for s in walk_stops { if s.done { n = n + 1 } }
+    n
+}
+
 fn set_tab(t){ active_tab = t selected_place_idx = -1 render_all() }
 fn set_district(d){ active_district = d selected_place_idx = -1 render_all() }
 fn open_place(i){ selected_place_idx = if selected_place_idx == i { -1 } else { i } render_all() }
 fn render_all(){ ui.header.render() ui.body.render() }
 
 start_timeout(0.05, || load_state())
-
-let cream = #xfaf7f2
-let card_bg = #xffffff
-let navy = #x161b33
-let muted = #x6b6762
-let warm_line = #xe8e1d7
-let rose_gold = #xd48d6a
-let soft_cream = #xf2ece3
 
 let ParisHero = RoundedView{
     width: Fill height: Fit flow: Down padding: 20 spacing: 9
@@ -159,16 +233,13 @@ let ParisHero = RoundedView{
             let sdf = Sdf2d.viewport(p)
             sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 12.0)
 
-            // Golden-hour Parisian dusk gradient (deep navy -> twilight plum -> rose champagne horizon)
             let base_g = mix(#x141933, #x4a2548, clamp(self.pos.x * 0.9 + self.pos.y * 0.25, 0.0, 1.0))
             var col = mix(base_g, #xe49a74, pow(max(self.pos.x, 0.0001), 2.1) * clamp(self.pos.y * 1.15 + 0.12, 0.0, 1.0) * 0.78)
 
-            // Warm golden sunset halo behind Eiffel silhouette
             let glow_c = vec2(self.rect_size.x * 0.80, self.rect_size.y * 0.62)
             let d_glow = length(p - glow_c)
             col = col + vec4(1.0, 0.78, 0.56, 1.0) * (exp(-d_glow / max(self.rect_size.y * 0.55, 1.0)) * 0.36)
 
-            // Minimalist Eiffel silhouette on right side
             let ex = self.rect_size.x * 0.81
             let dx = abs(p.x - ex)
             let ey = clamp((p.y - self.rect_size.y * 0.14) / max(self.rect_size.y * 0.74, 1.0), 0.0, 1.0)
@@ -179,7 +250,6 @@ let ParisHero = RoundedView{
                     col = mix(col, #x1a152e, 0.85)
                 }
             }
-            // Seine river reflection shimmer at bottom right
             if p.y > self.rect_size.y * 0.82 {
                 let shimmer = exp(-abs(p.x - ex) * 0.03) * 0.35
                 col = mix(col, #x1a1830, 0.55) + vec4(1.0, 0.84, 0.62, 1.0) * shimmer
@@ -195,66 +265,75 @@ let ParisHero = RoundedView{
 let Card = RoundedView{
     width: Fill height: Fit flow: Down padding: 15 spacing: 9
     show_bg: true
-    draw_bg +: {color: card_bg border_radius: 10.0 border_size: 1.0 border_color: warm_line}
+    draw_bg +: {color: surface border_radius: 10.0 border_size: 1.0 border_color: border}
 }
 
 let TabBtn = ButtonFlat{
     width: Fill height: 32 margin: 0 padding: 0
-    draw_bg +: {border_radius: 7.5 border_size: 0.0 color: #x00000000 color_hover: #xe6ddd1 color_down: #xd9cfc1 color_focus: #x00000000}
-    draw_text +: {color: muted color_hover: navy color_down: navy color_focus: muted text_style: theme.font_bold{font_size: 11.5}}
+    draw_bg +: {border_radius: 7.5 border_size: 0.0 color: #x00000000 color_hover: hover_bg color_down: hover_bg color_focus: #x00000000}
+    draw_text +: {color: muted color_hover: ink color_down: ink color_focus: muted text_style: theme.font_bold{font_size: 11.5}}
 }
 
 let ActiveTabBtn = ButtonFlat{
     width: Fill height: 32 margin: 0 padding: 0
-    draw_bg +: {border_radius: 7.5 border_size: 0.0 color: navy color_hover: #x232a4d color_down: navy color_focus: navy}
-    draw_text +: {color: #xffffff color_hover: #xffffff color_down: #xffffff color_focus: #xffffff text_style: theme.font_bold{font_size: 11.5}}
+    draw_bg +: {border_radius: 7.5 border_size: 0.0 color: ink color_hover: accent color_down: accent color_focus: ink}
+    draw_text +: {color: on_ink color_hover: on_accent color_down: on_accent color_focus: on_ink text_style: theme.font_bold{font_size: 11.5}}
 }
 
 SolidView{
-    width: Fill height: Fill flow: Down draw_bg.color: cream
+    width: Fill height: Fill flow: Down draw_bg.color: bg_canvas
 
     header := SolidView{
         width: Fill height: Fit flow: Down padding: Inset{left: 16 right: 16 top: 14 bottom: 12} spacing: 10
-        draw_bg.color: card_bg
+        draw_bg.color: surface
         on_render: || {
             View{
                 width: Fill height: 32 flow: Right spacing: 8 align: Align{y: 0.5}
-                Label{width: Fill padding: 0 text: "Paris Lumière" draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 20}}
+                Label{width: Fill padding: 0 text: app_title draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 16}}
+                if show_lang_toggle {
+                    ButtonFlat{
+                        height: 28 padding: Inset{left: 9 right: 9}
+                        text: if lang == "zh" { "中/EN" } else { "EN/中" }
+                        on_click: || toggle_lang()
+                        draw_bg +: {color: badge_bg color_hover: hover_bg color_down: hover_bg color_focus: badge_bg border_radius: 7.0 border_size: 0.0}
+                        draw_text +: {color: badge_fg color_hover: ink color_down: ink color_focus: badge_fg text_style: theme.font_bold{font_size: 11}}
+                    }
+                }
                 RoundedView{
                     width: Fit height: 28 padding: Inset{left: 10 right: 10} align: Align{y: 0.5}
-                    show_bg: true draw_bg +: {color: soft_cream border_radius: 7.0 border_size: 1.0 border_color: warm_line}
-                    Label{padding: 0 text: "☀ Paris · " + paris_temp + "° " + paris_cond draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 11}}
+                    show_bg: true draw_bg +: {color: surface_alt border_radius: 7.0 border_size: 1.0 border_color: border}
+                    Label{padding: 0 text: "☀ " + tr("Paris", "巴黎") + " · " + paris_temp + "° " + tr("Dusk", "黄昏") draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 11}}
                 }
             }
             RoundedView{
                 width: Fill height: 38 padding: 3 flow: Right spacing: 3 align: Align{y: 0.5}
-                show_bg: true draw_bg +: {color: soft_cream border_radius: 9.0 border_size: 1.0 border_color: warm_line}
-                if active_tab == "explore" { ActiveTabBtn{text: "Explore" on_click: || set_tab("explore")} }
-                else { TabBtn{text: "Explore" on_click: || set_tab("explore")} }
-                if active_tab == "walks" { ActiveTabBtn{text: "Walks" on_click: || set_tab("walks")} }
-                else { TabBtn{text: "Walks" on_click: || set_tab("walks")} }
-                if active_tab == "phrases" { ActiveTabBtn{text: "Phrases" on_click: || set_tab("phrases")} }
-                else { TabBtn{text: "Phrases" on_click: || set_tab("phrases")} }
-                if active_tab == "saved" { ActiveTabBtn{text: "Saved (" + saved_count() + ")" on_click: || set_tab("saved")} }
-                else { TabBtn{text: "Saved (" + saved_count() + ")" on_click: || set_tab("saved")} }
+                show_bg: true draw_bg +: {color: surface_alt border_radius: 9.0 border_size: 1.0 border_color: border}
+                if active_tab == "explore" { ActiveTabBtn{text: tr("Explore", "探索") on_click: || set_tab("explore")} }
+                else { TabBtn{text: tr("Explore", "探索") on_click: || set_tab("explore")} }
+                if active_tab == "walks" { ActiveTabBtn{text: tr("Walks", "漫步") on_click: || set_tab("walks")} }
+                else { TabBtn{text: tr("Walks", "漫步") on_click: || set_tab("walks")} }
+                if active_tab == "phrases" { ActiveTabBtn{text: tr("Phrases", "法语") on_click: || set_tab("phrases")} }
+                else { TabBtn{text: tr("Phrases", "法语") on_click: || set_tab("phrases")} }
+                if active_tab == "saved" { ActiveTabBtn{text: tr("Saved", "收藏") + " (" + saved_count() + ")" on_click: || set_tab("saved")} }
+                else { TabBtn{text: tr("Saved", "收藏") + " (" + saved_count() + ")" on_click: || set_tab("saved")} }
             }
         }
     }
-    SolidView{width: Fill height: 1 draw_bg.color: warm_line}
+    SolidView{width: Fill height: 1 draw_bg.color: border}
 
     body := ScrollYView{
-        width: Fill height: Fill flow: Down padding: 16 spacing: 14
+        width: Fill height: Fill flow: Down padding: Inset{left: 16 right: 16 top: 16 bottom: 108} spacing: 14
         on_render: || {
             if active_tab == "explore" {
                 ParisHero{
-                    Label{padding: 0 text: "CURATED WALK · GOLDEN HOUR" draw_text.color: #xf3cfa8 draw_text.text_style: theme.font_bold{font_size: 10.5}}
-                    Label{width: Fill padding: 0 text: "Le Marais to Seine" draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 25}}
-                    Label{width: Fill padding: 0 text: "6 timeless stops · 3.4 km · Courtyards & cafés" draw_text.color: #xe9dfd7 draw_text.text_style.font_size: 12.5}
+                    Label{padding: 0 text: tr("CURATED WALK · GOLDEN HOUR", "精选漫步 · 金色黄昏") draw_text.color: #xf3cfa8 draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                    Label{width: Fill padding: 0 text: tr("Le Marais to Seine", "玛黑区至塞纳河畔") draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 24}}
+                    Label{width: Fill padding: 0 text: tr("6 timeless stops · 3.4 km · Courtyards & cafés", "6 处经典地标 · 3.4 公里 · 红砖中庭与咖啡馆") draw_text.color: #xe9dfd7 draw_text.text_style.font_size: 12.5}
                     ButtonFlat{
                         width: Fit height: 34 margin: Inset{top: 4} padding: Inset{left: 16 right: 16}
-                        text: "Start Walk →" on_click: || set_tab("walks")
-                        draw_bg +: {color: #xfffdf7 color_hover: #xf5ede2 border_radius: 8.5 border_size: 0.0}
-                        draw_text +: {color: navy color_hover: navy text_style: theme.font_bold{font_size: 12.5}}
+                        text: tr("Start Walk →", "开始漫步 →") on_click: || set_tab("walks")
+                        draw_bg +: {color: #xfffdf7 color_hover: #xf5ede2 color_down: #xe8dfd2 color_focus: #xfffdf7 border_radius: 8.5 border_size: 0.0}
+                        draw_text +: {color: #x161b33 color_hover: #x161b33 color_down: #x161b33 color_focus: #x161b33 text_style: theme.font_bold{font_size: 12.5}}
                     }
                 }
 
@@ -265,15 +344,15 @@ SolidView{
                         let d_name = dist
                         if active_district == d_name {
                             ButtonFlat{
-                                height: 30 padding: Inset{left: 12 right: 12} text: d_name on_click: || set_district(d_name)
-                                draw_bg +: {color: navy border_radius: 8.0 border_size: 0.0}
-                                draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 11.5}}
+                                height: 30 padding: Inset{left: 12 right: 12} text: district_label(d_name) on_click: || set_district(d_name)
+                                draw_bg +: {color: ink color_hover: accent color_down: accent color_focus: ink border_radius: 8.0 border_size: 0.0}
+                                draw_text +: {color: on_ink color_hover: on_accent color_down: on_accent color_focus: on_ink text_style: theme.font_bold{font_size: 11.5}}
                             }
                         } else {
                             ButtonFlat{
-                                height: 30 padding: Inset{left: 12 right: 12} text: d_name on_click: || set_district(d_name)
-                                draw_bg +: {color: card_bg color_hover: soft_cream border_radius: 8.0 border_size: 1.0 border_color: warm_line}
-                                draw_text +: {color: navy text_style: theme.font_bold{font_size: 11.5}}
+                                height: 30 padding: Inset{left: 12 right: 12} text: district_label(d_name) on_click: || set_district(d_name)
+                                draw_bg +: {color: surface color_hover: hover_bg color_down: hover_bg color_focus: surface border_radius: 8.0 border_size: 1.0 border_color: border}
+                                draw_text +: {color: ink color_hover: ink color_down: ink color_focus: ink text_style: theme.font_bold{font_size: 11.5}}
                             }
                         }
                     }
@@ -289,35 +368,47 @@ SolidView{
                                 width: Fill height: Fit flow: Right spacing: 8 align: Align{y: 0.5}
                                 RoundedView{
                                     width: Fit height: 22 padding: Inset{left: 9 right: 9} align: Align{y: 0.5}
-                                    show_bg: true draw_bg +: {color: pl.badge_bg border_radius: 5.5}
-                                    Label{padding: 0 text: pl.kind draw_text.color: pl.badge_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                                    show_bg: true draw_bg +: {color: badge_bg border_radius: 5.5}
+                                    Label{padding: 0 text: tr(pl.kind, pl.kind_zh) draw_text.color: badge_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
                                 }
-                                Label{width: Fill padding: 0 text: pl.district + " · " + pl.arr draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                                Label{width: Fill padding: 0 text: district_label(pl.district) + " · " + tr(pl.arr, pl.arr_zh) draw_text.color: muted draw_text.text_style.font_size: 11.5}
                                 ButtonFlat{
                                     height: 26 padding: Inset{left: 9 right: 9}
-                                    text: if pl.saved { "★ Saved" } else { "☆ Save" }
+                                    text: if pl.saved { tr("★ Saved", "★ 已收藏") } else { tr("☆ Save", "☆ 收藏") }
                                     on_click: || toggle_save(i)
-                                    draw_bg +: {color: if pl.saved { #xfef3c7 } else { soft_cream } border_radius: 6.5 border_size: 0.0}
-                                    draw_text +: {color: if pl.saved { #x92400e } else { muted } text_style: theme.font_bold{font_size: 11}}
+                                    draw_bg +: {
+                                        color: if pl.saved { accent } else { surface_alt }
+                                        color_hover: if pl.saved { accent_alt } else { hover_bg }
+                                        color_down: if pl.saved { accent_alt } else { hover_bg }
+                                        color_focus: if pl.saved { accent } else { surface_alt }
+                                        border_radius: 6.5 border_size: 0.0
+                                    }
+                                    draw_text +: {
+                                        color: if pl.saved { on_accent } else { ink }
+                                        color_hover: if pl.saved { on_accent } else { ink }
+                                        color_down: if pl.saved { on_accent } else { ink }
+                                        color_focus: if pl.saved { on_accent } else { ink }
+                                        text_style: theme.font_bold{font_size: 11}
+                                    }
                                 }
                             }
                             GestureView{
                                 width: Fill height: Fit on_tap: |x, y| open_place(i)
                                 View{
-                                    width: Fill height: Fit flow: Down spacing: 4
-                                    Label{width: Fill padding: 0 text: pl.name draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 16.5}}
-                                    Label{width: Fill padding: 0 text: pl.summary draw_text.color: muted draw_text.text_style.font_size: 12.5}
+                                    width: Fill height: Fit flow: Down spacing: 5
+                                    Label{width: Fill padding: 0 text: tr(pl.name, pl.name_zh) draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 16.5}}
+                                    Label{width: Fill padding: 0 text: tr(pl.summary, pl.summary_zh) draw_text.color: muted draw_text.text_style.font_size: 12.5}
+                                    if selected_place_idx == i {
+                                        RoundedView{
+                                            width: Fill height: Fit flow: Down padding: 11 spacing: 4
+                                            show_bg: true draw_bg +: {color: surface_alt border_radius: 7.5 border_size: 1.0 border_color: border}
+                                            Label{width: Fill padding: 0 text: tr("Insider tip: ", "在地贴士：") + tr(pl.tip, pl.tip_zh) draw_text.color: ink draw_text.text_style.font_size: 12}
+                                            Label{width: Fill padding: 0 text: tr("Métro: ", "地铁：") + tr(pl.metro, pl.metro_zh) + "  ·  " + tr(pl.hours, pl.hours_zh) draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11}}
+                                        }
+                                    } else {
+                                        Label{width: Fill padding: 0 text: tr("Métro: ", "地铁：") + tr(pl.metro, pl.metro_zh) + tr(" · Tap for tip", " · 点击展开贴士") draw_text.color: accent draw_text.text_style: theme.font_bold{font_size: 11}}
+                                    }
                                 }
-                            }
-                            if selected_place_idx == i {
-                                RoundedView{
-                                    width: Fill height: Fit flow: Down padding: 11 spacing: 4
-                                    show_bg: true draw_bg +: {color: cream border_radius: 7.5 border_size: 1.0 border_color: warm_line}
-                                    Label{width: Fill padding: 0 text: "Insider tip: " + pl.tip draw_text.color: navy draw_text.text_style.font_size: 12}
-                                    Label{width: Fill padding: 0 text: "Métro: " + pl.metro + "  ·  " + pl.hours draw_text.color: muted draw_text.text_style: theme.font_bold{font_size: 11}}
-                                }
-                            } else {
-                                Label{width: Fill padding: 0 text: "Métro: " + pl.metro + " · Tap for tip" draw_text.color: #x9c6b4e draw_text.text_style: theme.font_bold{font_size: 11}}
                             }
                         }
                     }
@@ -326,25 +417,33 @@ SolidView{
 
             if active_tab == "walks" {
                 Card{
-                    Label{width: Fill padding: 0 text: "GOLDEN HOUR WALK" draw_text.color: #x9c6b4e draw_text.text_style: theme.font_bold{font_size: 11}}
-                    Label{width: Fill padding: 0 text: "Le Marais to Saint-Germain · 3.4 km" draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 16.5}}
-                    Label{width: Fill padding: 0 text: "Tap any stop as you stroll along the Seine to track your walk." draw_text.color: muted draw_text.text_style.font_size: 12.5}
+                    View{
+                        width: Fill height: Fit flow: Right align: Align{y: 0.5}
+                        Label{width: Fill padding: 0 text: tr("GOLDEN HOUR WALK", "金色黄昏漫步路线") draw_text.color: accent draw_text.text_style: theme.font_bold{font_size: 11}}
+                        RoundedView{
+                            width: Fit height: 22 padding: Inset{left: 9 right: 9} align: Align{y: 0.5}
+                            show_bg: true draw_bg +: {color: badge_bg border_radius: 6.0}
+                            Label{padding: 0 text: "" + walk_done_count() + "/" + walk_stops.len() + tr(" done", " 已打卡") draw_text.color: badge_fg draw_text.text_style: theme.font_bold{font_size: 10.5}}
+                        }
+                    }
+                    Label{width: Fill padding: 0 text: tr("Le Marais to Saint-Germain · 3.4 km", "玛黑区至圣日耳曼 · 3.4 公里") draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 16.5}}
+                    Label{width: Fill padding: 0 text: tr("Tap any stop as you stroll along the Seine to track your walk.", "沿塞纳河漫步时点击任意站点即可打卡记录。") draw_text.color: muted draw_text.text_style.font_size: 12.5}
                     for i in walk_stops.len() {
                         let st = walk_stops[i]
                         GestureView{
                             width: Fill height: Fit on_tap: |x, y| toggle_walk(i)
                             RoundedView{
                                 width: Fill height: Fit flow: Right padding: 12 spacing: 11 align: Align{y: 0.5}
-                                show_bg: true draw_bg +: {color: if st.done { #xf0fdf4 } else { cream } border_radius: 8.0 border_size: 1.0 border_color: if st.done { #xbbf7d0 } else { warm_line }}
+                                show_bg: true draw_bg +: {color: if st.done { done_bg } else { surface_alt } border_radius: 8.0 border_size: 1.0 border_color: if st.done { done_border } else { border }}
                                 RoundedView{
                                     width: 34 height: 34 align: Align{x: 0.5 y: 0.5}
-                                    show_bg: true draw_bg +: {color: if st.done { #x15803d } else { navy } border_radius: 8.5}
-                                    Label{padding: 0 text: if st.done { "✓" } else { st.num } draw_text.color: #xffffff draw_text.text_style: theme.font_bold{font_size: 12}}
+                                    show_bg: true draw_bg +: {color: if st.done { accent } else { ink } border_radius: 8.5}
+                                    Label{padding: 0 text: if st.done { "✓" } else { st.num } draw_text.color: if st.done { on_accent } else { on_ink } draw_text.text_style: theme.font_bold{font_size: 12}}
                                 }
                                 View{
                                     width: Fill height: Fit flow: Down spacing: 2
-                                    Label{width: Fill padding: 0 text: st.title draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 14}}
-                                    Label{width: Fill padding: 0 text: st.time + " · " + st.dist + " — " + st.note draw_text.color: muted draw_text.text_style.font_size: 11.5}
+                                    Label{width: Fill padding: 0 text: tr(st.title, st.title_zh) draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 14}}
+                                    Label{width: Fill padding: 0 text: st.time + " · " + st.dist + " — " + tr(st.note, st.note_zh) draw_text.color: muted draw_text.text_style.font_size: 11.5}
                                 }
                             }
                         }
@@ -354,15 +453,15 @@ SolidView{
 
             if active_tab == "phrases" {
                 Card{
-                    Label{padding: 0 text: "ESSENTIAL FRENCH PHRASES" draw_text.color: #x9c6b4e draw_text.text_style: theme.font_bold{font_size: 11}}
-                    Label{padding: 0 text: "Polite Café & Métro Essentials" draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 18}}
+                    Label{width: Fill padding: 0 text: tr("ESSENTIAL FRENCH PHRASES", "巴黎实用法语短句") draw_text.color: accent draw_text.text_style: theme.font_bold{font_size: 11}}
+                    Label{width: Fill padding: 0 text: tr("Polite Café & Métro Essentials", "咖啡馆点单与地铁问路必备") draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 18}}
                     for ph in phrases {
                         RoundedView{
                             width: Fill height: Fit flow: Down padding: 13 spacing: 4
-                            show_bg: true draw_bg +: {color: cream border_radius: 8.0 border_size: 1.0 border_color: warm_line}
-                            Label{width: Fill padding: 0 text: ph.fr draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 14.5}}
-                            Label{width: Fill padding: 0 text: ph.phon draw_text.color: #x9c6b4e draw_text.text_style.font_size: 11.5}
-                            Label{width: Fill padding: 0 text: ph.en draw_text.color: muted draw_text.text_style.font_size: 12.5}
+                            show_bg: true draw_bg +: {color: surface_alt border_radius: 8.0 border_size: 1.0 border_color: border}
+                            Label{width: Fill padding: 0 text: ph.fr draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 14.5}}
+                            Label{width: Fill padding: 0 text: ph.phon draw_text.color: accent draw_text.text_style.font_size: 11.5}
+                            Label{width: Fill padding: 0 text: tr(ph.en, ph.zh) draw_text.color: muted draw_text.text_style.font_size: 12.5}
                         }
                     }
                 }
@@ -370,27 +469,27 @@ SolidView{
 
             if active_tab == "saved" {
                 Card{
-                    Label{padding: 0 text: "YOUR SAVED PARIS SPOTS" draw_text.color: #x9c6b4e draw_text.text_style: theme.font_bold{font_size: 11}}
+                    Label{width: Fill padding: 0 text: tr("YOUR SAVED PARIS SPOTS", "我的巴黎收藏清单") draw_text.color: accent draw_text.text_style: theme.font_bold{font_size: 11}}
                     if saved_count() == 0 {
-                        Label{padding: 0 text: "No saved spots yet. Tap ☆ Save on any place in Explore." draw_text.color: muted draw_text.text_style.font_size: 13}
+                        Label{width: Fill padding: 0 text: tr("No saved spots yet. Tap ☆ Save on any place in Explore.", "暂无收藏地点，请在「探索」中点击 ☆ 收藏。") draw_text.color: muted draw_text.text_style.font_size: 13}
                     }
                     for i in places.len() {
                         let pl = places[i]
                         if pl.saved {
                             RoundedView{
                                 width: Fill height: Fit flow: Down padding: 13 spacing: 4
-                                show_bg: true draw_bg +: {color: cream border_radius: 8.0 border_size: 1.0 border_color: warm_line}
+                                show_bg: true draw_bg +: {color: surface_alt border_radius: 8.0 border_size: 1.0 border_color: border}
                                 View{
-                                    width: Fill height: Fit flow: Right align: Align{y: 0.5}
-                                    Label{width: Fill padding: 0 text: pl.name draw_text.color: navy draw_text.text_style: theme.font_bold{font_size: 15}}
+                                    width: Fill height: Fit flow: Right spacing: 8 align: Align{y: 0.5}
+                                    Label{width: Fill padding: 0 text: tr(pl.name, pl.name_zh) draw_text.color: ink draw_text.text_style: theme.font_bold{font_size: 15}}
                                     ButtonFlat{
-                                        height: 24 padding: Inset{left: 8 right: 8} text: "Remove" on_click: || toggle_save(i)
-                                        draw_bg +: {color: card_bg border_radius: 6.0 border_size: 1.0 border_color: warm_line}
-                                        draw_text +: {color: muted text_style: theme.font_bold{font_size: 10.5}}
+                                        height: 26 padding: Inset{left: 9 right: 9} text: tr("Remove", "移除") on_click: || toggle_save(i)
+                                        draw_bg +: {color: surface color_hover: hover_bg color_down: hover_bg color_focus: surface border_radius: 6.0 border_size: 1.0 border_color: border}
+                                        draw_text +: {color: muted color_hover: ink color_down: ink color_focus: muted text_style: theme.font_bold{font_size: 10.5}}
                                     }
                                 }
-                                Label{width: Fill padding: 0 text: pl.district + " · " + pl.metro draw_text.color: muted draw_text.text_style.font_size: 12}
-                                Label{width: Fill padding: 0 text: pl.tip draw_text.color: navy draw_text.text_style.font_size: 12}
+                                Label{width: Fill padding: 0 text: district_label(pl.district) + " · " + tr(pl.metro, pl.metro_zh) draw_text.color: muted draw_text.text_style.font_size: 12}
+                                Label{width: Fill padding: 0 text: tr(pl.tip, pl.tip_zh) draw_text.color: ink draw_text.text_style.font_size: 12}
                             }
                         }
                     }

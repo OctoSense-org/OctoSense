@@ -324,16 +324,19 @@ impl StudioAppView {
         );
 
         let content_h = (end_y - start_y).max(0.0);
-        let visible_h = (tab_bar_y - 12.0 - body_top).max(1.0);
+        let ai_pill_extra = if crate::system_chat::is_turn_active() && !self.is_project_building(&project.id) {
+            46.0
+        } else {
+            0.0
+        };
+        let visible_h = (tab_bar_y - 12.0 - ai_pill_extra - body_top).max(1.0);
         self.max_scroll = (content_h - visible_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
 
-        // Opaque top safe-area backdrop so scrolling content stays cleanly behind the Studio return bar
-        self.d.solid(
-            cx,
-            rect(screen.pos.x, screen.pos.y, screen.size.x, body_top - screen.pos.y - 2.0),
-            th.canvas,
-        );
+        // Opaque top safe-area backdrop + swallow barrier so scrolled cards never ghost-tap through chrome
+        let top_cover = rect(screen.pos.x, screen.pos.y, screen.size.x, body_top - screen.pos.y - 2.0);
+        self.d.solid(cx, top_cover, th.canvas);
+        self.push_hit(top_cover, HitAction::Swallow);
         self.draw_fullscreen_return_bar(
             cx,
             project,
@@ -347,17 +350,15 @@ impl StudioAppView {
             t,
         );
 
-        // Opaque bottom backdrop + Native 4-Tab App Navigation Bar
-        self.d.solid(
-            cx,
-            rect(
-                screen.pos.x,
-                tab_bar_y - 10.0,
-                screen.size.x,
-                screen.pos.y + screen.size.y - (tab_bar_y - 10.0),
-            ),
-            th.canvas,
+        // Opaque bottom backdrop + swallow barrier + Native 4-Tab App Navigation Bar
+        let bot_cover = rect(
+            screen.pos.x,
+            tab_bar_y - 10.0,
+            screen.size.x,
+            screen.pos.y + screen.size.y - (tab_bar_y - 10.0),
         );
+        self.d.solid(cx, bot_cover, th.canvas);
+        self.push_hit(bot_cover, HitAction::Swallow);
         let bar_r = rect(left, tab_bar_y, content_w, tab_bar_h);
         self.draw_app_tab_bar(cx, bar_r, archetype, &th, false, project.is_chinese());
     }
@@ -455,16 +456,15 @@ impl StudioAppView {
         );
 
         let content_h = (end_y - start_y).max(0.0);
-        let visible_h = (tab_bar_y - 12.0 - body_top).max(1.0);
+        let ai_pill_extra = if crate::system_chat::is_turn_active() { 46.0 } else { 0.0 };
+        let visible_h = (tab_bar_y - 12.0 - ai_pill_extra - body_top).max(1.0);
         self.max_scroll = (content_h - visible_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
 
-        // Opaque top bar: `< Templates` + live 5-style switcher + `中/EN` toggle
-        self.d.solid(
-            cx,
-            rect(screen.pos.x, screen.pos.y, screen.size.x, body_top - screen.pos.y - 2.0),
-            th.canvas,
-        );
+        // Opaque top bar + swallow barrier: `< Templates` + live 5-style switcher + `中/EN` toggle
+        let top_cover = rect(screen.pos.x, screen.pos.y, screen.size.x, body_top - screen.pos.y - 2.0);
+        self.d.solid(cx, top_cover, th.canvas);
+        self.push_hit(top_cover, HitAction::Swallow);
         self.draw_template_preview_top_bar(
             cx,
             left,
@@ -479,36 +479,32 @@ impl StudioAppView {
         );
 
         // App's own 4-Tab Navigation Bar sits cleanly ABOVE Studio's docked Creation Chrome
-        self.d.solid(
-            cx,
-            rect(
-                screen.pos.x,
-                tab_bar_y - 8.0,
-                screen.size.x,
-                cta_bar_y - (tab_bar_y - 8.0),
-            ),
-            th.canvas,
+        let tab_cover = rect(
+            screen.pos.x,
+            tab_bar_y - 8.0,
+            screen.size.x,
+            cta_bar_y - (tab_bar_y - 8.0),
         );
+        self.d.solid(cx, tab_cover, th.canvas);
+        self.push_hit(tab_cover, HitAction::Swallow);
         let bar_r = rect(left, tab_bar_y, content_w, tab_bar_h);
         self.draw_app_tab_bar(cx, bar_r, archetype, &th, false, zh);
 
         // Distinct Studio Creation Dock pinned at the bottom edge (clearly separate from app tabs!)
-        self.d.solid(
-            cx,
-            rect(
-                screen.pos.x,
-                cta_bar_y - 4.0,
-                screen.size.x,
-                screen.pos.y + screen.size.y - (cta_bar_y - 4.0),
-            ),
-            rgb(0x0B, 0x11, 0x20),
+        let dock_cover = rect(
+            screen.pos.x,
+            cta_bar_y - 4.0,
+            screen.size.x,
+            screen.pos.y + screen.size.y - (cta_bar_y - 4.0),
         );
+        self.d.solid(cx, dock_cover, rgb(0x0B, 0x11, 0x20));
+        self.push_hit(dock_cover, HitAction::Swallow);
         self.d.solid(
             cx,
             rect(screen.pos.x, cta_bar_y - 4.0, screen.size.x, 1.0),
             alpha(rgb(0x38, 0xBD, 0xF8), 0.35),
         );
-        self.draw_template_creation_bar(cx, left, cta_bar_y, content_w, cta_bar_h, &th, t);
+        self.draw_template_creation_bar(cx, left, cta_bar_y, tab_bar_y, content_w, cta_bar_h, &th, t);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -610,6 +606,7 @@ impl StudioAppView {
         cx: &mut Cx2d,
         x: f64,
         y: f64,
+        tab_bar_y: f64,
         w: f64,
         h: f64,
         _th: &PreviewTheme,
@@ -691,17 +688,19 @@ impl StudioAppView {
 
         let vr = rect(x, row_y, voice_w, row_h);
         if recording {
-            let hint_r = rect(x, y - 34.0, w, 26.0);
-            self.d.rounded(cx, hint_r, 13.0, alpha(rgb(0x0F, 0x17, 0x2A), 0.94));
+            // Place voice hint cleanly ABOVE the 4-tab bar so it never occludes app tabs!
+            let hint_r = rect(x, tab_bar_y - 36.0, w, 28.0);
+            self.d.rounded(cx, hint_r, 14.0, alpha(rgb(0x0F, 0x17, 0x2A), 0.94));
             self.d.label_elided(
                 cx,
-                rect(hint_r.pos.x + 12.0, hint_r.pos.y, (hint_r.size.x - 24.0).max(80.0), 26.0),
+                rect(hint_r.pos.x + 12.0, hint_r.pos.y, (hint_r.size.x - 24.0).max(80.0), 28.0),
                 true,
                 11.0,
                 rgb(0xF8, 0xFA, 0xFC),
                 HAlign::Center,
                 "Listening \u{00b7} Say \"Make a Tokyo food app\" / \u{201c}\u{7528}\u{8fd9}\u{4e2a}\u{6a21}\u{7248}\u{505a}\u{4e00}\u{4e2a}xxx app\u{201d}",
             );
+            self.push_hit(hint_r, HitAction::Swallow);
 
             self.d.rounded(cx, vr, 16.0, rgb(0xEF, 0x44, 0x44));
             let level = match &snap {
@@ -810,29 +809,51 @@ impl StudioAppView {
         } else {
             "\u{2039} Studio"
         };
-        let back_w = 108.0;
+        let back_w = 96.0;
         let back_r = rect(x, y + 2.0, back_w, h - 4.0);
         self.draw_card_box(cx, back_r, 18.0, pill_bg, th.border, false);
-        self.d.label(cx, back_r, true, 12.0, pill_fg, HAlign::Center, back_lbl);
+        self.d.label_elided(cx, rect(back_r.pos.x + 6.0, back_r.pos.y, back_w - 12.0, back_r.size.y), true, 11.5, pill_fg, HAlign::Center, back_lbl);
         self.push_hit(back_r, HitAction::ExitFullScreenToTemplates);
 
-        // Far right: `Edit` + compact green `Run ▶`
-        let edit_w = 54.0;
+        // Far right: `Edit` + compact green `Run ▶` + compact `中` locale toggle
+        let edit_w = 48.0;
         let edit_r = rect(x + w - edit_w, y + 2.0, edit_w, h - 4.0);
         self.draw_card_box(cx, edit_r, 18.0, th.accent_a, th.accent_a, false);
         self.d.label(cx, edit_r, true, 11.5, th.on_accent(), HAlign::Center, "Edit");
         self.push_hit(edit_r, HitAction::ExitFullScreenToEditor);
 
-        let run_w = 58.0;
-        let run_r = rect(edit_r.pos.x - run_w - 5.0, y + 2.0, run_w, h - 4.0);
+        let run_w = 54.0;
+        let run_r = rect(edit_r.pos.x - run_w - 4.0, y + 2.0, run_w, h - 4.0);
         self.draw_grad_pill(cx, run_r, 18.0, rgb(0x10, 0xB9, 0x81), rgb(0x05, 0x96, 0x69));
         self.d.label(cx, run_r, true, 11.0, rgb(0xFF, 0xFF, 0xFF), HAlign::Center, "Run \u{25b6}");
         self.push_hit(run_r, HitAction::InstallToHome);
 
+        let zh = project.is_chinese();
+        let loc_w = 34.0;
+        let loc_r = rect(run_r.pos.x - loc_w - 4.0, y + 2.0, loc_w, h - 4.0);
+        self.draw_card_box(
+            cx,
+            loc_r,
+            18.0,
+            if zh { th.accent_a } else { th.card_fill() },
+            if zh { th.accent_a } else { th.border },
+            zh,
+        );
+        self.d.label(
+            cx,
+            loc_r,
+            true,
+            10.5,
+            if zh { th.on_accent() } else { th.ink },
+            HAlign::Center,
+            if zh { "\u{4e2d}" } else { "EN" },
+        );
+        self.push_hit(loc_r, HitAction::PolishChip("中文 / EN"));
+
         // Center: Live animated pulsing AI Building pill while AI builds this project, else UX Style switcher!
         let variants = templates::styles_for_template(archetype);
-        let mid_x = back_r.pos.x + back_w + 6.0;
-        let mid_w = (run_r.pos.x - mid_x - 6.0).max(56.0);
+        let mid_x = back_r.pos.x + back_w + 5.0;
+        let mid_w = (loc_r.pos.x - mid_x - 5.0).max(52.0);
         let mid_r = rect(mid_x, y + 2.0, mid_w, h - 4.0);
         if self.is_project_building(&project.id) {
             let secs = self
@@ -953,7 +974,7 @@ impl StudioAppView {
         let px = px + self.page_slide_dx();
         // If user drilled into a detail page, render that detail page cleanly with `< Back`.
         if let Some(detail_idx) = self.preview_detail {
-            return self.draw_preview_detail_page(cx, archetype, th, detail_idx, px, py, pw, fullscreen, zh);
+            return self.draw_preview_detail_page(cx, project, archetype, th, detail_idx, px, py, pw, fullscreen, zh);
         }
 
         let tab = self.preview_tab.min(3);
@@ -1063,16 +1084,25 @@ impl StudioAppView {
             return self.draw_tab0_fullscreen_extension(cx, archetype, th, px, base_end + 10.0, pw, zh);
         }
 
-        // Tabs 1..=3: Genuine multi-page app screens with rich fake data & drill-down links!
+        // Tabs 1..=3: Anchor custom `project.title` cleanly at the top so renamed apps stay branded on every tab!
+        let mut page_y = py;
+        if self.rect_visible(page_y, 24.0) {
+            let tab_lbl = preview_tabs_for_locale(archetype, zh)[tab];
+            self.d.label_elided(cx, rect(px, page_y, (pw - 76.0).max(80.0), 20.0), true, 15.0, th.ink, HAlign::Left, &project.title);
+            self.d.label(cx, rect(px + pw - 72.0, page_y + 2.0, 72.0, 16.0), true, 10.0, th.accent_a, HAlign::Right, tab_lbl);
+        }
+        page_y += 26.0;
+
+        // Genuine multi-page app screens with rich fake data & drill-down links!
         match archetype {
-            "wanderatlas" => self.draw_wanderatlas_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            "skypulse" => self.draw_skypulse_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            "parislumiere" => self.draw_parislumiere_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            "pulsewire" => self.draw_pulsewire_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            "habit_grid" => self.draw_habit_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            "pocket_ledger" => self.draw_ledger_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            "focus_timer" => self.draw_focus_page(cx, th, tab, px, py, pw, fullscreen, zh),
-            _ => self.draw_auraflow_page(cx, th, tab, px, py, pw, fullscreen, t, zh),
+            "wanderatlas" => self.draw_wanderatlas_page(cx, th, tab, px, page_y, pw, fullscreen, zh),
+            "skypulse" => self.draw_skypulse_page(cx, th, tab, px, page_y, pw, fullscreen, zh),
+            "parislumiere" => self.draw_parislumiere_page(cx, th, tab, px, page_y, pw, fullscreen, zh),
+            "pulsewire" => self.draw_pulsewire_page(cx, th, tab, px, page_y, pw, fullscreen, zh),
+            "habit_grid" => self.draw_habit_page(cx, th, tab, px, page_y, pw, fullscreen, zh),
+            "pocket_ledger" => self.draw_ledger_page(cx, th, tab, px, page_y, pw, fullscreen, zh),
+            "focus_timer" => self.draw_focus_page(cx, th, tab, px, page_y, pw, fullscreen, zh),
+            _ => self.draw_auraflow_page(cx, th, tab, px, page_y, pw, fullscreen, t, zh),
         }
     }
 
@@ -1261,7 +1291,7 @@ impl StudioAppView {
                 self.d.label_elided(cx, rect(px + 12.0, py + 26.0, pw - 38.0, 20.0), true, 13.5, th.ink, HAlign::Left, title);
                 self.d.label_elided(cx, rect(px + 12.0, py + 48.0, pw - 38.0, 16.0), false, 11.0, th.muted, HAlign::Left, sub);
                 self.d.label(cx, rect(px + pw - 26.0, py + 26.0, 16.0, 20.0), true, 15.0, th.muted, HAlign::Right, "\u{203a}");
-                self.push_hit(cr, HitAction::OpenPreviewDetail(idx));
+                self.push_hit(cr, HitAction::OpenPreviewDetail(200 + idx));
             }
             py += h + 10.0;
         }
@@ -1381,7 +1411,7 @@ impl StudioAppView {
                         self.d.label(cx, rect(px + pw - 66.0, py + 9.0, 56.0, 15.0), true, 9.5, th.muted, HAlign::Right, tag);
                         self.d.label_elided(cx, rect(px + 40.0, py + 25.0, pw - 62.0, 18.0), true, 13.0, th.ink, HAlign::Left, title);
                         self.d.label_elided(cx, rect(px + 40.0, py + 43.0, pw - 62.0, 15.0), false, 10.5, th.muted, HAlign::Left, note);
-                        self.push_hit(rect(px + 38.0, py, pw - 38.0, h), HitAction::OpenPreviewDetail(i));
+                        self.push_hit(rect(px + 38.0, py, pw - 38.0, h), HitAction::OpenPreviewDetail(100 + trip_idx * 10 + i));
                     }
                     py += h + 8.0;
                 }
@@ -1469,13 +1499,44 @@ impl StudioAppView {
                 if self.rect_visible(py, fx_h) {
                     let fxr = rect(px, py, pw, fx_h);
                     self.draw_themed_card(cx, fxr, th, true);
-                    let (pair, conv, rate) = match trip_idx {
-                        1 => ("USD \u{2192} EUR", format!("\u{20ac}{:.2}", amt as f64 * 0.924), if zh { "离线参考汇率  \u{00b7}  1 USD = 0.924 EUR" } else { "1 USD = 0.924 EUR  \u{00b7}  ECB Offline" }),
-                        2 => ("USD \u{2192} ISK", format!("kr {}", (amt as f64 * 136.8).round() as u32), if zh { "离线参考汇率  \u{00b7}  1 USD = 136.8 ISK" } else { "1 USD = 136.8 ISK  \u{00b7}  ECB Offline" }),
-                        _ => ("USD \u{2192} JPY", format!("\u{00a5}{}", (amt as f64 * 149.8).round() as u32), if zh { "离线参考汇率  \u{00b7}  1 USD = 149.8 JPY" } else { "1 USD = 149.8 JPY  \u{00b7}  ECB Offline" }),
+                    let (pair, eq, rate) = if zh {
+                        match trip_idx {
+                            1 => (
+                                "CNY \u{2192} EUR",
+                                format!("\u{00a5}{amt}  =  \u{20ac}{:.2}", amt as f64 * 0.128),
+                                "离线参考汇率  \u{00b7}  1 CNY = 0.128 EUR",
+                            ),
+                            2 => (
+                                "CNY \u{2192} ISK",
+                                format!("\u{00a5}{amt}  =  kr {}", (amt as f64 * 19.2).round() as u32),
+                                "离线参考汇率  \u{00b7}  1 CNY = 19.2 ISK",
+                            ),
+                            _ => (
+                                "CNY \u{2192} JPY",
+                                format!("\u{00a5}{amt}  =  JP\u{00a5}{}", (amt as f64 * 21.2).round() as u32),
+                                "离线参考汇率  \u{00b7}  1 CNY = 21.2 JPY",
+                            ),
+                        }
+                    } else {
+                        match trip_idx {
+                            1 => (
+                                "USD \u{2192} EUR",
+                                format!("${amt}  =  \u{20ac}{:.2}", amt as f64 * 0.924),
+                                "1 USD = 0.924 EUR  \u{00b7}  Offline Reference",
+                            ),
+                            2 => (
+                                "USD \u{2192} ISK",
+                                format!("${amt}  =  kr {}", (amt as f64 * 136.8).round() as u32),
+                                "1 USD = 136.8 ISK  \u{00b7}  Offline Reference",
+                            ),
+                            _ => (
+                                "USD \u{2192} JPY",
+                                format!("${amt}  =  \u{00a5}{}", (amt as f64 * 149.8).round() as u32),
+                                "1 USD = 149.8 JPY  \u{00b7}  Offline Reference",
+                            ),
+                        }
                     };
                     self.d.label(cx, rect(px + 12.0, py + 10.0, pw - 24.0, 15.0), true, 10.0, th.accent_a, HAlign::Left, pair);
-                    let eq = format!("${amt}  =  {conv}");
                     self.d.label(cx, rect(px + 12.0, py + 30.0, pw - 24.0, 28.0), true, 22.0, th.ink, HAlign::Left, &eq);
                     self.d.label(cx, rect(px + 12.0, py + 64.0, pw - 24.0, 16.0), false, 10.5, th.muted, HAlign::Left, rate);
                 }
@@ -1846,7 +1907,7 @@ impl StudioAppView {
                         self.d.label(cx, rect(mx + 10.0, my + 8.0, hw - 20.0, 14.0), true, 9.0, th.accent_a, HAlign::Left, k);
                         self.d.label(cx, rect(mx + 10.0, my + 24.0, hw - 20.0, 24.0), true, 18.0, th.ink, HAlign::Left, val);
                         self.d.label_elided(cx, rect(mx + 10.0, my + 52.0, hw - 20.0, 14.0), false, 9.5, th.muted, HAlign::Left, sub);
-                        self.push_hit(mr, HitAction::OpenPreviewDetail(i));
+                        self.push_hit(mr, HitAction::OpenPreviewDetail(100 + i));
                     }
                 }
                 py += ((limit.div_ceil(2)) as f64) * (mh + 8.0) + 6.0;
@@ -1968,7 +2029,7 @@ impl StudioAppView {
                         self.d.label_elided(cx, rect(px + 46.0, py + 9.0, pw - 74.0, 18.0), true, 13.0, th.ink, HAlign::Left, title);
                         self.d.label_elided(cx, rect(px + 46.0, py + 28.0, pw - 74.0, 15.0), false, 10.5, th.muted, HAlign::Left, sub);
                         self.d.label(cx, rect(px + pw - 22.0, py + 15.0, 14.0, 20.0), true, 14.0, th.muted, HAlign::Right, "\u{203a}");
-                        self.push_hit(rect(px + 42.0, py, pw - 42.0, h), HitAction::OpenPreviewDetail(i));
+                        self.push_hit(rect(px + 42.0, py, pw - 42.0, h), HitAction::OpenPreviewDetail(100 + i));
                     }
                     py += h + 7.0;
                 }
@@ -2062,11 +2123,19 @@ impl StudioAppView {
                 }
                 py += 20.0;
 
-                let lines = [
-                    ("M1", "Louvre \u{00b7} Marais \u{00b7} Champs-\u{00c9}lys\u{00e9}es", rgb(0xF5, 0x9E, 0x0B)),
-                    ("M4", "St-Germain \u{00b7} Od\u{00e9}on \u{00b7} Montparnasse", rgb(0x93, 0x33, 0xEA)),
-                    ("M6", "Bir-Hakeim Eiffel View \u{00b7} Trocad\u{00e9}ro", rgb(0x10, 0xB9, 0x81)),
-                ];
+                let lines = if zh {
+                    [
+                        ("M1", "卢浮宫 \u{00b7} 玛黑区 \u{00b7} 香榭丽舍大道", rgb(0xF5, 0x9E, 0x0B)),
+                        ("M4", "圣日耳曼 \u{00b7} 奥德翁 \u{00b7} 蒙帕纳斯", rgb(0x93, 0x33, 0xEA)),
+                        ("M6", "比尔哈克姆铁塔观景 \u{00b7} 夏乐宫", rgb(0x10, 0xB9, 0x81)),
+                    ]
+                } else {
+                    [
+                        ("M1", "Louvre \u{00b7} Marais \u{00b7} Champs-\u{00c9}lys\u{00e9}es", rgb(0xF5, 0x9E, 0x0B)),
+                        ("M4", "St-Germain \u{00b7} Od\u{00e9}on \u{00b7} Montparnasse", rgb(0x93, 0x33, 0xEA)),
+                        ("M6", "Bir-Hakeim Eiffel View \u{00b7} Trocad\u{00e9}ro", rgb(0x10, 0xB9, 0x81)),
+                    ]
+                };
                 let limit = if fullscreen { 3 } else { 2 };
                 for (code, route, col) in lines.iter().take(limit) {
                     let h = 40.0;
@@ -2573,6 +2642,7 @@ impl StudioAppView {
     fn draw_preview_detail_page(
         &mut self,
         cx: &mut Cx2d,
+        _project: &StudioProject,
         archetype: &str,
         th: &PreviewTheme,
         detail_idx: usize,
@@ -2582,6 +2652,7 @@ impl StudioAppView {
         fullscreen: bool,
         zh: bool,
     ) -> f64 {
+        let is_template_preview = matches!(self.screen, Screen::TemplatePreview { .. });
         // Detail page back bar (`< Back` / `< 返回`)
         let back_r = rect(px, py, 86.0, 28.0);
         self.draw_themed_pill(
@@ -2593,7 +2664,7 @@ impl StudioAppView {
             11.5,
         );
         self.push_hit(back_r, HitAction::ClosePreviewDetail);
-        let bit = (detail_idx.min(7) + 24) as u32;
+        let bit = ((detail_idx % 8) + 24) as u32;
         let saved = self.is_checked(bit);
         let save_r = rect(px + pw - 88.0, py, 88.0, 28.0);
         self.draw_themed_pill(
@@ -2614,8 +2685,18 @@ impl StudioAppView {
         py += 36.0;
 
         let (eyebrow, title, subtitle, meta_a, meta_b, p1, p2, p3) = match archetype {
-            "wanderatlas" if zh => match detail_idx % 3 {
-                1 => (
+            "wanderatlas" if zh => match detail_idx {
+                200 => (
+                    "电子登机牌  \u{00b7}  ANA NH007",
+                    "旧金山 SFO \u{2192} 关西 KIX",
+                    "G9 登机口  \u{00b7}  座位 14A（靠窗）",
+                    "登机时间 11:25",
+                    "状态：准点起飞",
+                    "国际航站楼 G 区安检后左转步行 4 分钟即达 G9 登机口。",
+                    "含 2 件托运行李额度与靠窗餐食预约，离线二维码已缓存至本机。",
+                    "抵达关西机场后可直接在 JR 绿色窗口兑换关西周游卡。",
+                ),
+                201 => (
                     "旅馆预订确认  \u{00b7}  #KY-8842",
                     "虹夕诺雅 京都岚山",
                     "岚山桂川河畔  \u{00b7}  15:00 入住",
@@ -2625,8 +2706,152 @@ impl StudioAppView {
                     "包含晚间 20:30 桧木风吕预约与清晨古寺晨钟冥想体验。",
                     "离线路线、门禁密码与前台电话已加密保存在本机，无网亦可查看。",
                 ),
-                2 => (
+                202 => (
                     "晚餐预约  \u{00b7}  19:30",
+                    "先斗町割烹怀石料理",
+                    "京都先斗町通  \u{00b7}  2 位客人",
+                    "吧台 4-5 号席位",
+                    "秋季 7 道式会席",
+                    "当季松茸清汤、备长炭烤香鱼与宇治抹茶和果子。",
+                    "从四条河原町站 1A 出口沿灯笼小巷向北步行 6 分钟即可抵达。",
+                    "点击右上角收藏，可将此预约卡片置顶至行程总览页。",
+                ),
+                110..=114 => match detail_idx - 110 {
+                    1 => (
+                        "阿马尔菲第 1 天  \u{00b7}  12:30",
+                        "拉韦洛柠檬露台午餐",
+                        "意大利阿马尔菲山城  \u{00b7}  悬崖海景露台",
+                        "招牌：手工柠檬意面",
+                        "已预约靠栏杆位",
+                        "坐拥第勒尼安海 180 度全景，推荐尝试现刨阿马尔菲柠檬皮意面。",
+                        "午后可顺道步行 6 分钟前往鲁菲洛别墅花园欣赏海岸双穹顶。",
+                        "下一站：辛布隆别墅无穷露台（步行 10 分钟）。",
+                    ),
+                    2 => (
+                        "阿马尔菲第 1 天  \u{00b7}  15:30",
+                        "辛布隆别墅花园",
+                        "拉韦洛高地  \u{00b7}  无穷露台",
+                        "开放至 19:00",
+                        "门票：\u{20ac}10",
+                        "穿过玫瑰长廊直达悬崖尽头的古典石像露台，视野绝佳。",
+                        "下午四点阳光柔和，最适合拍摄地中海海天一色全景。",
+                        "游览结束后可乘巴士或沿阶梯下行返回阿马尔菲码头。",
+                    ),
+                    3 => (
+                        "阿马尔菲第 1 天  \u{00b7}  18:15",
+                        "波西塔诺日落渡船",
+                        "阿马尔菲码头 \u{2192} 波西塔诺海滩",
+                        "航程 25 分钟",
+                        "建议坐右侧甲板",
+                        "从海面仰望层层叠叠的彩色悬崖小屋，避开盘山公路拥堵。",
+                        "日落时分海风微凉，建议备一件轻薄针织外套。",
+                        "抵达码头后步行 3 分钟即可到达海滨餐厅。",
+                    ),
+                    4 => (
+                        "阿马尔菲第 1 天  \u{00b7}  20:00",
+                        "海滨炭烤海鲜晚餐",
+                        "波西塔诺海滩  \u{00b7}  2 位海景席",
+                        "当日现捕海鲈鱼",
+                        "当地白葡萄酒搭配",
+                        "现烤地中海鲜鱼配柠檬橄榄油，佐冰镇坎帕尼亚白葡萄酒。",
+                        "餐后可沿灯火点点的沙滩步道慢行返回酒店。",
+                        "所有预约信息均已离线保存，海湾信号弱也不影响出示。",
+                    ),
+                    _ => (
+                        "阿马尔菲第 1 天  \u{00b7}  08:15",
+                        "众神之路悬崖徒步",
+                        "博梅拉诺 \u{2192} 诺切莱  \u{00b7}  约 7.8 公里",
+                        "建议徒步 3 小时",
+                        "难度：中等轻徒步",
+                        "清晨从博梅拉诺广场出发，全程顺坡俯瞰波西塔诺与卡普里岛。",
+                        "沿途有山泉补水点，建议穿防滑运动鞋并携带 1L 饮用水。",
+                        "抵达诺切莱后可品尝山崖现榨柠檬冰沙并乘接驳车下山。",
+                    ),
+                },
+                120..=124 => match detail_idx - 120 {
+                    1 => (
+                        "冰岛第 3 天  \u{00b7}  11:45",
+                        "维克镇黑沙滩烘焙屋",
+                        "冰岛南部一号公路  \u{00b7}  维克镇中心",
+                        "暖心羊肉浓汤",
+                        "现烤火山黑麦面包",
+                        "结束早间瀑布徒步后在这里喝一碗热腾腾的冰岛传统羊肉汤。",
+                        "店外即可远眺雷尼斯德兰格海蚀柱与大西洋白浪。",
+                        "下一站：沿 1 号公路向东驾车前往杰古沙龙冰河湖。",
+                    ),
+                    2 => (
+                        "冰岛第 3 天  \u{00b7}  14:30",
+                        "杰古沙龙冰河湖",
+                        "瓦特纳冰川南缘  \u{00b7}  蓝色浮冰泻湖",
+                        "气温约 2\u{00b0}C",
+                        "偶遇野生海豹群",
+                        "千年冰川崩落形成的深蓝浮冰静静漂向大西洋入海口。",
+                        "沿湖岸西侧步道人少景阔，适合拍摄冰川倒影。",
+                        "步行穿过公路桥 5 分钟即达钻石沙滩。",
+                    ),
+                    3 => (
+                        "冰岛第 3 天  \u{00b7}  17:00",
+                        "钻石沙滩日落漫步",
+                        "布雷扎梅尔库尔黑沙滩  \u{00b7}  黄金时刻",
+                        "海浪冲刷晶莹冰块",
+                        "注意防滑与海浪",
+                        "夕阳将散落在玄武岩黑沙上的透明冰块映照得如钻石般璀璨。",
+                        "拍摄低机位特写时请注意观察涌浪，切勿背对大海。",
+                        "日落后返回营地整备三脚架，准备晚间极光观测。",
+                    ),
+                    4 => (
+                        "冰岛第 3 天  \u{00b7}  22:30",
+                        "极光观测高地",
+                        "一号公路无光害观景台  \u{00b7}  KP-5 活跃",
+                        "晴空率 88%",
+                        "建议曝光 6–10 秒",
+                        "当前地磁指数达 KP-5，北方地平线上方极光带清晰可见。",
+                        "请携带防风羽绒服、热饮保温杯与三脚架，避免车灯直射。",
+                        "离线地图已标注返回酒店的安全会车点。",
+                    ),
+                    _ => (
+                        "冰岛第 3 天  \u{00b7}  08:30",
+                        "斯科加瀑布上方步道",
+                        "冰岛南岸  \u{00b7}  60 米高巨幅瀑布",
+                        "527 级观景台阶",
+                        "峡谷 20 座瀑布群",
+                        "登上瀑布顶端继续沿河流向内陆徒步 2 公里，一路穿过峡谷瀑布。",
+                        "靠近水雾区地面湿滑，建议穿防水冲锋衣与防水徒步鞋。",
+                        "下一站：维克镇黑沙滩烘焙屋热午餐。",
+                    ),
+                },
+                101 => (
+                    "京都第 2 天  \u{00b7}  10:30",
+                    "天龙寺曹源池庭园",
+                    "京都岚山  \u{00b7}  世界文化遗产",
+                    "门票：\u{00a5}500",
+                    "建议游览 60 分钟",
+                    "借景岚山与龟山的回游式池泉庭园，四季红叶与青松相映成趣。",
+                    "推荐脱鞋进入大方丈木质回廊静坐，俯瞰曹源池全貌。",
+                    "由北门出园即无缝衔接竹林小径。",
+                ),
+                102 => (
+                    "京都第 2 天  \u{00b7}  13:15",
+                    "锦市场地道美食巡礼",
+                    "京都市中心  \u{00b7}  四百米百年拱廊",
+                    "京都厨房",
+                    "建议备少量现金",
+                    "推荐现烤宇治抹茶团子、京风玉子烧与鲜豆皮刺身。",
+                    "礼仪提示：请站在摊位指定区域内享用食物，切勿边走边吃。",
+                    "步行 12 分钟可前往鸭川沿岸散步消食。",
+                ),
+                103 => (
+                    "京都第 2 天  \u{00b7}  16:45",
+                    "清水寺悬空舞台日落",
+                    "京都东山区  \u{00b7}  国宝级木构舞台",
+                    "日落视野绝佳",
+                    "沿二年坂三年坂上行",
+                    "139 根巨木榫卯架起的清水舞台在晚霞中俯瞰整座京都盆地。",
+                    "下山时经过石塀小路，傍晚灯光亮起格外静谧雅致。",
+                    "下一站：19:30 先斗町割烹怀石晚餐。",
+                ),
+                104 => (
+                    "京都第 2 天  \u{00b7}  19:30",
                     "先斗町割烹怀石料理",
                     "京都先斗町通  \u{00b7}  2 位客人",
                     "吧台 4-5 号席位",
@@ -2646,82 +2871,18 @@ impl StudioAppView {
                     "下一站：天龙寺枯山水庭园（步行 4 分钟）。已备好交通西瓜卡。",
                 ),
             },
-            "skypulse" if zh => (
-                "逐日气象详情",
-                if detail_idx == 3 { "周二  \u{00b7}  沿海阵雨" } else { "今天  \u{00b7}  晴朗微风" },
-                "最高 22\u{00b0}C  \u{00b7}  最低 13\u{00b0}C  \u{00b7}  AQI 24 优",
-                "西北风 14 节（阵风 21）",
-                "黄金时刻 16:14  \u{00b7}  紫外线 6",
-                "上午（08\u{2013}12时）：15\u{00b0}C 升至 19\u{00b0}C，沿海轻雾于 10 点前完全消散。",
-                "午后（12\u{2013}17时）：15 点前后达峰值 22\u{00b0}C，海湾能见度极佳。",
-                "傍晚（17\u{2013}22时）：日落后微凉至 15\u{00b0}C，外出建议备一件轻薄防风外套。",
-            ),
-            "parislumiere" if zh => match detail_idx % 3 {
-                1 => (
-                    "左岸传奇咖啡馆  \u{00b7}  巴黎六区",
-                    "花神咖啡馆 Caf\u{00e9} de Flore",
-                    "圣日耳曼大道 172 号  \u{00b7}  M4 Od\u{00e9}on",
-                    "每日 07:30 \u{2013} 01:30",
-                    "推荐：奶泡咖啡 + 黄油烤面包",
-                    "建议 08:45 前落座转角藤椅露台，享受清晨宁静的圣日耳曼街景。",
-                    "二层保留 1887 年经典红色皮椅与装饰艺术风格镜面内饰。",
-                    "步行 3 分钟即达塞纳街画廊，向南 7 分钟可至卢森堡公园。",
+            "wanderatlas" => match detail_idx {
+                200 => (
+                    "BOARDING PASS  \u{00b7}  ANA NH007",
+                    "San Francisco SFO \u{2192} Osaka KIX",
+                    "Gate G9  \u{00b7}  Seat 14A (Window)",
+                    "Boarding 11:25 AM",
+                    "Status: On Time",
+                    "Proceed through International Terminal G security and turn left — 4-minute walk to Gate G9.",
+                    "Includes 2 checked bags and Japanese meal selection; offline barcode cached locally.",
+                    "Exchange your JR Kansai Pass at the green JR ticket office upon landing at KIX.",
                 ),
-                2 => (
-                    "雕塑花园  \u{00b7}  巴黎七区",
-                    "罗丹美术馆与毕洪宅邸",
-                    "瓦雷纳街 77 号  \u{00b7}  M13 Varenne",
-                    "周二至周日 10:00\u{2013}18:30",
-                    "花园门票：\u{20ac}14",
-                    "三公顷法式玫瑰园林中陈列着《思想者》与《地狱之门》等传世青铜雕塑。",
-                    "参观宅邸前可在栗树掩映的露天花园咖啡座小憩片刻。",
-                    "南侧倒影池可直接远眺荣军院金色穹顶。",
-                ),
-                _ => (
-                    "百年广场瑰宝  \u{00b7}  玛黑区",
-                    "孚日广场 Place des Vosges",
-                    "巴黎四区  \u{00b7}  M1 Saint-Paul",
-                    "建于 1605\u{2013}1612 年",
-                    "拱廊画廊  \u{00b7}  雨果故居",
-                    "巴黎最古老的规划广场，红砖立面、石板屋顶与拱形回廊对称雅致。",
-                    "逛完北侧独立画廊后，可在中央菩提树草坪享受阳光。",
-                    "贴士：傍晚可在拱廊下的 Carette 品尝招牌热巧克力与马卡龙。",
-                ),
-            },
-            "pulsewire" if zh => match detail_idx % 3 {
-                1 => (
-                    "RUST 与 WASM 深度解读  \u{00b7}  318 赞",
-                    "Rust 1.97 大幅提速 Wasm 组件构建",
-                    "blog.rust-lang.org  \u{00b7}  5 分钟阅读  \u{00b7}  142 条讨论",
-                    "链接耗时下降 38%",
-                    "零拷贝组件接口",
-                    "核心信号：并行接口降级与增量组件链接让二次构建降至 900 毫秒以内。",
-                    "工程价值：沙盒移动插件加载小于 12 毫秒，严格权限隔离且无卡顿。",
-                    "社区反馈：从脚本桥接迁移的团队冷启动内存占用降低了 6 倍。",
-                ),
-                2 => (
-                    "芯片与图形架构  \u{00b7}  245 赞",
-                    "移动 GPU 片上缓存编译器揭秘",
-                    "chipsandcheese.com  \u{00b7}  6 分钟阅读  \u{00b7}  98 条讨论",
-                    "片上带宽提升 4 倍",
-                    "120Hz 低功耗渲染",
-                    "核心信号：消除多余离片缓冲拷贝可让数据常驻片上内存，稳跑 120Hz。",
-                    "渲染工艺：以平滑代数衰减替代重型函数，大幅提升手机持续续航与温控。",
-                    "社区反馈：事件驱动零帧空闲机制让旗舰机持续流畅且不发烫。",
-                ),
-                _ => (
-                    "端侧 AI 深度早报  \u{00b7}  482 赞",
-                    "开源推理模型端侧速度突破 120 tok/s",
-                    "arxiv.org  \u{00b7}  4 分钟阅读  \u{00b7}  219 条讨论",
-                    "吞吐量 120 tok/s",
-                    "手机 NPU 功耗 3.8W",
-                    "核心信号：4-bit 分组量化结合投机解码草稿头，让离线实时推理成为现实。",
-                    "架构亮点：共享上下文缓存压缩使 32K 上下文仅占 1.4 GB 内存。",
-                    "社区反馈：端侧语音直接生成应用响应速度首次超越云端往返。",
-                ),
-            },
-            "wanderatlas" => match detail_idx % 3 {
-                1 => (
+                201 => (
                     "RYOKAN RESERVATION  \u{00b7}  CONF #KY-8842",
                     "Hoshinoya Kyoto Riverside",
                     "Arashiyama Katsura River  \u{00b7}  Check-in 15:00",
@@ -2731,9 +2892,153 @@ impl StudioAppView {
                     "Includes evening cedar-bath reservation at 20:30 and morning temple bell meditation.",
                     "Offline directions, Wi-Fi code, and concierge phone are saved locally for zero-roaming access.",
                 ),
-                2 => (
+                202 => (
                     "DINING RESERVATION  \u{00b7}  19:30",
                     "Pontocho Kappo Kaiseki",
+                    "Pontocho-dori Lane, Kyoto  \u{00b7}  2 Guests",
+                    "Counter Seats 4 & 5",
+                    "7-Course Autumn Menu",
+                    "Seasonal matsutake broth, charcoal-seared sweetfish, and Uji matcha wagashi.",
+                    "Walk 6 minutes north from Shijo-Kawaramachi Station Exit 1A along the lantern-lit alley.",
+                    "Tap Save above to pin this booking card to your offline Trip Overview.",
+                ),
+                110..=114 => match detail_idx - 110 {
+                    1 => (
+                        "AMALFI DAY 1  \u{00b7}  12:30",
+                        "Ravello Lemon Terrace",
+                        "Ravello Cliffside  \u{00b7}  Tyrrhenian Sea View",
+                        "Specialty: Scialatielli",
+                        "Terrace Table Held",
+                        "Panoramic sea-terrace lunch featuring handmade pasta tossed with fresh Amalfi lemon zest.",
+                        "Stroll 6 minutes afterward to Villa Rufolo's cliffside gardens.",
+                        "Next stop: Villa Cimbrone Terrace of Infinity (10 min walk).",
+                    ),
+                    2 => (
+                        "AMALFI DAY 1  \u{00b7}  15:30",
+                        "Villa Cimbrone Gardens",
+                        "Ravello Ridge  \u{00b7}  Terrace of Infinity",
+                        "Open until 19:00",
+                        "Entry: \u{20ac}10",
+                        "Walk the cypress avenue to the marble-bust balcony suspended high over the Mediterranean.",
+                        "Late-afternoon sun casts warm golden light across the coast below.",
+                        "Descend via coastal bus or scenic stone stairs back to Amalfi harbor.",
+                    ),
+                    3 => (
+                        "AMALFI DAY 1  \u{00b7}  18:15",
+                        "Positano Spiaggia Ferry",
+                        "Amalfi Pier \u{2192} Positano Marina",
+                        "25 min coastal ride",
+                        "Sit on starboard deck",
+                        "Watch pastel cliffside villages glow at sunset from the water with zero road traffic.",
+                        "Bring a light sweater for the sea breeze as dusk settles.",
+                        "Waterfront dining is a 3-minute walk from Positano pier.",
+                    ),
+                    4 => (
+                        "AMALFI DAY 1  \u{00b7}  20:00",
+                        "Da Adolfo Waterfront",
+                        "Positano Cove  \u{00b7}  Table for 2",
+                        "Catch of the Day",
+                        "Crisp Campania White",
+                        "Wood-grilled Mediterranean sea bass with lemon-leaf olive oil right beside the surf.",
+                        "Enjoy a quiet moonlit walk along the pebble cove back to your hotel.",
+                        "Reservation details stay cached offline even in low-signal coastal coves.",
+                    ),
+                    _ => (
+                        "AMALFI DAY 1  \u{00b7}  08:15",
+                        "Path of the Gods Ridge",
+                        "Bomerano \u{2192} Nocelle  \u{00b7}  7.8 km cliff trail",
+                        "Allow 3 hours",
+                        "Moderate Ridge Walk",
+                        "Start early from Bomerano piazza for a gentle downhill ridge traverse toward Capri.",
+                        "Wear grippy trail shoes and carry 1L water; spring fountains sit halfway along the route.",
+                        "Reward yourself with fresh lemon granita in Nocelle before riding down to Positano.",
+                    ),
+                },
+                120..=124 => match detail_idx - 120 {
+                    1 => (
+                        "ICELAND DAY 3  \u{00b7}  11:45",
+                        "Vik Black Sand Bakery",
+                        "Ring Road South  \u{00b7}  Vik Village",
+                        "Lamb Soup & Rye",
+                        "Warm Volcanic Loaf",
+                        "Refuel after your morning waterfall hike with steaming Icelandic lamb soup and dark rye.",
+                        "Views of the Reynisdrangar basalt sea stacks sit just two blocks south.",
+                        "Next stop: Drive east on Route 1 toward Jokulsarlon Glacier Lagoon.",
+                    ),
+                    2 => (
+                        "ICELAND DAY 3  \u{00b7}  14:30",
+                        "Jokulsarlon Lagoon",
+                        "Vatnajokull Edge  \u{00b7}  Glacial Icebergs",
+                        "Temp: ~2\u{00b0}C",
+                        "Wild Seal Spotting",
+                        "Millennia-old electric-blue icebergs drift silently toward the North Atlantic channel.",
+                        "Follow the quieter west shore path for unobstructed glacier reflections.",
+                        "Diamond Beach sits just a 5-minute walk across the highway bridge.",
+                    ),
+                    3 => (
+                        "ICELAND DAY 3  \u{00b7}  17:00",
+                        "Diamond Beach Walk",
+                        "Breidamerkursandur  \u{00b7}  Golden Hour",
+                        "Crystal Ice Shards",
+                        "Watch Sneaker Waves",
+                        "Low sunset light ignites sculpted glacier ice resting on jet-black volcanic sand.",
+                        "Keep an eye on incoming Atlantic swells when framing low-angle photos.",
+                        "Head back to basecamp after dusk to prep tripods for tonight's aurora watch.",
+                    ),
+                    4 => (
+                        "ICELAND DAY 3  \u{00b7}  22:30",
+                        "Aurora Lookout Ridge",
+                        "Dark-Sky Turnout  \u{00b7}  KP-5 Forecast",
+                        "Clear Skies 88%",
+                        "6–10s Exposure",
+                        "Strong geomagnetic KP-5 activity paints emerald ribbons directly over the northern ridge.",
+                        "Pack windproof down layers, hot thermos tea, and a sturdy tripod.",
+                        "Offline GPS waypoints mark safe pull-off bays along Route 1.",
+                    ),
+                    _ => (
+                        "ICELAND DAY 3  \u{00b7}  08:30",
+                        "Skogafoss Upper Trail",
+                        "South Coast  \u{00b7}  60m Cascade",
+                        "527 Stair Climb",
+                        "20 Canyon Falls",
+                        "Climb past the main mist curtain and hike 2 km upriver past twenty hidden canyon waterfalls.",
+                        "Waterproof shell and boots strongly recommended near the spray zone.",
+                        "Next stop: Hot soup and rye bread in Vik village.",
+                    ),
+                },
+                101 => (
+                    "KYOTO DAY 2  \u{00b7}  10:30",
+                    "Tenryu-ji Zen Garden",
+                    "Arashiyama, Kyoto  \u{00b7}  UNESCO World Heritage",
+                    "Entry: \u{00a5}500",
+                    "Allow 60 min",
+                    "14th-century Sogenchi pond garden borrowing Arashiyama's forested ridge as its backdrop.",
+                    "Sit along the wide cedar veranda of the Hojo Hall for a peaceful garden panorama.",
+                    "Exit through the North Gate right into the Bamboo Grove.",
+                ),
+                102 => (
+                    "KYOTO DAY 2  \u{00b7}  13:15",
+                    "Nishiki Market Tasting",
+                    "Central Kyoto  \u{00b7}  5-Block Covered Arcade",
+                    "Kyoto's Kitchen",
+                    "Carry Small Yen",
+                    "Sample freshly grilled matcha dango, rolled dashi omelet, and chilled yuba sashimi.",
+                    "Local etiquette: enjoy bites right beside the stall rather than walking while eating.",
+                    "Stroll 12 minutes east to the Kamo River embankment afterward.",
+                ),
+                103 => (
+                    "KYOTO DAY 2  \u{00b7}  16:45",
+                    "Kiyomizu-dera Dusk",
+                    "Higashiyama, Kyoto  \u{00b7}  Wooden Stage",
+                    "Prime Sunset View",
+                    "Approach via Ninenzaka",
+                    "139 interlocking timber pillars frame a sweeping amber vista over Kyoto's rooftops.",
+                    "Descend through lantern-lit Ishibei-koji lane as twilight settles.",
+                    "Next stop: 19:30 Pontocho Alley Kaiseki dinner.",
+                ),
+                104 => (
+                    "KYOTO DAY 2  \u{00b7}  19:30",
+                    "Pontocho Alley Kaiseki",
                     "Pontocho-dori Lane, Kyoto  \u{00b7}  2 Guests",
                     "Counter Seats 4 & 5",
                     "7-Course Autumn Menu",
@@ -2752,17 +3057,385 @@ impl StudioAppView {
                     "Next stop: Tenryu-ji Zen Garden (4 min walk east). Transit pass: IC Suica / JR Pass active.",
                 ),
             },
-            "skypulse" => (
-                "EXTENDED DAY BREAKDOWN",
-                if detail_idx == 3 { "Tuesday  \u{00b7}  Coastal Showers" } else { "Today  \u{00b7}  Bright & Breezy" },
-                "High 22\u{00b0}C  \u{00b7}  Low 13\u{00b0}C  \u{00b7}  AQI 24 Good",
-                "Wind: 14 kt WNW (Gusts 21)",
-                "Golden Hour: 16:14  \u{00b7}  UV 6",
-                "Morning (08h\u{2013}12h): 15\u{00b0}C rising cleanly to 19\u{00b0}C with light coastal haze clearing by 10:00.",
-                "Afternoon (12h\u{2013}17h): Peak 22\u{00b0}C around 15:00 with crisp blue visibility across the bay.",
-                "Evening (17h\u{2013}22h): Gentle drop to 15\u{00b0}C; bring a light windbreaker after sunset.",
-            ),
-            "parislumiere" => match detail_idx % 3 {
+            "auraflow" if zh => match detail_idx {
+                200 => (
+                    "恢复指数  \u{00b7}  92/100",
+                    "今日身心恢复极佳",
+                    "HRV 68 ms  \u{00b7}  静息心率 54 bpm  \u{00b7}  睡眠 7小时48分",
+                    "较上周 +9 ms",
+                    "深睡与 REM 占 91%",
+                    "昨晚深度睡眠充足，交感与副交感神经处于理想平衡状态。",
+                    "今日非常适合安排高专注度创意工作，午后保持稳定补水即可。",
+                    "所有健康数据均 100% 存储在设备本地沙盒，无云端上传。",
+                ),
+                201 => (
+                    "引导呼吸练习  \u{00b7}  5 分钟",
+                    "4-7-8 晚间神经放松",
+                    "吸气 4 秒  \u{00b7}  屏息 7 秒  \u{00b7}  缓呼 8 秒",
+                    "目标：降低心率",
+                    "建议 4 组循环",
+                    "通过延长呼气时间激活副交感神经，可在 3 分钟内有效舒缓紧绷感。",
+                    "可切换到下方「呼吸」标签页，搭配雨声或海浪白噪音跟练。",
+                    "坚持睡前练习 7 天，夜间静息心率平均可降低 2–4 bpm。",
+                ),
+                1 => (
+                    "身心随笔  \u{00b7}  12月4日",
+                    "内心平静  \u{00b7}  静息心率 53 bpm",
+                    "睡前 4-7-8 呼吸练习后深度入眠",
+                    "心情：平静放松",
+                    "饮水完成率 100%",
+                    "睡前放下手机做了 5 分钟 4-7-8 呼吸，入睡速度明显加快。",
+                    "次日清晨醒来精力恢复度达到本周峰值，全天情绪平稳。",
+                    "点击左上角返回可继续浏览其余身心记录。",
+                ),
+                2 => (
+                    "身心随笔  \u{00b7}  12月3日",
+                    "节奏平稳  \u{00b7}  14:00 后无咖啡因",
+                    "午后改喝热抹茶与温水，晚间阅读高效轻松",
+                    "心情：专注平和",
+                    "习惯打卡 5/5",
+                    "严格在下午 2 点后停止摄入咖啡因，夜间翻身次数显著减少。",
+                    "晚间在无屏幕环境下安静阅读 30 页，睡眠质量提升明显。",
+                    "点击右上角收藏可标记为本周最佳作息范本。",
+                ),
+                _ => (
+                    "身心随笔  \u{00b7}  12月5日",
+                    "精力充沛  \u{00b7}  晨间阳光散步",
+                    "17:00 前完成 2,250 ml 饮水目标",
+                    "心情：充沛明朗",
+                    "连续打卡 14 天",
+                    "清晨户外阳光散步 20 分钟迅速驱散困意，上午专注度极高。",
+                    "全天按节奏补水并完成肩颈拉伸，下午完全没有疲惫感。",
+                    "所有记录均安全保存在本地，可随时离线翻阅复盘。",
+                ),
+            },
+            "auraflow" => match detail_idx {
+                200 => (
+                    "READINESS SCORE  \u{00b7}  92/100",
+                    "Optimal Recovery Window",
+                    "HRV 68 ms  \u{00b7}  Resting HR 54 bpm  \u{00b7}  Sleep 7h 48m",
+                    "+9 ms vs Last Week",
+                    "91% Deep + REM",
+                    "Overnight autonomic balance recovered cleanly with strong deep-sleep architecture.",
+                    "Great day for deep creative focus — maintain steady hydration through late afternoon.",
+                    "All wellness records stay 100% private in your local device sandbox.",
+                ),
+                201 => (
+                    "GUIDED BREATH SESSION  \u{00b7}  5 MIN",
+                    "4-7-8 Evening Nervous System Reset",
+                    "Inhale 4s  \u{00b7}  Hold 7s  \u{00b7}  Slow Exhale 8s",
+                    "Parasympathetic Calm",
+                    "4 Full Cycles",
+                    "Lengthening each exhale activates vagal tone and lowers stress within minutes.",
+                    "Switch to the Breathe tab below to follow the live concentric pacer with ambient rain.",
+                    "Practicing 4-7-8 before bed consistently trims overnight resting HR by 2–4 bpm.",
+                ),
+                1 => (
+                    "JOURNAL ENTRY  \u{00b7}  DEC 4",
+                    "Calm  \u{00b7}  Resting HR 53 bpm",
+                    "4-7-8 breathing before bed deepened overnight recovery",
+                    "Mood: Calm",
+                    "Hydration: 100%",
+                    "Five minutes of 4-7-8 breathwork screen-free before sleep calmed racing thoughts.",
+                    "Woke up refreshed with the highest HRV trend of the week.",
+                    "Tap Back above to review your weekly wellness trends.",
+                ),
+                2 => (
+                    "JOURNAL ENTRY  \u{00b7}  DEC 3",
+                    "Steady  \u{00b7}  Caffeine Cutoff 14:00",
+                    "Switched to herbal tea after lunch for effortless evening reading",
+                    "Mood: Steady",
+                    "Rituals: 5/5 Done",
+                    "Cutting caffeine at 14:00 removed late-night restlessness completely.",
+                    "Read 30 pages screen-free before lights out and slept straight through.",
+                    "Tap Save above to bookmark this entry as a high-energy template day.",
+                ),
+                _ => (
+                    "JOURNAL ENTRY  \u{00b7}  DEC 5",
+                    "Energized  \u{00b7}  Morning Sunlight Walk",
+                    "Hit 2,250 ml hydration before 17:00",
+                    "Mood: Energized",
+                    "14-Day Streak",
+                    "A brisk 20-minute outdoor walk in morning daylight cleared brain fog immediately.",
+                    "Steady hydration and midday posture stretch kept afternoon energy smooth.",
+                    "All journal entries stay encrypted offline on this device.",
+                ),
+            },
+            "skypulse" if zh => match detail_idx {
+                100 | 200 => (
+                    "空气质量详情  \u{00b7}  AQI 24 优",
+                    "空气清新优良",
+                    "PM2.5 5.8 \u{00b5}g/m\u{00b3}  \u{00b7}  PM10 12 \u{00b5}g/m\u{00b3}  \u{00b7}  能见度 16 公里",
+                    "海风持续扩散污染物",
+                    "极适宜户外跑步骑行",
+                    "当前各项空气指标均处于优良区间，呼吸体感清透舒适。",
+                    "西北方向稳定海风将在未来 24 小时继续维持低颗粒物浓度。",
+                    "敏感人群也可放心开展户外运动与开窗通风。",
+                ),
+                101 => (
+                    "紫外线指数  \u{00b7}  UV 6 较强",
+                    "午间注意防晒保护",
+                    "峰值时段 12:30 \u{2013} 14:30  \u{00b7}  当前晴朗少云",
+                    "建议 SPF 30+ 防晒",
+                    "佩戴太阳镜与遮阳帽",
+                    "11:00 后紫外线逐步增强，13:30 前后达到当日最高值 6。",
+                    "16:00 后紫外线迅速回落至安全水平，适宜海滨漫步。",
+                    "户外骑行或徒步请每 2 小时补涂防晒。",
+                ),
+                102 => (
+                    "风速与阵风  \u{00b7}  西北风 14 节",
+                    "海湾清凉微风",
+                    "平均风速 26 km/h  \u{00b7}  瞬时阵风 21 节",
+                    "风向 285\u{00b0} 西北偏西",
+                    "傍晚风力减弱至 8 节",
+                    "午后受海陆温差影响风力略有增强，海滨区域体感略凉。",
+                    "日落后风速明显回落，夜间转为轻柔微风。",
+                    "户外出行建议备一件轻薄防风外套。",
+                ),
+                103 => (
+                    "海平面气压  \u{00b7}  1018 hPa",
+                    "高压脊平稳维持",
+                    "过去 3 小时上升 +1.2 hPa  \u{00b7}  趋势稳定",
+                    "无锋面过境信号",
+                    "未来 48 小时以晴为主",
+                    "稳定的副热带高压脊控制沿岸区域，带来高能见度与干爽体感。",
+                    "预计周二前后气压小幅回落，届时可能迎来短暂沿海阵雨。",
+                    "当前气压变化平缓，体感舒适。",
+                ),
+                104 => (
+                    "露点与湿度  \u{00b7}  露点 11\u{00b0}C",
+                    "相对湿度 58%  \u{00b7}  干爽宜人",
+                    "体感温度与实际气温基本一致，无闷热感",
+                    "清晨轻雾 09:30 消散",
+                    "夜间湿度升至 72%",
+                    "11\u{00b0}C 露点属于最舒适区间，户外步行清爽不黏腻。",
+                    "午后空气湿度降至 48% 左右，建议适当补充水分。",
+                    "晚间海雾仅停留在外海，市区保持晴朗。",
+                ),
+                105 | 201 => (
+                    "日出日落与月相",
+                    "日出 07:08  \u{00b7}  日落 16:52",
+                    "白昼时长 9小时44分  \u{00b7}  盈凸月 78%",
+                    "黄金拍摄时刻 16:14",
+                    "蓝调时刻 17:02\u{2013}17:26",
+                    "今日午后低云稀少，日落前后极易出现暖金色晚霞。",
+                    "盈凸月于 15:10 升起，入夜后月光明亮清晰。",
+                    "观景与摄影建议于 16:05 前抵达西向视野点。",
+                ),
+                202 => (
+                    "海风与潮汐详情",
+                    "西北涌浪 1.8 米 @ 13 秒",
+                    "水温 14\u{00b0}C  \u{00b7}  高潮 11:42  \u{00b7}  低潮 18:19",
+                    "离岸风面整洁",
+                    "冲浪建议 4/3mm 湿衣",
+                    "中周期西北涌浪波形整齐，上午退潮窗口浪面尤为干净。",
+                    "傍晚 18:19 迎来低潮，适宜在礁石海滩漫步观潮。",
+                    "下水前请注意观察近岸离岸流警示标志。",
+                ),
+                1 => ("未来 7 日预报  \u{00b7}  周日", "周日  \u{00b7}  阳光温暖", "最高 23\u{00b0}C  \u{00b7}  最低 12\u{00b0}C  \u{00b7}  降水概率 0%", "轻风 9 节", "全天晴朗少云", "清晨 12\u{00b0}C 清爽微凉，上午 10 点后迅速升温至 19\u{00b0}C。", "午后 23\u{00b0}C 为本周最暖和时段，极其适合郊游与露营。", "夜间晴朗无风，温度缓降至 14\u{00b0}C。"),
+                2 => ("未来 7 日预报  \u{00b7}  周一", "周一  \u{00b7}  局部多云", "最高 20\u{00b0}C  \u{00b7}  最低 14\u{00b0}C  \u{00b7}  降水概率 15%", "西风 12 节", "午后高云增多", "上午维持多云间晴，气温 16\u{00b0}C 至 20\u{00b0}C 体感温和。", "下午薄云渐厚，紫外线减弱，户外活动舒适。", "夜间沿海偶有零星飘雨，外出可随身带伞。"),
+                3 => ("未来 7 日预报  \u{00b7}  周二", "周二  \u{00b7}  沿海阵雨", "最高 17\u{00b0}C  \u{00b7}  最低 11\u{00b0}C  \u{00b7}  降水概率 65%", "西南风 18 节", "预计雨量 8 mm", "弱锋面于清晨抵近，上午 08:00 至 13:00 间歇性阵雨最明显。", "午后雨势转弱转为阴间多云，气温维持在 15\u{00b0}C 左右。", "晚间冷空气过境雨止转清，夜间降至 11\u{00b0}C。"),
+                4 => ("未来 7 日预报  \u{00b7}  周三", "周三  \u{00b7}  雨过天晴", "最高 18\u{00b0}C  \u{00b7}  最低 10\u{00b0}C  \u{00b7}  降水概率 20%", "北风 11 节", "空气极度通透", "雨后清晨空气清新冰凉，能见度超过 20 公里。", "午后阳光回归，最高气温回升至 18\u{00b0}C。", "夜间温差较大，注意适时添衣保暖。"),
+                5 => ("未来 7 日预报  \u{00b7}  周四", "周四  \u{00b7}  清爽晴空", "最高 21\u{00b0}C  \u{00b7}  最低 13\u{00b0}C  \u{00b7}  降水概率 5%", "西北风 10 节", "紫外线 6 较强", "全天碧空如洗，早晚清爽宜人，午间温暖舒适。", "海湾风浪平稳，适合户外跑步、骑行与摄影。", "傍晚金色晚霞概率高。"),
+                6 => ("未来 7 日预报  \u{00b7}  周五", "周五  \u{00b7}  午后暖阳", "最高 23\u{00b0}C  \u{00b7}  最低 14\u{00b0}C  \u{00b7}  降水概率 0%", "微风 8 节", "周末好天气开启", "晴朗温暖一路延续至周末，午后最高 23\u{00b0}C。", "湿度适中，户外露台用餐与海滨散步体感极佳。", "夜间温暖舒适，保持在 15\u{00b0}C 左右。"),
+                _ => (
+                    "逐日气象详情  \u{00b7}  今天",
+                    "今天  \u{00b7}  晴朗微风",
+                    "最高 22\u{00b0}C  \u{00b7}  最低 13\u{00b0}C  \u{00b7}  AQI 24 优",
+                    "西北风 14 节（阵风 21）",
+                    "黄金时刻 16:14  \u{00b7}  紫外线 6",
+                    "上午（08\u{2013}12时）：15\u{00b0}C 升至 19\u{00b0}C，沿海轻雾于 10 点前完全消散。",
+                    "午后（12\u{2013}17时）：15 点前后达峰值 22\u{00b0}C，海湾能见度极佳。",
+                    "傍晚（17\u{2013}22时）：日落后微凉至 15\u{00b0}C，外出建议备一件轻薄防风外套。",
+                ),
+            },
+            "skypulse" => match detail_idx {
+                100 | 200 => (
+                    "AIR QUALITY  \u{00b7}  AQI 24 GOOD",
+                    "Clean Coastal Breeze",
+                    "PM2.5 5.8 \u{00b5}g/m\u{00b3}  \u{00b7}  PM10 12 \u{00b5}g/m\u{00b3}  \u{00b7}  Visibility 16 km",
+                    "Steady Onshore Flush",
+                    "Ideal for Outdoor Runs",
+                    "All particulate and ozone sensors sit comfortably in the clean green tier.",
+                    "Consistent WNW sea breeze will keep urban haze cleared for the next 24 hours.",
+                    "Great air quality for outdoor training and open-window ventilation.",
+                ),
+                101 => (
+                    "UV INDEX  \u{00b7}  6 HIGH",
+                    "Peak Midday Sun Exposure",
+                    "Peak Window 12:30 \u{2013} 14:30  \u{00b7}  Clear Sky",
+                    "SPF 30+ Recommended",
+                    "Sunglasses & Shade",
+                    "UV climbs rapidly after 11:00 and peaks at index 6 around 13:30.",
+                    "Levels drop back to low after 16:00 for comfortable golden-hour walks.",
+                    "Reapply broad-spectrum sunscreen every 2 hours on water or open trails.",
+                ),
+                102 => (
+                    "WIND & GUSTS  \u{00b7}  14 KT WNW",
+                    "Crisp Bay Breeze",
+                    "Sustained 26 km/h  \u{00b7}  Gusts to 21 kt",
+                    "Bearing 285\u{00b0} WNW",
+                    "Easing to 8 kt Dusk",
+                    "Afternoon thermal gradient freshens the bay breeze between 14:00 and 17:00.",
+                    "Winds settle calmly after sunset into a gentle coastal drift.",
+                    "Pack a light wind shell if heading near the waterfront.",
+                ),
+                103 => (
+                    "BAROMETRIC PRESSURE  \u{00b7}  1018 HPA",
+                    "Steady High-Pressure Ridge",
+                    "+1.2 hPa over last 3h  \u{00b7}  Rising Slowly",
+                    "No Active Fronts",
+                    "Dry 48h Window",
+                    "A broad coastal ridge maintains crisp skies and high visibility across the region.",
+                    "Pressure is forecast to dip modestly ahead of Tuesday's brief shower front.",
+                    "Stable barometric curve with comfortable atmospheric feel.",
+                ),
+                104 => (
+                    "DEW POINT  \u{00b7}  11\u{00b0}C",
+                    "58% Relative Humidity  \u{00b7}  Crisp",
+                    "Feels exactly like air temperature with zero mugginess",
+                    "Morning Haze Clears 09:30",
+                    "Overnight RH 72%",
+                    "An 11\u{00b0}C dew point lands right in the sweet spot for effortless outdoor comfort.",
+                    "Afternoon humidity dips near 48%; stay hydrated during sunny workouts.",
+                    "Marine fog stays well offshore tonight.",
+                ),
+                105 | 201 => (
+                    "SOLAR & LUNAR EPHEMERIS",
+                    "Sunrise 07:08  \u{00b7}  Sunset 16:52",
+                    "Daylight 9h 44m  \u{00b7}  Waxing Gibbous 78%",
+                    "Golden Hour 16:14",
+                    "Blue Hour 17:02 \u{2013} 17:26",
+                    "Sparse high clouds set up vivid amber light along western horizons before sunset.",
+                    "Waxing gibbous moon rises at 15:10 and shines brightly through clear evening skies.",
+                    "Arrive at your overlook by 16:05 for peak golden light.",
+                ),
+                202 => (
+                    "MARINE SWELL & TIDES",
+                    "NW Swell 1.8m @ 13s",
+                    "Water 14\u{00b0}C  \u{00b7}  High 11:42  \u{00b7}  Low 18:19",
+                    "Clean Period Lines",
+                    "4/3mm Wetsuit Advised",
+                    "Mid-period NW groundswell produces lined-up sets through the late-morning ebb.",
+                    "Low tide at 18:19 exposes tidepools cleanly for an evening shoreline walk.",
+                    "Check local rip-current flags before entering the surf.",
+                ),
+                1 => ("7-DAY FORECAST  \u{00b7}  SUNDAY", "Sunday  \u{00b7}  Sunny & Warm", "High 23\u{00b0}C  \u{00b7}  Low 12\u{00b0}C  \u{00b7}  0% Rain", "Light Breeze 9 kt", "Warmest Day of Week", "Crisp 12\u{00b0}C sunrise warming swiftly past 19\u{00b0}C by mid-morning.", "23\u{00b0}C peak under clear blue skies — prime day for coastal trails.", "Calm starry night settling gently around 14\u{00b0}C."),
+                2 => ("7-DAY FORECAST  \u{00b7}  MONDAY", "Monday  \u{00b7}  Partly Cloudy", "High 20\u{00b0}C  \u{00b7}  Low 14\u{00b0}C  \u{00b7}  15% Rain", "West Wind 12 kt", "High Clouds Afternoon", "Filtered sunshine through midday with mild 16\u{00b0}C to 20\u{00b0}C comfort.", "High marine clouds drift in late afternoon ahead of Tuesday's system.", "Small chance of overnight coastal drizzle."),
+                3 => ("7-DAY FORECAST  \u{00b7}  TUESDAY", "Tuesday  \u{00b7}  Coastal Showers", "High 17\u{00b0}C  \u{00b7}  Low 11\u{00b0}C  \u{00b7}  65% Rain", "SW Wind 18 kt", "Est. Rainfall 8 mm", "Passing Pacific front brings steady morning showers between 08:00 and 13:00.", "Breaks of pale sun appear late afternoon as temperatures hover near 15\u{00b0}C.", "Skies clear briskly overnight dropping to 11\u{00b0}C."),
+                4 => ("7-DAY FORECAST  \u{00b7}  WEDNESDAY", "Wednesday  \u{00b7}  Clearing Skies", "High 18\u{00b0}C  \u{00b7}  Low 10\u{00b0}C  \u{00b7}  20% Rain", "North Wind 11 kt", "Crystal Visibility", "Post-frontal morning brings razor-sharp visibility exceeding 20 km.", "Sunny afternoon rebounds to 18\u{00b0}C with crisp dry air.", "Cool evening — layer up after sunset."),
+                5 => ("7-DAY FORECAST  \u{00b7}  THURSDAY", "Thursday  \u{00b7}  Crisp Sunshine", "High 21\u{00b0}C  \u{00b7}  Low 13\u{00b0}C  \u{00b7}  5% Rain", "NW Breeze 10 kt", "UV 6 High", "Wall-to-wall sunshine with effortless 21\u{00b0}C afternoon warmth.", "Calm bay waters and clear horizons make it ideal for cycling or sailing.", "High chance of vivid sunset glow."),
+                6 => ("7-DAY FORECAST  \u{00b7}  FRIDAY", "Friday  \u{00b7}  Golden Afternoon", "High 23\u{00b0}C  \u{00b7}  Low 14\u{00b0}C  \u{00b7}  0% Rain", "Gentle Wind 8 kt", "Perfect Weekend Start", "Warm ridge builds right into the weekend with a bright 23\u{00b0}C high.", "Balanced humidity makes outdoor dining and evening walks effortless.", "Mild 15\u{00b0}C night under clear skies."),
+                _ => (
+                    "EXTENDED DAY BREAKDOWN  \u{00b7}  TODAY",
+                    "Today  \u{00b7}  Bright & Breezy",
+                    "High 22\u{00b0}C  \u{00b7}  Low 13\u{00b0}C  \u{00b7}  AQI 24 Good",
+                    "Wind: 14 kt WNW (Gusts 21)",
+                    "Golden Hour: 16:14  \u{00b7}  UV 6",
+                    "Morning (08h\u{2013}12h): 15\u{00b0}C rising cleanly to 19\u{00b0}C with light coastal haze clearing by 10:00.",
+                    "Afternoon (12h\u{2013}17h): Peak 22\u{00b0}C around 15:00 with crisp blue visibility across the bay.",
+                    "Evening (17h\u{2013}22h): Gentle drop to 15\u{00b0}C; bring a light windbreaker after sunset.",
+                ),
+            },
+            "parislumiere" if zh => match detail_idx {
+                200 => (
+                    "百年古法烘焙  \u{00b7}  巴黎十区",
+                    "Du Pain et des Id\u{00e9}es",
+                    "34 Rue Yves Toudic  \u{00b7}  M5 Jacques Bonsergent",
+                    "周一至周五 06:45\u{2013}19:30",
+                    "必点：开心果巧克力蜗牛卷",
+                    "始于 1875 年的彩绘天花板历史面包坊，现烤朋友面包外脆里柔。",
+                    "推荐买一只刚出炉的开心果蜗牛卷，步行两分钟到圣马丁运河岸边享用。",
+                    "周末闭店，建议安排在工作日早晨前往避开长队。",
+                ),
+                201 | 2 => (
+                    "雕塑花园  \u{00b7}  巴黎七区",
+                    "罗丹美术馆与毕洪宅邸",
+                    "瓦雷纳街 77 号  \u{00b7}  M13 Varenne",
+                    "周二至周日 10:00\u{2013}18:30",
+                    "花园门票：\u{20ac}14",
+                    "三公顷法式玫瑰园林中陈列着《思想者》与《地狱之门》等传世青铜雕塑。",
+                    "参观宅邸前可在栗树掩映的露天花园咖啡座小憩片刻。",
+                    "南侧倒影池可直接远眺荣军院金色穹顶。",
+                ),
+                202 => (
+                    "左岸传奇书店  \u{00b7}  巴黎五区",
+                    "莎士比亚书店 Shakespeare & Co.",
+                    "37 Rue de la B\u{00fb}cherie  \u{00b7}  M4 Saint-Michel",
+                    "每日 10:00 \u{2013} 20:00",
+                    "正对巴黎圣母院",
+                    "百年独立英文书店，木质书架间藏着古老阅读阁楼与复古钢琴。",
+                    "购书后别忘了请店员在扉页盖上标志性的莎士比亚头像藏书印。",
+                    "隔壁书店咖啡馆可点一杯热拿铁欣赏塞纳河景。",
+                ),
+                100..=105 => match detail_idx - 100 {
+                    0 => ("左岸漫步第 01 站  \u{00b7}  0.0 公里", "新桥 Pont Neuf", "西岱岛西端  \u{00b7}  M7 Pont Neuf", "建于 1607 年", "巴黎最古老石桥", "虽名为新桥，却是塞纳河上现存最古老的石拱桥，半圆形石凳视野开阔。", "由此向南步入左岸河堤，正式开启 3.2 公里文艺漫步。", "下一站：孔蒂河岸绿色旧书摊（步行 7 分钟）。"),
+                    1 => ("左岸漫步第 02 站  \u{00b7}  0.6 公里", "塞纳河畔旧书摊", "Quai de Conti  \u{00b7}  法兰西学院门前", "墨绿色铁箱书柜", "百年非遗文化景观", "沿河岸排列的旧书摊藏着绝版法语画册、老明信片与铜版画。", "午后阳光斜射河面，最适合慢慢翻阅老巴黎摄影集。", "下一站：转入塞纳街艺术画廊（步行 6 分钟）。"),
+                    2 => ("左岸漫步第 03 站  \u{00b7}  1.2 公里", "塞纳街艺术画廊", "Rue de Seine  \u{00b7}  巴黎六区", "独立画廊与胶片冲印", "免费推门观展", "这条安静的左岸小街汇聚了数十家摄影、版画与现当代设计画廊。", "多数画廊欢迎自由参观，氛围优雅从容。", "下一站：花神咖啡馆露台小憩（步行 6 分钟）。"),
+                    3 => ("左岸漫步第 04 站  \u{00b7}  1.8 公里", "花神咖啡馆露台", "圣日耳曼大道 172 号  \u{00b7}  M4 Od\u{00e9}on", "1887 年文学地标", "推荐热巧克力配可颂", "坐在经典的藤椅露台歇脚，感受圣日耳曼街区悠闲的咖啡文化。", "二层红皮卡座安静雅致，适合写几张明信片。", "下一站：卢森堡公园美第奇喷泉（步行 8 分钟）。"),
+                    4 => ("左岸漫步第 05 站  \u{00b7}  2.5 公里", "卢森堡公园喷泉", "Jardin du Luxembourg  \u{00b7}  巴黎六区", "免费入园", "标志性墨绿铁椅", "美第奇喷泉隐于高大梧桐树荫下，水池倒映着百年石雕与落叶。", "拉一把绿色铁椅坐在池畔晒太阳，是巴黎人最爱的午后仪式。", "下一站：奥德翁书店与小酒馆（步行 8 分钟）。"),
+                    _ => ("左岸漫步第 06 站  \u{00b7}  3.2 公里", "奥德翁书店与酒馆", "Carrefour de l'Od\u{00e9}on  \u{00b7}  M4/M10", "漫步终点", "傍晚开胃酒推荐", "在奥德翁剧院周边逛完法语独立书店，走进小酒馆点一杯卢瓦尔白葡萄酒。", "搭配孔泰奶酪与法棍切片，为左岸黄昏画上完美句号。", "点击右上角收藏可永久保存本条漫步贴士。"),
+                },
+                1 => (
+                    "左岸传奇咖啡馆  \u{00b7}  巴黎六区",
+                    "花神咖啡馆 Caf\u{00e9} de Flore",
+                    "圣日耳曼大道 172 号  \u{00b7}  M4 Od\u{00e9}on",
+                    "每日 07:30 \u{2013} 01:30",
+                    "推荐：奶泡咖啡 + 黄油烤面包",
+                    "建议 08:45 前落座转角藤椅露台，享受清晨宁静的圣日耳曼街景。",
+                    "二层保留 1887 年经典红色皮椅与装饰艺术风格镜面内饰。",
+                    "步行 3 分钟即达塞纳街画廊，向南 7 分钟可至卢森堡公园。",
+                ),
+                _ => (
+                    "百年广场瑰宝  \u{00b7}  玛黑区",
+                    "孚日广场 Place des Vosges",
+                    "巴黎四区  \u{00b7}  M1 Saint-Paul",
+                    "建于 1605\u{2013}1612 年",
+                    "拱廊画廊  \u{00b7}  雨果故居",
+                    "巴黎最古老的规划广场，红砖立面、石板屋顶与拱形回廊对称雅致。",
+                    "逛完北侧独立画廊后，可在中央菩提树草坪享受阳光。",
+                    "贴士：傍晚可在拱廊下的 Carette 品尝招牌热巧克力与马卡龙。",
+                ),
+            },
+            "parislumiere" => match detail_idx {
+                200 => (
+                    "HISTORIC BOULANGERIE  \u{00b7}  10TH ARR.",
+                    "Du Pain et des Id\u{00e9}es",
+                    "34 Rue Yves Toudic  \u{00b7}  M5 Jacques Bonsergent",
+                    "Mon\u{2013}Fri 06:45 \u{2013} 19:30",
+                    "Order: Pistachio Escargot",
+                    "1875 painted-ceiling neighborhood bakery beloved for crisp Pain des Amis loaves.",
+                    "Grab a warm pistachio-chocolate escargot and walk 2 blocks east to Canal Saint-Martin.",
+                    "Closed weekends — plan a weekday morning stop before lines form.",
+                ),
+                201 | 2 => (
+                    "SCULPTURE GARDEN  \u{00b7}  7TH ARR.",
+                    "Mus\u{00e9}e Rodin & H\u{00f4}tel Biron",
+                    "77 Rue de Varenne  \u{00b7}  M13 Varenne",
+                    "Open Tue\u{2013}Sun 10:00 \u{2013} 18:30",
+                    "Garden Ticket: \u{20ac}14",
+                    "Three hectares of manicured rose gardens framing The Thinker and The Gates of Hell.",
+                    "Stop at the shaded outdoor garden caf\u{00e9} beneath the chestnut trees before touring the mansion.",
+                    "Direct gold-dome view of Les Invalides from the south reflecting pool.",
+                ),
+                202 => (
+                    "LEFT BANK BOOKSHOP  \u{00b7}  5TH ARR.",
+                    "Shakespeare and Company",
+                    "37 Rue de la B\u{00fb}cherie  \u{00b7}  M4 Saint-Michel",
+                    "Open Daily 10:00 \u{2013} 20:00",
+                    "Facing Notre-Dame",
+                    "Iconic independent English bookshop with upstairs reading alcoves and a vintage piano.",
+                    "Ask the desk to stamp the inside cover of any book you purchase with the shop seal.",
+                    "Pair a visit with a riverside espresso at the adjacent bookshop caf\u{00e9}.",
+                ),
+                100..=105 => match detail_idx - 100 {
+                    0 => ("WALK STOP 01  \u{00b7}  0.0 KM", "Pont Neuf", "Western tip of \u{00ce}le de la Cit\u{00e9}  \u{00b7}  M7", "Completed 1607", "Oldest Standing Bridge", "Despite its name, Pont Neuf is Paris's oldest stone bridge with semi-circular river balconies.", "Cross onto the Left Bank embankment to begin the 3.2 km literary stroll.", "Next stop: Quai de Conti Bouquinistes (7 min walk)."),
+                    1 => ("WALK STOP 02  \u{00b7}  0.6 KM", "Quai de Conti Bouquinistes", "Outside Institut de France", "Forest-Green Boxes", "UNESCO Riverside Heritage", "Browse centuries-old riverside bookstalls filled with vintage prints, maps, and paperbacks.", "Afternoon light reflects softly off the Seine beside the stone parapet.", "Next stop: Turn south into Rue de Seine galleries (6 min)."),
+                    2 => ("WALK STOP 03  \u{00b7}  1.2 KM", "Rue de Seine Galleries", "6th Arrondissement", "Prints & Photography", "Free Gallery Browsing", "An intimate Left Bank lane lined with independent fine-art, photography, and design galleries.", "Doors stay open to curious strollers all afternoon.", "Next stop: Caf\u{00e9} de Flore terrace (6 min walk)."),
+                    3 => ("WALK STOP 04  \u{00b7}  1.8 KM", "Caf\u{00e9} de Flore Terrace", "172 Blvd Saint-Germain  \u{00b7}  M4 Od\u{00e9}on", "Since 1887", "Order: Chocolat Chaud", "Pause in the wicker corner seats to watch Saint-Germain life drift by.", "Head upstairs to the quiet mahogany-mirrored salon if the terrace is full.", "Next stop: Jardin du Luxembourg (8 min south)."),
+                    4 => ("WALK STOP 05  \u{00b7}  2.5 KM", "Jardin du Luxembourg", "6th Arrondissement  \u{00b7}  Medici Fountain", "Free Admission", "Iconic Green Chairs", "Shaded by towering plane trees, the 17th-century Medici Fountain is Paris's quietest refuge.", "Pull a movable green iron chair beside the basin for an unhurried pause.", "Next stop: Od\u{00e9}on bookshops & wine bars (8 min)."),
+                    _ => ("WALK STOP 06  \u{00b7}  3.2 KM", "Od\u{00e9}on Bookshops & Wine", "Carrefour de l'Od\u{00e9}on  \u{00b7}  M4 / M10", "Walk Finale", "Aperitif Hour", "Celebrate finishing the walk with warm comt\u{00e9} and a crisp glass of Loire chenin blanc.", "Independent cinema houses and late-night bookshops stay lively past 22:00.", "Tap Save above to keep this stop pinned offline."),
+                },
                 1 => (
                     "LEFT BANK INSTITUTION  \u{00b7}  6TH ARR.",
                     "Caf\u{00e9} de Flore",
@@ -2772,16 +3445,6 @@ impl StudioAppView {
                     "Take a corner wicker chair on the sunlit terrace before 08:45 for quiet people-watching.",
                     "Classic Art Deco interior upstairs with red banquettes and mahogany mirrors from 1887.",
                     "3-minute walk to Rue de Seine galleries and 7 minutes south to Jardin du Luxembourg.",
-                ),
-                2 => (
-                    "SCULPTURE GARDEN  \u{00b7}  7TH ARR.",
-                    "Mus\u{00e9}e Rodin & H\u{00f4}tel Biron",
-                    "77 Rue de Varenne  \u{00b7}  M13 Varenne",
-                    "Open Tue\u{2013}Sun 10:00 \u{2013} 18:30",
-                    "Garden Ticket: \u{20ac}14",
-                    "Three hectares of manicured rose gardens framing The Thinker and The Gates of Hell.",
-                    "Stop at the shaded outdoor garden caf\u{00e9} beneath the chestnut trees before touring the mansion.",
-                    "Direct gold-dome view of Les Invalides from the south reflecting pool.",
                 ),
                 _ => (
                     "ARCHITECTURAL GEM  \u{00b7}  LE MARAIS",
@@ -2794,8 +3457,70 @@ impl StudioAppView {
                     "Tip: Stop at Carette under the arcades for hot chocolate and macarons at dusk.",
                 ),
             },
-            "pulsewire" => match detail_idx % 3 {
-                1 => (
+            "pulsewire" if zh => match detail_idx {
+                1 | 8 | 201 => (
+                    "RUST 与 WASM 深度解读  \u{00b7}  318 赞",
+                    "Rust 1.97 大幅提速 Wasm 组件构建",
+                    "blog.rust-lang.org  \u{00b7}  5 分钟阅读  \u{00b7}  142 条讨论",
+                    "链接耗时下降 38%",
+                    "零拷贝组件接口",
+                    "核心信号：并行接口降级与增量组件链接让二次构建降至 900 毫秒以内。",
+                    "工程价值：沙盒移动插件加载小于 12 毫秒，严格权限隔离且无卡顿。",
+                    "社区反馈：从脚本桥接迁移的团队冷启动内存占用降低了 6 倍。",
+                ),
+                9 => (
+                    "系统与内核架构  \u{00b7}  164 赞",
+                    "零拷贝跨进程低延迟音频引擎",
+                    "lwn.net  \u{00b7}  5 分钟阅读  \u{00b7}  43 条讨论",
+                    "抖动 < 0.2 ms",
+                    "无锁环形缓冲",
+                    "核心信号：通过共享内存无锁环形队列消除实时音频线程的锁竞争。",
+                    "工程价值：在高负载后台编译场景下依旧保持零爆音稳定输出。",
+                    "社区反馈：移动端低延迟语音识别与回放管线延迟减半。",
+                ),
+                3 | 10 => (
+                    "移动图形与 RUST  \u{00b7}  198 赞",
+                    "用 Rust 编写跨平台高性能图形着色器",
+                    "makepad.dev  \u{00b7}  3 分钟阅读  \u{00b7}  76 条讨论",
+                    "120Hz 稳帧",
+                    "GLES 3.2 / Metal / Vulkan",
+                    "核心信号：一套 Rust DSL 同步编译至 Metal、Vulkan 与移动 GLES 3.2。",
+                    "工程价值：彻底摆脱 WebView 桥接开销，首帧启动低于 100 毫秒。",
+                    "社区反馈：单二进制体积精简，在鸿蒙与桌面端均实现丝滑手势惯性。",
+                ),
+                2 | 12 | 13 | 14 | 202 => (
+                    "芯片与图形架构  \u{00b7}  245 赞",
+                    "移动 GPU 片上缓存编译器揭秘",
+                    "chipsandcheese.com  \u{00b7}  6 分钟阅读  \u{00b7}  98 条讨论",
+                    "片上带宽提升 4 倍",
+                    "120Hz 低功耗渲染",
+                    "核心信号：消除多余离片缓冲拷贝可让数据常驻片上内存，稳跑 120Hz。",
+                    "渲染工艺：以平滑代数衰减替代重型函数，大幅提升手机持续续航与温控。",
+                    "社区反馈：事件驱动零帧空闲机制让旗舰机持续流畅且不发烫。",
+                ),
+                5 | 6 => (
+                    "端侧 AI 深度早报  \u{00b7}  279 赞",
+                    "端侧投机解码与 4-Bit 视觉编码器突破",
+                    "huggingface.co  \u{00b7}  4 分钟阅读  \u{00b7}  88 条讨论",
+                    "延迟降低 4.2 倍",
+                    "统一内存零拷贝",
+                    "核心信号：草稿头投机解码在手机统一内存上成倍拉高有效吞吐。",
+                    "架构亮点：4-bit 轻量化多模态视觉编码器可直接离线理解屏幕截图。",
+                    "社区反馈：无需云端往返即可实现实时 UI 诊断与语音修改。",
+                ),
+                _ => (
+                    "端侧 AI 深度早报  \u{00b7}  482 赞",
+                    "开源推理模型端侧速度突破 120 tok/s",
+                    "arxiv.org  \u{00b7}  4 分钟阅读  \u{00b7}  219 条讨论",
+                    "吞吐量 120 tok/s",
+                    "手机 NPU 功耗 3.8W",
+                    "核心信号：4-bit 分组量化结合投机解码草稿头，让离线实时推理成为现实。",
+                    "架构亮点：共享上下文缓存压缩使 32K 上下文仅占 1.4 GB 内存。",
+                    "社区反馈：端侧语音直接生成应用响应速度首次超越云端往返。",
+                ),
+            },
+            "pulsewire" => match detail_idx {
+                1 | 8 | 201 => (
                     "RUST & WASM BRIEFING  \u{00b7}  318 PTS",
                     "Rust 1.97 Speeds Up Wasm Component Builds",
                     "blog.rust-lang.org  \u{00b7}  5 min read  \u{00b7}  142 comments",
@@ -2805,7 +3530,27 @@ impl StudioAppView {
                     "Engineering Impact: Sandboxed mobile plugins now load in < 12ms with strict capability manifests and zero GC pauses.",
                     "Top Community Takeaway: Teams migrating from JS bridges saw a 6x drop in cold-start memory overhead.",
                 ),
-                2 => (
+                9 => (
+                    "SYSTEMS & AUDIO  \u{00b7}  164 PTS",
+                    "Zero-Copy IPC Audio Engines",
+                    "lwn.net  \u{00b7}  5 min read  \u{00b7}  43 comments",
+                    "Jitter < 0.2 ms",
+                    "Lock-Free Ring Buffer",
+                    "Key Signal: Shared-memory lock-free ring buffers eliminate mutex stalls on real-time audio threads.",
+                    "Engineering Impact: Glitch-free voice capture and playback even during peak CPU compilation bursts.",
+                    "Top Community Takeaway: Cuts end-to-end mobile voice-input latency in half.",
+                ),
+                3 | 10 => (
+                    "PORTABLE GPU SHADERS  \u{00b7}  198 PTS",
+                    "Writing Portable GLES 3.2 Shaders in Rust",
+                    "makepad.dev  \u{00b7}  3 min read  \u{00b7}  76 comments",
+                    "120Hz Native Frame Pacing",
+                    "GLES 3.2 / Metal / Vulkan",
+                    "Key Signal: A single Rust shader DSL compiles cleanly across Metal, Vulkan, and mobile GLES 3.2.",
+                    "Engineering Impact: Removes WebView bridge latency with sub-100ms cold start.",
+                    "Top Community Takeaway: Smooth spring physics and 0-FPS idle across phones and desktops.",
+                ),
+                2 | 12 | 13 | 14 | 202 => (
                     "SILICON ARCHITECTURE  \u{00b7}  245 PTS",
                     "Inside Mobile Tile-Memory GPU Compilers",
                     "chipsandcheese.com  \u{00b7}  6 min read  \u{00b7}  98 comments",
@@ -2814,6 +3559,16 @@ impl StudioAppView {
                     "Key Signal: Eliminating redundant off-screen FBO roundtrips keeps tile memory resident on-chip at 120Hz.",
                     "Shader Craft: Replacing per-pixel transcendental exp()/pow() chains with algebraic falloffs boosts CU occupancy 2.4x.",
                     "Top Community Takeaway: Event-driven 0-FPS idle loops double sustained thermal headroom on flagship phones.",
+                ),
+                5 | 6 => (
+                    "EDGE AI RESEARCH  \u{00b7}  279 PTS",
+                    "Speculative Decoding & 4-Bit Vision on Mobile NPUs",
+                    "huggingface.co  \u{00b7}  4 min read  \u{00b7}  88 comments",
+                    "4.2x Lower Latency",
+                    "Unified Memory Zero-Copy",
+                    "Key Signal: Lightweight draft heads unlock speculative token verification directly on mobile NPUs.",
+                    "Architecture: 4-bit quantized vision encoders analyze UI screens offline in under 200ms.",
+                    "Top Community Takeaway: Makes responsive local voice-to-UI refinement genuinely practical.",
                 ),
                 _ => (
                     "EDGE AI BRIEFING  \u{00b7}  482 PTS",
@@ -2895,7 +3650,11 @@ impl StudioAppView {
                 "状态：正常运行",
                 "语言：中文 / 双语",
                 "所有应用数据均安全保存在本机沙盒中，零延迟响应，随时可离线查看与修改。",
-                "点击顶部「运行 ▶」即可直接安装并启动完整应用，体验流畅交互。",
+                if is_template_preview {
+                    "点击底部「Make App with Template」即可基于此模版创建属于你的专属应用。"
+                } else {
+                    "点击顶部「运行 ▶」即可直接安装并启动完整应用，体验流畅交互。"
+                },
                 "点击左上角返回可回到多页预览，或继续用语音与文字添加新功能。",
             ),
             _ => (
@@ -2906,7 +3665,11 @@ impl StudioAppView {
                 "Streak: 14 Days Active",
                 "All records stay encrypted in your local device sandbox with instant zero-latency search.",
                 "Weekly trend shows consistent morning momentum (+18% vs prior two weeks).",
-                "Tap Back above to return to your multi-page view, or switch tabs below anytime.",
+                if is_template_preview {
+                    "Tap Make App with Template below to create your own customizable app."
+                } else {
+                    "Tap Back above to return to your multi-page view, or switch tabs below anytime."
+                },
             ),
         };
 

@@ -337,6 +337,22 @@ fn lint_splash_source(source: &str) -> Result<(), String> {
                 ));
             }
         }
+        for missing_method in [
+            ".to_lowercase(",
+            ".to_uppercase(",
+            ".to_lower(",
+            ".to_upper(",
+            ".starts_with(",
+            ".ends_with(",
+        ] {
+            if raw_line.contains(missing_method) {
+                return Err(format!(
+                    "main.splash:{}: '{}' does not exist in Splash string runtime (use s.search(q) >= 0 or regex(q, \"i\").test(s)); see reference.md",
+                    idx + 1,
+                    missing_method
+                ));
+            }
+        }
     }
 
     // Inside GLSL `pixel: fn(...) { ... }` shader bodies, direct references to
@@ -754,6 +770,35 @@ pub fn install_creator_dir(src_dir: &Path) -> Result<Value, String> {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     makepad_widgets::makepad_platform::SignalToUI::set_ui_signal();
     Ok(out)
+}
+
+/// Permanently uninstall a Creator Sandbox app installed by OctoSense Studio.
+/// Closes any open instance first, removes receipt + snapshot + app data, and
+/// bumps `GENERATION` so the Home launcher immediately drops the icon and the
+/// Studio project list never resurrects it as a zombie.
+pub fn uninstall_creator_app(id: &str) -> Result<(), String> {
+    valid_id(id)?;
+    let _guard = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let root = base()?;
+    let path = root.join("installed").join(format!("{id}.json"));
+    if !path.exists() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if !receipt.creator && receipt.owner != creator_owner() {
+        return Err("cannot remove non-creator developer install from Studio".into());
+    }
+    crate::studio::apps::close_installed_app(id);
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    if uuid::Uuid::parse_str(&receipt.snapshot).is_ok() {
+        let _ = std::fs::remove_dir_all(root.join("bundles").join(&receipt.snapshot));
+    }
+    let _ = std::fs::remove_dir_all(root.join("data").join(id));
+    let _ = std::fs::remove_file(data_owner_file(&root, id));
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    makepad_widgets::makepad_platform::SignalToUI::set_ui_signal();
+    Ok(())
 }
 fn owner_key(owner: &Owner) -> String {
     serde_json::to_string(owner).expect("owner serializes")
@@ -1400,6 +1445,26 @@ mod tests {
                 "shader_theme",
                 "View{show_bg: true draw_bg +: { pixel: fn() { return theme.color_bg_app } }}",
                 "uniform(",
+            ),
+            (
+                "str_to_lowercase",
+                "let ok = fn(s) { return s.to_lowercase() }\nView{ Label{ text: \"hi\" } }",
+                ".to_lowercase(",
+            ),
+            (
+                "str_to_uppercase",
+                "let ok = fn(s) { return s.to_uppercase() }\nView{ Label{ text: \"hi\" } }",
+                ".to_uppercase(",
+            ),
+            (
+                "str_starts_with",
+                "let ok = fn(s) { return s.starts_with(\"a\") }\nView{ Label{ text: \"hi\" } }",
+                ".starts_with(",
+            ),
+            (
+                "str_ends_with",
+                "let ok = fn(s) { return s.ends_with(\"z\") }\nView{ Label{ text: \"hi\" } }",
+                ".ends_with(",
             ),
         ] {
             let dir = home.0.join(name);

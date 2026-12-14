@@ -130,6 +130,29 @@ pub fn app_is_open(app_id: &str) -> bool {
         .values()
         .any(|s| s.app_id.as_deref() == Some(app_id))
 }
+/// Close any open or queued instance of `app_id` (used when the user deletes an
+/// installed Creator Sandbox project from Studio).
+pub fn close_installed_app(app_id: &str) {
+    let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+    let matching: Vec<String> = q
+        .specs
+        .iter()
+        .filter(|(_, s)| s.app_id.as_deref() == Some(app_id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    if matching.is_empty() {
+        return;
+    }
+    for instance_id in matching {
+        if q.launches.iter().any(|id| id == &instance_id) {
+            q.launches.retain(|id| id != &instance_id);
+            q.specs.remove(&instance_id);
+        } else if !q.closes.iter().any(|id| id == &instance_id) {
+            q.closes.push_back(instance_id);
+        }
+    }
+    SignalToUI::set_ui_signal();
+}
 /// Whether an open instance of `app_id` is already running the exact `source` and `title`.
 pub fn running_matches(app_id: &str, source: &str, title: &str) -> bool {
     queue()
@@ -1333,5 +1356,153 @@ mod tests {
             )["pass"],
             true
         );
+    }
+
+    #[test]
+    fn all_five_flagship_splash_bundles_evaluate_and_draw_in_real_vm() {
+        use crate::studio_app::templates::{generate_splash_source_localized, StylePreset};
+        let cases: &[(&str, &str, &str, &str, StylePreset)] = &[
+            ("wanderatlas", "星辰旅行", "bilingual", "solari", StylePreset::TactileDark),
+            ("wanderatlas", "WanderAtlas", "en", "risograph", StylePreset::SunsetTide),
+            ("auraflow", "清风灵息", "zh", "cyanotype", StylePreset::TactileDark),
+            ("auraflow", "AuraFlow", "en", "ukiyoe_riso", StylePreset::LiquidOrb),
+            ("skypulse", "极光天气", "bilingual", "braun", StylePreset::MinimalInk),
+            ("skypulse", "SkyPulse", "en", "aviation_radar", StylePreset::TactileDark),
+            ("parislumiere", "左岸漫游", "zh", "art_deco", StylePreset::TactileDark),
+            ("parislumiere", "Paris Lumière", "en", "art_nouveau", StylePreset::SunsetTide),
+            ("pulsewire", "极客世界", "bilingual", "bloomberg", StylePreset::TactileDark),
+            ("pulsewire", "PulseWire", "en", "ft_broadsheet", StylePreset::MinimalInk),
+        ];
+
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let root = cx.with_vm(|vm| {
+            makepad_widgets::script_mod(vm);
+            super::script_mod(vm);
+            let value = script_eval!(vm, { use mod.widgets.* StudioApp{} });
+            WidgetRef::script_from_value(vm, value)
+        });
+        crate::glance_card::ensure_vocabulary(&mut cx);
+
+        for &(tid, title, locale, variant_id, style) in cases {
+            let jail = std::env::temp_dir().join(format!(
+                "octo-flagship-vm-{tid}-{variant_id}-{}",
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&jail).unwrap();
+            let source = generate_splash_source_localized(
+                title,
+                Some(tid),
+                style,
+                Some(variant_id),
+                locale,
+            );
+
+            let card = root.splash(&mut cx, ids!(card));
+            super::super::release_isolate(&mut cx, &card);
+            card.set_text(&mut cx, "");
+            if let Some(mut s) = card.borrow_mut() {
+                s.set_allow_net(false);
+                s.set_debug_name(&format!("test/{tid}/{variant_id}/main.splash"));
+            }
+            card.set_sandbox_dir(&mut cx, Some(jail.clone()));
+            card.set_storage_quota(&mut cx, Some(1024 * 1024));
+            card.set_device_consent(&mut cx, true);
+            card.set_host_tag(&mut cx, None);
+            card.set_host_caps(&mut cx, Vec::new());
+            card.set_host_prompts(&mut cx, false);
+            card.set_policy(&mut cx, Some(Vec::new()), Some(5_000_000));
+            card.set_memory_bytes(&mut cx, Some(16 * 1024 * 1024));
+            card.set_text(&mut cx, &source);
+
+            let mut children = 0usize;
+            if let Some(s) = card.borrow() {
+                s.children(&mut |_, _| children += 1);
+            }
+            assert!(
+                children > 0,
+                "flagship {tid}/{variant_id} ({locale}) failed Splash VM evaluation (0 root children)!"
+            );
+
+            // Trigger `load_state()` (normally fired by the 50ms startup timer) and pump
+            // async `on_render` script callbacks (`header.render()` / `body.render()`)
+            // just as the live Makepad event loop does!
+            record_frame(&mut cx, &root);
+            let called_load = card
+                .borrow_mut()
+                .expect("splash widget")
+                .call_script_fn(&mut cx, live_id!(load_state), &[]);
+            assert!(called_load, "flagship {tid}/{variant_id} missing load_state()");
+            for _ in 0..8 {
+                makepad_widgets::makepad_platform::makepad_script_std::pump(&mut cx);
+                makepad_widgets::makepad_platform::makepad_script_std::handle_script_tasks(&mut cx);
+            }
+            // Draw a real Makepad 2D frame through CachedView + Splash to verify zero stack/layout panics!
+            record_frame(&mut cx, &root);
+
+            // Inspect widget tree snapshot to confirm the renamed app title actually rendered into UI widgets!
+            let tree = root.borrow::<StudioApp>().unwrap().instrument(&mut cx);
+            let widgets = tree["widgets"].as_array().expect("widgets array");
+            assert!(
+                widgets.len() >= 15,
+                "flagship {tid}/{variant_id} rendered too few widgets: {} (tree: {})",
+                widgets.len(),
+                tree["tree"]
+            );
+            let has_title = widgets.iter().any(|w| {
+                w["text"].as_str().is_some_and(|t| t.contains(title))
+            });
+            assert!(
+                has_title,
+                "flagship {tid}/{variant_id} ({locale}) did not paint app title `{title}` in Splash widget tree!"
+            );
+
+            // Exercise live `toggle_lang()` inside the real Splash VM on bilingual bundles!
+            if locale == "bilingual" {
+                let toggled = card
+                    .borrow_mut()
+                    .expect("splash widget")
+                    .call_script_fn(&mut cx, live_id!(toggle_lang), &[]);
+                assert!(toggled, "flagship {tid}/{variant_id} missing toggle_lang()");
+                for _ in 0..8 {
+                    makepad_widgets::makepad_platform::makepad_script_std::pump(&mut cx);
+                    makepad_widgets::makepad_platform::makepad_script_std::handle_script_tasks(&mut cx);
+                }
+                record_frame(&mut cx, &root);
+                let after = root.borrow::<StudioApp>().unwrap().instrument(&mut cx);
+                assert!(
+                    after["widgets"].as_array().is_some_and(|ws| ws.len() >= 15),
+                    "flagship {tid}/{variant_id} lost widgets after toggle_lang()"
+                );
+            }
+
+            // Exercise pre-upgrade legacy JSON (missing `schema` and `*_zh` keys) and verify
+            // `load_state()` still recovers cleanly without `ERR_NOT_FOUND` widget loss!
+            if tid == "pulsewire" && locale == "bilingual" {
+                std::fs::write(
+                    jail.join("pulsewire.json"),
+                    r#"{"saved_ids":["seed-1"],"saved_stories":[{"id":"seed-1","title":"Legacy"}]}"#,
+                )
+                .unwrap();
+                let reloaded = card
+                    .borrow_mut()
+                    .expect("splash widget")
+                    .call_script_fn(&mut cx, live_id!(load_state), &[]);
+                assert!(reloaded);
+                for _ in 0..8 {
+                    makepad_widgets::makepad_platform::makepad_script_std::pump(&mut cx);
+                    makepad_widgets::makepad_platform::makepad_script_std::handle_script_tasks(&mut cx);
+                }
+                record_frame(&mut cx, &root);
+                let legacy_tree = root.borrow::<StudioApp>().unwrap().instrument(&mut cx);
+                assert!(
+                    legacy_tree["widgets"].as_array().is_some_and(|ws| ws.len() >= 15),
+                    "pulsewire failed recovery from pre-upgrade legacy JSON"
+                );
+            }
+
+            super::super::release_isolate(&mut cx, &card);
+            card.set_text(&mut cx, "");
+            let _ = std::fs::remove_dir_all(&jail);
+        }
     }
 }

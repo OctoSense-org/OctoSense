@@ -3,7 +3,7 @@
 //! for OctoSense Studio (ADR 0016).
 
 use super::templates::{
-    find_style_variant, find_template, generate_listing, generate_manifest,
+    escape_splash_str, find_style_variant, find_template, generate_listing, generate_manifest,
     generate_splash_source_localized, localized_template_title, pick_variant_for_preset,
     slugify_app_id, IconKind, StylePreset, TEMPLATES,
 };
@@ -49,16 +49,16 @@ impl ProjectStage {
 }
 
 impl StudioProject {
-    /// True when the app is published to App Hub, installed to Home, or in Live stage.
+    /// True when the app has genuinely been installed to Home or packaged for App Hub.
     pub fn is_published(&self) -> bool {
-        self.stage == ProjectStage::Live || self.published_to_hub || self.installed
+        self.published_to_hub || self.installed
     }
 
     /// Canonical user-facing status label for My Work filter badges.
     pub fn status_label(&self) -> &'static str {
         if self.published_to_hub {
-            "Published"
-        } else if self.installed || self.stage == ProjectStage::Live {
+            "Hub Ready"
+        } else if self.installed {
             "Installed"
         } else {
             self.stage.badge()
@@ -223,6 +223,20 @@ pub fn take_shell_actions() -> Vec<ShellAction> {
     q.drain(..).collect()
 }
 
+static PROJECT_SYNC_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic counter bumped whenever a background or external path (AI workspace sync,
+/// fullscreen voice refine, delete) updates project metadata on disk so `StudioAppView`
+/// refreshes its in-memory list instead of overwriting disk changes with stale state.
+pub fn project_sync_generation() -> u64 {
+    PROJECT_SYNC_GEN.load(Ordering::Acquire)
+}
+
+fn bump_project_sync_generation() {
+    PROJECT_SYNC_GEN.fetch_add(1, Ordering::AcqRel);
+    makepad_widgets::makepad_platform::SignalToUI::set_ui_signal();
+}
+
 fn next_project_nonce() -> u64 {
     static NONCE: AtomicU64 = AtomicU64::new(1);
     NONCE.fetch_add(1, Ordering::Relaxed)
@@ -263,6 +277,7 @@ pub fn project_src_dir(root: &Path, id: &str) -> PathBuf {
 }
 
 pub fn load_all_projects() -> Vec<StudioProject> {
+    flush_pending_writes();
     load_all_projects_at(&projects_root())
 }
 
@@ -365,25 +380,42 @@ pub fn save_snapshot_at(root: &Path, project: &StudioProject) -> Result<(), Stri
             std::fs::copy(&from, snap.join(name)).map_err(|e| e.to_string())?;
         }
     }
+    let meta = serde_json::to_string_pretty(project).map_err(|e| e.to_string())?;
+    std::fs::write(snap.join("project.json"), meta).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 pub fn rollback_snapshot(project: &mut StudioProject) -> Result<String, String> {
     flush_pending_writes();
-    rollback_snapshot_at(&projects_root(), project)
+    let msg = rollback_snapshot_at(&projects_root(), project)?;
+    let _ = stage_project_for_agent(project);
+    if project.installed {
+        let _ = install_to_home(project);
+    }
+    bump_project_sync_generation();
+    Ok(msg)
 }
 
 pub fn rollback_snapshot_at(root: &Path, project: &mut StudioProject) -> Result<String, String> {
     if project.version <= 1 {
         return Err("Already at the earliest version (v1).".to_string());
     }
-    let prev = project.version - 1;
-    let snap = project_dir(root, &project.id)
-        .join("snapshots")
-        .join(format!("v{prev}"));
-    if !snap.join("main.splash").is_file() {
-        return Err(format!("Snapshot v{prev} not found."));
+    let snapshots_dir = project_dir(root, &project.id).join("snapshots");
+    let mut target_ver = None;
+    for candidate in (1..project.version).rev() {
+        if snapshots_dir
+            .join(format!("v{candidate}"))
+            .join("main.splash")
+            .is_file()
+        {
+            target_ver = Some(candidate);
+            break;
+        }
     }
+    let Some(prev) = target_ver else {
+        return Err(format!("No earlier snapshot found before v{}.", project.version));
+    };
+    let snap = snapshots_dir.join(format!("v{prev}"));
     let src = project_src_dir(root, &project.id);
     std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
     for name in ["manifest.json", "main.splash", "listing.json"] {
@@ -392,9 +424,27 @@ pub fn rollback_snapshot_at(root: &Path, project: &mut StudioProject) -> Result<
             std::fs::copy(&from, src.join(name)).map_err(|e| e.to_string())?;
         }
     }
+    if let Ok(bytes) = std::fs::read(snap.join("project.json")) {
+        if let Ok(prev_meta) = serde_json::from_slice::<StudioProject>(&bytes) {
+            project.title = prev_meta.title;
+            project.subtitle = prev_meta.subtitle;
+            project.idea = prev_meta.idea;
+            project.category = prev_meta.category;
+            project.template_id = prev_meta.template_id;
+            project.style_variant = prev_meta.style_variant;
+            project.style = prev_meta.style;
+            project.icon = prev_meta.icon;
+            project.ux_score = prev_meta.ux_score;
+            project.locale = prev_meta.locale;
+        }
+    }
     project.version = prev;
     project.updated_at = now_secs();
     project.last_status = format!("Restored snapshot v{prev}");
+    project
+        .recent_changes
+        .insert(0, format!("Rolled back to v{prev}"));
+    project.recent_changes.truncate(5);
     save_project_at(root, project)?;
     Ok(project.last_status.clone())
 }
@@ -601,6 +651,12 @@ pub fn build_from_template_custom(
         initial_changes.push("Chinese (中文) UI enabled".to_string());
     }
 
+    let derived_style = match chosen_variant {
+        Some(v) if v.is_dark => StylePreset::TactileDark,
+        Some(_) if tpl.default_style == StylePreset::TactileDark => StylePreset::LiquidOrb,
+        _ => tpl.default_style,
+    };
+
     StudioProject {
         id,
         app_id,
@@ -610,7 +666,7 @@ pub fn build_from_template_custom(
         category: tpl.store_category.to_string(),
         template_id: Some(tpl.id.to_string()),
         style_variant: chosen_variant.map(|v| v.id.to_string()),
-        style: tpl.default_style,
+        style: derived_style,
         icon: tpl.icon,
         stage: ProjectStage::Develop,
         version: 1,
@@ -716,61 +772,117 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
     }
 }
 
-/// Update an existing project's identity cleanly when building from a fresh typed/spoken idea.
+/// Update an existing project's idea & style cleanly.
+/// For brand-new blank drafts (`!installed && !published_to_hub && version == 1 && template_id.is_none()`),
+/// derives a fresh title, template, and `app_id`. For already-built or installed apps, preserves
+/// `app_id`, custom title, and installed Home link so editing Step 1 never orphans an installed app.
 pub fn recompute_project_from_idea(project: &mut StudioProject, idea: &str, style: StylePreset) {
     let trimmed = idea.trim();
+    let is_fresh_blank = !project.installed
+        && !project.published_to_hub
+        && project.version <= 1
+        && (project.title == "New App" || project.idea.trim().is_empty());
     project.style = style;
     project.updated_at = now_secs();
     if !trimmed.is_empty() {
         project.idea = trimmed.to_string();
-        let new_title = extract_title_from_template_prompt(trimmed, &infer_title_from_idea(trimmed));
-        project.title = new_title;
-        project.icon = infer_icon_from_idea(trimmed);
-        project.category = infer_category_from_idea(trimmed).to_string();
-        let tid = infer_template_from_idea(trimmed).unwrap_or(match style {
-            StylePreset::TactileDark => "pocket_ledger",
-            StylePreset::MinimalInk => "pulsewire",
-            StylePreset::SunsetTide => "parislumiere",
-            StylePreset::LiquidOrb => "auraflow",
-        });
-        project.template_id = Some(tid.to_string());
-        if let Some(v) = pick_variant_for_preset(tid, style, None) {
-            project.style_variant = Some(v.id.to_string());
-            project.ux_score = v.judge_score;
-        }
         if let Some(loc) = infer_locale_from_text(trimmed) {
             project.locale = loc.to_string();
         }
-        let suffix = (project.updated_at % 100_000).wrapping_add(next_project_nonce());
-        let base_slug = slugify_app_id(&project.title);
-        project.app_id = format!("{base_slug}-{suffix}");
-        project.subtitle = format!("{} \u{00b7} Built in Studio", style.title());
+        if is_fresh_blank {
+            let new_title =
+                extract_title_from_template_prompt(trimmed, &infer_title_from_idea(trimmed));
+            project.title = new_title;
+            project.icon = infer_icon_from_idea(trimmed);
+            project.category = infer_category_from_idea(trimmed).to_string();
+            let tid = infer_template_from_idea(trimmed).unwrap_or(match style {
+                StylePreset::TactileDark => "pocket_ledger",
+                StylePreset::MinimalInk => "pulsewire",
+                StylePreset::SunsetTide => "parislumiere",
+                StylePreset::LiquidOrb => "auraflow",
+            });
+            project.template_id = Some(tid.to_string());
+            if let Some(v) = pick_variant_for_preset(tid, style, None) {
+                project.style_variant = Some(v.id.to_string());
+                project.ux_score = v.judge_score;
+            }
+            let suffix = (project.updated_at % 100_000).wrapping_add(next_project_nonce());
+            let base_slug = slugify_app_id(&project.title);
+            project.app_id = format!("{base_slug}-{suffix}");
+            project.subtitle = format!("{} \u{00b7} Built in Studio", style.title());
+        } else {
+            // Preserve existing `app_id`, template archetype, and custom title!
+            if let Some(explicit_rename) = extract_rename_target(trimmed, &project.title) {
+                project.title = explicit_rename;
+            }
+            let tid = project.template_id.clone().unwrap_or_else(|| {
+                infer_template_from_idea(trimmed)
+                    .unwrap_or(match style {
+                        StylePreset::TactileDark => "pocket_ledger",
+                        StylePreset::MinimalInk => "pulsewire",
+                        StylePreset::SunsetTide => "parislumiere",
+                        StylePreset::LiquidOrb => "auraflow",
+                    })
+                    .to_string()
+            });
+            project.template_id = Some(tid.clone());
+            if let Some(v) = pick_variant_for_preset(&tid, style, project.style_variant.as_deref()) {
+                project.style_variant = Some(v.id.to_string());
+                project.ux_score = v.judge_score;
+            }
+            project.subtitle = format!("{} \u{00b7} Built in Studio", style.title());
+        }
     }
 }
 
-/// Replace an existing project's title in-place inside `src/manifest.json` and `src/main.splash`
-/// (preserving any prior AI customizations in `main.splash`), falling back to full template
-/// generation when no `main.splash` exists yet.
+/// Replace an existing project's title in-place inside `src/manifest.json`, `src/listing.json`,
+/// and `src/main.splash` (preserving any prior AI customizations in `main.splash`), falling back
+/// to full template generation when no `main.splash` exists yet.
 fn write_title_rename_at(root: &Path, project: &StudioProject, old_title: &str) -> Result<(), String> {
     let src = project_src_dir(root, &project.id);
     let splash_path = src.join("main.splash");
     if let Ok(existing) = std::fs::read_to_string(&splash_path) {
         if !existing.trim().is_empty() {
-            let safe_new = project.title.replace('"', "'");
-            let mut updated = existing.clone();
-            if !old_title.trim().is_empty() {
-                let safe_old = old_title.trim().replace('"', "'");
-                updated = updated.replace(&safe_old, &safe_new);
-            }
-            if let Some(tid) = project.template_id.as_deref() {
-                if let Some(tpl) = find_template(tid) {
-                    updated = updated.replace(tpl.name, &safe_new);
-                    let zh_def = localized_template_title(Some(tid), tpl.name, "zh");
-                    if !zh_def.is_empty() && zh_def != safe_new {
-                        updated = updated.replace(&zh_def, &safe_new);
+            let safe_new = escape_splash_str(&project.title);
+            let has_app_title_const = existing
+                .lines()
+                .any(|l| l.trim_start().starts_with("let app_title = "));
+            let updated = if has_app_title_const {
+                let mut out = String::with_capacity(existing.len() + 32);
+                let mut replaced = false;
+                for (idx, line) in existing.lines().enumerate() {
+                    if idx == 0 && line.starts_with("// ") {
+                        if let Some(dash) = line.find(" — ") {
+                            out.push_str(&format!("// {safe_new}{}\n", &line[dash..]));
+                            continue;
+                        }
+                    }
+                    if !replaced && line.trim_start().starts_with("let app_title = ") {
+                        out.push_str(&format!("let app_title = \"{safe_new}\"\n"));
+                        replaced = true;
+                    } else {
+                        out.push_str(line);
+                        out.push('\n');
                     }
                 }
-            }
+                out
+            } else {
+                let mut u = existing.clone();
+                if !old_title.trim().is_empty() {
+                    let safe_old = escape_splash_str(old_title.trim());
+                    u = u.replace(&safe_old, &safe_new);
+                }
+                if let Some(tid) = project.template_id.as_deref() {
+                    if let Some(tpl) = find_template(tid) {
+                        u = u.replace(tpl.name, &safe_new);
+                        let zh_def = localized_template_title(Some(tid), tpl.name, "zh");
+                        if !zh_def.is_empty() && zh_def != safe_new {
+                            u = u.replace(&zh_def, &safe_new);
+                        }
+                    }
+                }
+                u
+            };
             std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
             let manifest = generate_manifest(&project.app_id, &project.title, &project.semver);
             std::fs::write(
@@ -778,36 +890,59 @@ fn write_title_rename_at(root: &Path, project: &StudioProject, old_title: &str) 
                 serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?;
+            let listing = generate_listing(
+                &project.title,
+                &project.subtitle,
+                &project.idea,
+                &project.category,
+                &project.semver,
+            );
+            std::fs::write(
+                src.join("listing.json"),
+                serde_json::to_string_pretty(&listing).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
             std::fs::write(&splash_path, updated).map_err(|e| e.to_string())?;
             save_project_at(root, project)?;
+            save_snapshot_at(root, project)?;
             return Ok(());
         }
     }
     write_project_files_at(root, project)
 }
 
-/// Rename a project cleanly, updating its manifest, Splash title, and installed Home bundle.
+/// Rename a project cleanly, updating its manifest, listing, Splash title, snapshot, and installed Home bundle.
 pub fn rename_project(project: &mut StudioProject, new_title: &str) -> bool {
-    let clean: String = new_title.trim().chars().take(28).collect();
+    let clean: String = new_title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(28)
+        .collect();
     let clean = clean.trim();
     if clean.is_empty() || clean == project.title {
         return false;
     }
+    flush_pending_writes();
+    let root = projects_root();
+    let _ = save_snapshot_at(&root, project);
     let old_title = project.title.clone();
     project.title = clean.to_string();
+    project.version = project.version.saturating_add(1);
     project.updated_at = now_secs();
     project.last_status = format!("Renamed to \"{}\"", project.title);
     project
         .recent_changes
         .insert(0, format!("Renamed app to \"{}\"", project.title));
     project.recent_changes.truncate(5);
-    flush_pending_writes();
-    let root = projects_root();
     let _ = write_title_rename_at(&root, project, &old_title);
     let _ = stage_project_for_agent(project);
     if project.installed {
         let _ = install_to_home(project);
     }
+    bump_project_sync_generation();
     true
 }
 
@@ -921,7 +1056,32 @@ pub fn read_project_source(project: &StudioProject) -> String {
 }
 
 pub fn delete_project(project_id: &str) -> Result<(), String> {
-    delete_project_at(&projects_root(), project_id)
+    let root = projects_root();
+    let dir = project_dir(&root, project_id);
+    // Uninstall Creator Sandbox bundle BEFORE removing the project directory so
+    // `load_all_projects_at` never resurrects the deleted app as `installed-<slug>`.
+    let app_id = std::fs::read(dir.join("project.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<StudioProject>(&bytes).ok())
+        .map(|p| p.app_id)
+        .or_else(|| {
+            project_id
+                .strip_prefix("installed-")
+                .map(|slug| format!("dev.studio.{slug}"))
+        });
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    if let Some(id) = app_id.as_deref() {
+        let _ = crate::host_tools::studio_bundles::uninstall_creator_app(id);
+    }
+    if let Some(ws) = crate::system_chat::workspace::current() {
+        let staged = ws.join("studio_projects").join(project_id);
+        if staged.exists() {
+            let _ = std::fs::remove_dir_all(&staged);
+        }
+    }
+    let res = delete_project_at(&root, project_id);
+    bump_project_sync_generation();
+    res
 }
 
 pub fn delete_project_at(root: &Path, project_id: &str) -> Result<(), String> {
@@ -948,6 +1108,9 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
     let manifest_raw = std::fs::read_to_string(src.join("manifest.json")).unwrap_or_default();
     let splash_raw = std::fs::read_to_string(src.join("main.splash")).unwrap_or_default();
 
+    let mut permissions_ok = true;
+    let mut permissions_detail = "Derived deterministically from manifest.json".to_string();
+
     match serde_json::from_str::<Value>(&manifest_raw) {
         Ok(val) => {
             let caps: Vec<String> = val["capabilities"]
@@ -963,7 +1126,15 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
             } else {
                 permissions_summary = caps.join(", ");
             }
-            if val["id"].as_str().map(|s| s.starts_with("dev.studio.")).unwrap_or(false) == false {
+            if caps.iter().any(|c| c != "storage") {
+                permissions_ok = false;
+                permissions_detail = "Offline Studio apps only allow storage capability".to_string();
+            }
+            if !val["id"]
+                .as_str()
+                .map(|s| s.starts_with("dev.studio."))
+                .unwrap_or(false)
+            {
                 bundle_valid = false;
                 bundle_detail = "App id must start with dev.studio.".to_string();
             }
@@ -971,6 +1142,8 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
         Err(e) => {
             bundle_valid = false;
             bundle_detail = format!("Invalid manifest.json: {e}");
+            permissions_ok = false;
+            permissions_detail = "Cannot verify permissions without valid manifest.json".to_string();
         }
     }
 
@@ -981,7 +1154,7 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
         && !splash_raw.contains("{{assets}}");
 
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-    if bundle_valid && offline_safe {
+    if bundle_valid {
         if let Err(err) = crate::host_tools::studio_bundles::check_creator_dir(&src) {
             bundle_valid = false;
             bundle_detail = err;
@@ -1014,8 +1187,8 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
     });
     checks.push(PreflightCheck {
         label: format!("Permissions: {permissions_summary}"),
-        passed: true,
-        detail: "Derived deterministically from manifest.json".to_string(),
+        passed: permissions_ok,
+        detail: permissions_detail,
     });
 
     let mut hasher = Sha256::new();
@@ -1593,6 +1766,9 @@ pub fn sync_project_from_workspace_dir_at(
         return None;
     }
 
+    // Ensure current pre-sync version is safely snapshotted before overwriting `src_dir`.
+    let _ = save_snapshot_at(root, project);
+
     let _ = std::fs::create_dir_all(&src_dir);
     if std::fs::write(src_dir.join("manifest.json"), &manifest_text).is_err()
         || std::fs::write(src_dir.join("main.splash"), &next_splash).is_err()
@@ -1602,6 +1778,17 @@ pub fn sync_project_from_workspace_dir_at(
 
     if title_changed {
         project.title = next_title.clone();
+        let listing = generate_listing(
+            &project.title,
+            &project.subtitle,
+            &project.idea,
+            &project.category,
+            &project.semver,
+        );
+        let _ = std::fs::write(
+            src_dir.join("listing.json"),
+            serde_json::to_string_pretty(&listing).unwrap_or_default(),
+        );
     }
     if project.locale == "en"
         && next_splash
@@ -1621,6 +1808,7 @@ pub fn sync_project_from_workspace_dir_at(
     project.recent_changes.insert(0, change_note);
     project.recent_changes.truncate(5);
     let _ = save_project_at(root, project);
+    let _ = save_snapshot_at(root, project);
     Some(project.last_status.clone())
 }
 
@@ -1639,6 +1827,7 @@ pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
             if project.installed {
                 let _ = install_to_home(project);
             }
+            bump_project_sync_generation();
             return Some(msg);
         }
     }
@@ -1655,6 +1844,7 @@ pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
             let splash_changed = !bundle.source.trim().is_empty() && bundle.source != current_src;
             let title_changed = !bundle.name.trim().is_empty() && bundle.name.trim() != project.title;
             if splash_changed || title_changed {
+                let _ = save_snapshot_at(&root, project);
                 let _ = std::fs::create_dir_all(&src_dir);
                 if title_changed {
                     project.title = bundle.name.trim().to_string();
@@ -1663,6 +1853,17 @@ pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
                 let _ = std::fs::write(
                     src_dir.join("manifest.json"),
                     serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+                );
+                let listing = generate_listing(
+                    &project.title,
+                    &project.subtitle,
+                    &project.idea,
+                    &project.category,
+                    &project.semver,
+                );
+                let _ = std::fs::write(
+                    src_dir.join("listing.json"),
+                    serde_json::to_string_pretty(&listing).unwrap_or_default(),
                 );
                 if !splash_changed || std::fs::write(src_dir.join("main.splash"), &bundle.source).is_ok() {
                     project.installed = true;
@@ -1674,6 +1875,8 @@ pub fn sync_project_from_agent(project: &mut StudioProject) -> Option<String> {
                         .insert(0, "Synced AI-built bundle from installed app".to_string());
                     project.recent_changes.truncate(5);
                     let _ = save_project_at(&root, project);
+                    let _ = save_snapshot_at(&root, project);
+                    bump_project_sync_generation();
                     return Some(project.last_status.clone());
                 }
             }
@@ -1743,6 +1946,7 @@ pub fn refine_open_app_by_voice(
             let _ = write_project_files_at(&root, project);
         }
         let _ = install_to_home(project);
+        bump_project_sync_generation();
         Some(instant_changes.join(" · "))
     } else {
         None
@@ -1784,8 +1988,21 @@ pub fn dispatch_ai_refinement(
     project: &mut StudioProject,
     instruction: &str,
 ) -> Result<RefinementOutcome, String> {
+    dispatch_ai_refinement_ex(project, instruction, instruction, false)
+}
+
+/// Dispatch an AI build/refinement turn with separate `instant_input` (raw user text for
+/// deterministic extraction) and `agent_prompt` (full prompt for the System Agent),
+/// optionally locking the user's selected `style_variant` before writing & staging files.
+pub fn dispatch_ai_refinement_ex(
+    project: &mut StudioProject,
+    instant_input: &str,
+    agent_prompt: &str,
+    lock_style_variant: bool,
+) -> Result<RefinementOutcome, String> {
     flush_pending_writes();
-    let trimmed = instruction.trim();
+    let trimmed = agent_prompt.trim();
+    let instant_trimmed = instant_input.trim();
     if trimmed.is_empty() {
         return Err("Speak or type a refinement instruction first.".to_string());
     }
@@ -1796,11 +2013,18 @@ pub fn dispatch_ai_refinement(
     let old_locale = project.locale.clone();
     let old_style = project.style;
     let old_variant = project.style_variant.clone();
+    let old_score = project.ux_score;
 
     // 1. Apply any deterministic instant refinements right away (e.g. rename, Chinese/Bilingual, Dark mode).
-    let instant_changes = apply_instant_refinement(project, trimmed);
+    let mut instant_changes = apply_instant_refinement(project, instant_trimmed);
+    if lock_style_variant && project.style_variant != old_variant {
+        project.style_variant = old_variant.clone();
+        project.style = old_style;
+        project.ux_score = old_score;
+        instant_changes.retain(|c| !c.starts_with("Applied "));
+    }
     let instant_only_toggle = matches!(
-        trimmed,
+        instant_trimmed,
         "中文 / EN"
             | "More colorful"
             | "Dark mode"
@@ -1841,11 +2065,10 @@ pub fn dispatch_ai_refinement(
     if !instant_only_toggle {
         match can_dispatch_to_system_agent() {
             Ok(()) => {
-                if instant_changes.is_empty() {
-                    project.version = project.version.saturating_add(1);
-                    project.stage = ProjectStage::Develop;
-                    project.updated_at = now_secs();
-                }
+                // Keep `project.version` until the AI turn actually commits valid edits
+                // (avoiding version skips like v1 -> v2 -> v3 with no v2 snapshot).
+                project.stage = ProjectStage::Develop;
+                project.updated_at = now_secs();
                 let bundle_hint = match &staged_rel {
                     Some(rel) => format!(
                         "The starter bundle is ALREADY staged in your workspace at `{rel}` \
@@ -1896,7 +2119,7 @@ pub fn dispatch_ai_refinement(
     } else if !instant_changes.is_empty() {
         instant_changes[0].clone()
     } else if ai_dispatched {
-        format!("AI building v{}: {}", project.version, trimmed)
+        format!("AI refining v{}: {}", project.version, trimmed)
     } else {
         // Nothing changed locally AND AI couldn't start — tell the user clearly!
         let err = ai_skip_reason.unwrap_or_else(|| "Could not start AI build.".to_string());
@@ -2308,5 +2531,215 @@ mod tests {
         assert_eq!(proj.title, "硅谷前沿");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn all_40_style_variants_meet_wcag_aa_contrast() {
+        use super::super::templates::{contrast_ratio, resolve_splash_palette};
+        let mut count = 0usize;
+        for tpl in TEMPLATES {
+            let variants = styles_for_template(tpl.id);
+            assert_eq!(variants.len(), 5, "template {} must have 5 variants", tpl.id);
+            for v in variants {
+                let p = resolve_splash_palette(v);
+                let checks: &[(&str, (u8, u8, u8), (u8, u8, u8), f64)] = &[
+                    ("ink/bg_canvas", p.ink, p.bg_canvas, 7.0),
+                    ("ink/surface", p.ink, p.surface, 7.0),
+                    ("ink/surface_alt", p.ink, p.surface_alt, 7.0),
+                    ("ink/done_bg", p.ink, p.done_bg, 7.0),
+                    ("muted/bg_canvas", p.muted, p.bg_canvas, 4.5),
+                    ("muted/surface", p.muted, p.surface, 4.5),
+                    ("muted/surface_alt", p.muted, p.surface_alt, 4.5),
+                    ("muted/done_bg", p.muted, p.done_bg, 4.5),
+                    ("accent/surface", p.accent, p.surface, 4.5),
+                    ("accent/surface_alt", p.accent, p.surface_alt, 4.5),
+                    ("on_accent/accent", p.on_accent, p.accent, 4.5),
+                    ("accent_alt/surface", p.accent_alt, p.surface, 4.5),
+                    ("on_accent/accent_alt", p.on_accent, p.accent_alt, 4.5),
+                    ("on_ink/ink", p.on_ink, p.ink, 7.0),
+                    ("badge_fg/badge_bg", p.badge_fg, p.badge_bg, 4.5),
+                ];
+                for &(pair, fg, bg, min_cr) in checks {
+                    let cr = contrast_ratio(fg, bg);
+                    assert!(
+                        cr >= min_cr,
+                        "WCAG contrast fail on {}/{} ({}): fg={:?} bg={:?} cr={:.2} < {:.1}",
+                        tpl.id, v.id, pair, fg, bg, cr, min_cr
+                    );
+                }
+                count += 1;
+            }
+        }
+        assert_eq!(count, 40, "must verify all 40 style variants");
+    }
+
+    #[test]
+    fn five_flagship_apps_full_dev_refine_rollback_publish_delete_lifecycle() {
+        let tmp = std::env::temp_dir().join(format!("octo-studio-5flagship-e2e-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cases: &[(&str, &str, &str, &str)] = &[
+            ("wanderatlas", "solari", "用这个模版做一个京都深度游", "星辰旅行"),
+            ("auraflow", "wabisabi", "用这个模版做一个冥想呼吸助手", "清风灵息"),
+            ("skypulse", "braun", "用这个模版做一个冲浪气象站", "极光天气"),
+            ("parislumiere", "art_deco", "用这个模版做一个左岸咖啡漫步", "左岸漫游"),
+            ("pulsewire", "bloomberg", "用这个模版做一个AI前沿简报", "极客世界"),
+        ];
+
+        for &(tid, init_variant, prompt, renamed_zh) in cases {
+            // 1. Create custom project from template + variant + Chinese voice prompt
+            let mut proj = create_from_template_custom_at(&tmp, tid, Some(init_variant), Some(prompt))
+                .expect("create flagship project");
+            assert_eq!(proj.template_id.as_deref(), Some(tid));
+            assert_eq!(proj.style_variant.as_deref(), Some(init_variant));
+            let initial_title = proj.title.clone();
+            let initial_locale = proj.locale.clone();
+            let src0 = std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("main.splash")).unwrap();
+            assert!(src0.contains("let app_title ="), "{tid} missing let app_title");
+            assert!(src0.contains("bottom: 108"), "{tid} missing ScrollYView bottom clearance");
+            assert!(!src0.contains(".to_lowercase("), "{tid} must not call missing .to_lowercase(");
+            assert!(run_preflight_at(&tmp, &proj).all_passed, "{tid} initial preflight failed");
+
+            // 2. Save v1 snapshot, then rename to custom Chinese title (updates manifest + listing + splash)
+            save_snapshot_at(&tmp, &proj).unwrap();
+            let old_title = proj.title.clone();
+            proj.title = renamed_zh.to_string();
+            proj.version = proj.version.saturating_add(1);
+            write_title_rename_at(&tmp, &proj, &old_title).unwrap();
+            save_project_at(&tmp, &proj).unwrap();
+
+            let src_renamed = std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("main.splash")).unwrap();
+            let manifest_renamed = std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("manifest.json")).unwrap();
+            let listing_renamed = std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("listing.json")).unwrap();
+            assert!(src_renamed.contains(renamed_zh), "{tid} splash missing renamed title");
+            assert!(manifest_renamed.contains(renamed_zh), "{tid} manifest missing renamed title");
+            assert!(listing_renamed.contains(renamed_zh), "{tid} listing missing renamed title");
+            assert!(run_preflight_at(&tmp, &proj).all_passed, "{tid} renamed preflight failed");
+
+            // 3. Switch locales (zh -> bilingual) and verify native lang + toggle injection
+            proj.locale = "bilingual".to_string();
+            write_project_files_at(&tmp, &proj).unwrap();
+            let src_bi = std::fs::read_to_string(project_src_dir(&tmp, &proj.id).join("main.splash")).unwrap();
+            assert!(src_bi.contains("let lang = \"zh\""), "{tid} bilingual must initialize lang=zh");
+            assert!(src_bi.contains("let show_lang_toggle = true"), "{tid} bilingual must show toggle");
+            assert!(run_preflight_at(&tmp, &proj).all_passed, "{tid} bilingual preflight failed");
+
+            // 4. Cycle through ALL 5 curated style variants and verify every one passes preflight
+            for v in styles_for_template(tid) {
+                proj.style_variant = Some(v.id.to_string());
+                proj.style = if v.is_dark { StylePreset::TactileDark } else { StylePreset::MinimalInk };
+                write_project_files_at(&tmp, &proj).unwrap();
+                let rep = run_preflight_at(&tmp, &proj);
+                assert!(rep.all_passed, "{tid}/{} variant preflight failed: {:?}", v.id, rep.checks);
+            }
+
+            // 5. Rollback across a version gap (v4 -> v2 renamed snapshot, then v2 -> v1 initial snapshot)
+            //    verifying BOTH source AND metadata (title, locale, variant) restore cleanly at each step!
+            proj.version = proj.version.saturating_add(2); // simulate skipped version gap
+            let restored_v2 = rollback_snapshot_at(&tmp, &mut proj).expect("first rollback must scan back to v2");
+            assert!(restored_v2.contains("v2"), "{tid} should scan back to v2 snapshot, got: {restored_v2}");
+            assert_eq!(proj.version, 2, "{tid} first rollback version must be 2");
+            assert_eq!(proj.title, renamed_zh, "{tid} v2 snapshot must preserve renamed title");
+
+            let restored_v1 = rollback_snapshot_at(&tmp, &mut proj).expect("second rollback must restore v1");
+            assert!(restored_v1.contains("v1"), "{tid} should restore v1 snapshot, got: {restored_v1}");
+            assert_eq!(proj.version, 1, "{tid} rollback version must be 1");
+            assert_eq!(proj.title, initial_title, "{tid} rollback must restore title");
+            assert_eq!(proj.locale, initial_locale, "{tid} rollback must restore locale");
+            assert_eq!(proj.style_variant.as_deref(), Some(init_variant), "{tid} rollback must restore variant");
+            assert!(run_preflight_at(&tmp, &proj).all_passed, "{tid} rolled-back preflight failed");
+
+            // 6. Export share pack + prepare App Hub submission (Publish stage verification)
+            let pack_path = export_share_pack_at(&tmp, &mut proj).expect("export share pack");
+            assert!(pack_path.is_file(), "{tid} share pack must exist");
+            let pack_json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&pack_path).unwrap()).unwrap();
+            assert_eq!(pack_json["format"], "octosense-creator-pack/v1");
+            assert!(!pack_json["sha256"].as_str().unwrap_or_default().is_empty());
+
+            let hub_path = prepare_apphub_submission_at(&tmp, &mut proj).expect("prepare apphub submission");
+            assert!(hub_path.is_file(), "{tid} hub submission must exist");
+            assert!(proj.published_to_hub);
+            assert!(proj.is_published());
+            let hub_json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&hub_path).unwrap()).unwrap();
+            assert_eq!(hub_json["sha256"], pack_json["sha256"]);
+
+            // 7. Delete project and verify full disk cleanup
+            delete_project_at(&tmp, &proj.id).expect("delete project");
+            assert!(!project_dir(&tmp, &proj.id).exists(), "{tid} dir must be removed on delete");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preflight_validates_permissions_and_syntax_even_with_external_url() {
+        let tmp = std::env::temp_dir().join(format!("octo-studio-preflight-honest-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let proj = create_from_template_at(&tmp, "skypulse").unwrap();
+        let src_dir = project_src_dir(&tmp, &proj.id);
+
+        // Inject BOTH an external URL AND an invalid Splash method (.to_lowercase) + bad capability ("net")
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(src_dir.join("manifest.json")).unwrap()).unwrap();
+        manifest["capabilities"] = serde_json::json!(["storage", "net"]);
+        std::fs::write(src_dir.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+        std::fs::write(
+            src_dir.join("main.splash"),
+            "let q = \"https://bad.example\".to_lowercase()\nView{ Label{ text: q } }",
+        )
+        .unwrap();
+
+        let report = run_preflight_at(&tmp, &proj);
+        assert!(!report.all_passed);
+        let offline = report.checks.iter().find(|c| c.label == "100% Offline Safe").unwrap();
+        let perms = report.checks.iter().find(|c| c.label.starts_with("Permissions:")).unwrap();
+        let lint = report.checks.iter().find(|c| c.label == "Bundle Valid").unwrap();
+        assert!(!offline.passed, "external URL must fail Offline-safe");
+        assert!(!perms.passed, "network capability must fail Permissions check honestly");
+        assert!(!lint.passed, "Bundle Valid check must still run and catch .to_lowercase even when Offline-safe fails");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn editing_idea_on_existing_installed_project_preserves_app_id_and_title() {
+        let mut proj = build_from_template_custom("wanderatlas", Some("solari"), Some("My Kyoto Trip"));
+        proj.installed = true;
+        proj.title = "星辰京都".to_string();
+        let orig_app_id = proj.app_id.clone();
+
+        recompute_project_from_idea(&mut proj, "Add more ramen cafes and subway tips", StylePreset::TactileDark);
+        assert_eq!(proj.app_id, orig_app_id, "editing idea must never change app_id of an installed app");
+        assert_eq!(proj.title, "星辰京都", "editing idea must preserve custom title");
+        assert_eq!(proj.template_id.as_deref(), Some("wanderatlas"), "editing idea must preserve archetype");
+        assert!(proj.installed, "editing idea must preserve installed flag");
+    }
+
+    #[test]
+    fn secondary_dark_templates_remap_light_backgrounds_without_inverting_text() {
+        let habit_dark = generate_splash_source_localized(
+            "Night Habit",
+            Some("habit_grid"),
+            StylePreset::TactileDark,
+            Some("midnight_grid"),
+            "en",
+        );
+        assert!(!habit_dark.contains("draw_bg.color: #xf0fdf4"));
+        assert!(!habit_dark.contains("draw_bg +: {color: #xffffff"));
+        assert!(habit_dark.contains("draw_text.color: #xffffff"), "checkmark white ink must remain intact");
+
+        let focus_dark = generate_splash_source_localized(
+            "Night Focus",
+            Some("focus_timer"),
+            StylePreset::TactileDark,
+            Some("carbon_chrono"),
+            "en",
+        );
+        assert!(!focus_dark.contains("draw_bg.color: #xf4f2ee"));
+        assert!(!focus_dark.contains("draw_bg +: {\n                    color: #xffffff"));
+        assert!(focus_dark.contains("draw_text +: {color: #xffffff"), "primary CTA button white text must remain intact");
     }
 }
