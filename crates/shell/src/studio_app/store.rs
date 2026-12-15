@@ -978,23 +978,59 @@ pub fn prepare_apphub_submission_at(
     Ok(submission_path)
 }
 
-/// Dispatch an AI build or voice refinement turn for a Studio project through
-/// the system agent with full project context & >=95/100 UX rubric.
-pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) -> Result<(), String> {
-    flush_pending_writes();
+/// Check the same tools and primary model as the system session. A text
+/// build can use a model that does not provide speech transcription.
+pub(super) fn check_ai_build() -> Result<(), String> {
+    use crate::{dev_mode, host_tools, system_chat};
+    #[cfg(kernel)]
+    let provider = || system_chat::provider_configured(crate::ai_host::kernel::profile().as_deref());
+    #[cfg(not(kernel))]
+    let provider = || false;
+    check_requirements(
+        cfg!(kernel) && host_tools::studio::skill::OFFERED,
+        dev_mode::grants_all(host_tools::SYSTEM),
+        provider,
+        system_chat::is_turn_active(),
+        system_chat::snapshot().open_question().is_some(),
+    )
+}
+
+fn check_requirements(
+    tools: bool, granted: bool, provider: impl FnOnce() -> bool, busy: bool, question: bool,
+) -> Result<(), String> {
+    if !tools {
+        Err("This build lacks Studio AI tools.".into())
+    } else if !granted {
+        Err("Assistant needs Studio access in Developer options.".into())
+    } else if question {
+        Err("Answer the open question in Assistant first.".into())
+    } else if busy {
+        Err("Assistant is busy. Try again when it finishes.".into())
+    } else if !provider() {
+        Err("Set a primary model in AI Providers.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Return the Assistant turn ID. The caller can follow this request even
+/// when another conversation starts or the project list changes.
+pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) -> Result<String, String> {
     let trimmed = instruction.trim();
     if trimmed.is_empty() {
         return Err("Speak or type a refinement instruction first.".to_string());
     }
-    if crate::system_chat::is_turn_active() {
-        return Err("Assistant is already building — tap View to check progress.".to_string());
-    }
-    let _ = save_snapshot_at(&projects_root(), project);
-    project.version = project.version.saturating_add(1);
-    project.stage = ProjectStage::Develop;
-    project.updated_at = now_secs();
-    project.last_status = format!("Refining v{}: {}", project.version, trimmed);
-    let _ = save_project(project);
+    check_ai_build()?;
+    flush_pending_writes();
+    save_snapshot_at(&projects_root(), project)
+        .map_err(|_| "Could not save a rollback copy. Check storage.")?;
+    let mut next = project.clone();
+    next.version = next.version.saturating_add(1);
+    next.stage = ProjectStage::Develop;
+    next.updated_at = now_secs();
+    next.last_status = "See Assistant for the build result".into();
+    save_project(&next).map_err(|_| "Could not save this project. Check storage.")?;
+    *project = next;
 
     let note = format!(
         "[Voice refinement for open Studio app \"{}\" ({})] \
@@ -1007,8 +1043,7 @@ pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) ->
         project.style.title(),
         project.style.prompt_hint(),
     );
-    crate::system_chat::send_with_note(trimmed, &note);
-    Ok(())
+    Ok(crate::system_chat::queue_turn(trimmed, &note))
 }
 
 fn infer_title_from_idea(idea: &str) -> String {
@@ -1090,6 +1125,17 @@ fn infer_category_from_idea(idea: &str) -> &'static str {
 mod tests {
     use super::super::templates::styles_for_template;
     use super::*;
+
+    #[test]
+    fn build_requires_tools_grant_and_model_and_never_answers_another_question() {
+        let skip = || panic!("blocked builds must not read the provider profile");
+        assert!(check_requirements(false, true, skip, false, false).unwrap_err().contains("tools"));
+        assert!(check_requirements(true, false, skip, false, false).unwrap_err().contains("access"));
+        assert!(check_requirements(true, true, skip, true, false).unwrap_err().contains("busy"));
+        assert!(check_requirements(true, true, skip, true, true).unwrap_err().contains("question"));
+        assert!(check_requirements(true, true, || false, false, false).unwrap_err().contains("Providers"));
+        assert!(check_requirements(true, true, || true, false, false).is_ok());
+    }
 
     #[test]
     fn all_builtin_templates_pass_offline_preflight_and_lint() {

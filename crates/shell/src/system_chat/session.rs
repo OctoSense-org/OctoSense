@@ -154,7 +154,7 @@ pub enum Command {
     /// The person's message, with the shell's note for the system agent
     /// in front of it (`crate::agents::system_note`): the kernel gets both,
     /// the pane shows the person's words.
-    SendNoted { text: String, note: String },
+    SendNoted { text: String, note: String, turn: String },
     Interrupt,
     NewConversation,
     /// Answer the open question with one option or free text.
@@ -416,8 +416,8 @@ impl Driver {
                     self.try_connect();
                 }
             }
-            Command::Send(text) => self.command(Command::SendNoted { text, note: String::new() }),
-            Command::SendNoted { text, note } => {
+            Command::Send(text) => self.command(Command::SendNoted { text, note: String::new(), turn: new_turn_id() }),
+            Command::SendNoted { text, note, turn } => {
                 let text = text.trim().to_string();
                 if text.is_empty() {
                     return;
@@ -430,7 +430,6 @@ impl Driver {
                 // A grant that could not be registered yet (no credential
                 // at open) is tried again before the turn.
                 self.sync_tools();
-                let turn = new_turn_id();
                 self.model.start_turn(&turn, &text);
                 let input = if note.is_empty() { text } else { format!("{note}\n{text}") };
                 let params = json!({"session_id": SYSTEM_SESSION, "turn_id": turn, "input": [{"kind": "text", "text": input}]});

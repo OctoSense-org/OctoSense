@@ -300,6 +300,34 @@ fn history_replaces_the_transcript_and_keeps_what_is_still_open() {
 }
 
 #[test]
+fn studio_tracks_only_its_request_across_tools_questions_and_errors() {
+    use super::{progress_for, TurnProgress::*};
+    let (mut d, fake) = opened();
+    let id = "project-request";
+    assert_eq!(progress_for(&d.model, id, true), Queued);
+    d.command(Command::SendNoted { text: "Build a counter".into(), note: "project info".into(), turn: id.into() });
+    settle(&mut d);
+    assert_eq!(fake.sent("turn/start")[0]["turn_id"], id);
+    fake.notify("tool/started", json!({"turn_id":id, "tool_call_id":"c1", "tool_name":"studio.inspect"}));
+    settle(&mut d);
+    assert_eq!(progress_for(&d.model, id, false), Active("Inspecting app…".into()));
+    assert_eq!(progress_for(&d.model, "other", false), Unavailable);
+    fake.notify("user_question/requested", json!({"turn_id":id, "question_id":"q1","title":"Which?"}));
+    settle(&mut d);
+    assert_eq!(progress_for(&d.model, id, false), NeedsInput);
+    d.model.question_answered("q1", "first");
+    fake.notify("turn/error", json!({"turn_id":id,"message":"Failed"}));
+    settle(&mut d);
+    assert_eq!(progress_for(&d.model, id, false), Failed);
+    d.model.start_turn("next", "Build a counter");
+    assert_eq!(progress_for(&d.model, id, false), Failed);
+    d.model.end_turn("next", None);
+    assert_eq!(progress_for(&d.model, "next", false), Ended);
+    d.model.clear();
+    assert_eq!(progress_for(&d.model, id, false), Unavailable);
+}
+
+#[test]
 fn history_keeps_redacted_failures_with_their_own_turns() {
     let mut m = ChatModel::new();
     m.start_turn("t1", "Build a counter");
