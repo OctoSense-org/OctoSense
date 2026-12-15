@@ -9,8 +9,8 @@ import {ArkGlue} from '../makepad/makepad'
 // Any app can start this exported ability with any parameters, and Makepad
 // turns each `makepad.<NAME>` launch parameter into the environment variables
 // MAKEPAD_<NAME> and <NAME>: test hooks, provisioning, a Studio connection,
-// or any other variable Home reads. Only a development build passes them on;
-// rom/scripts/build-home-ohos.py --dev-mode stages this file with `true`.
+// or any other variable Home reads. Only --dev-mode sets this to true.
+// The interactive --studio-tools build leaves forwarding off.
 const FORWARD_LAUNCH_PARAMETERS: boolean = false;
 
 export default class EntryAbility extends UIAbility {

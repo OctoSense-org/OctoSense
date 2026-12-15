@@ -69,6 +69,8 @@ rom/scripts/stage-forks.sh /path/to/lineage-tree  # apply vendor/octosense and s
 
 **App Studio development builds.** Home's build wrapper accepts `--dev-mode` for standalone builds only, with `--development` or with the release signer under a test `--package-name`; the ROM variant and the installed Home's own identity never carry developer options. Standalone tests can use `--package-name dev.makepad.octosense.studio`; only Home is renamed, so keep the installed Bridge. Developer-enabled receipts cannot be staged or published as ROM releases. See the [build contract](docs/home-build.md#android-builds) and [in-progress milestone](../docs/adr/0006-app-studio-on-the-phone.md). Build-plan tests do not establish device operation.
 
+**OpenHarmony Studio testing.** The [OpenHarmony builder](docs/home-build.md#openharmony-home) accepts `--studio-tools` with a separate test bundle ID. This compiles the development tools and keeps external launch parameters disabled. Developer Mode starts off on a fresh profile. Review **Assistant only** before turning it on, as all Assistant actions will be automatically approved. The new HAP and device flow are **unverified**.
+
 Then, on the host, `scripts/run-rom-rootfs.sh` enters the chroot (under
 `OCTOSENSE_BUILD_ROOT`, default `/home/ubuntu/octosense-adr0001`) and runs
 `build-rom.sh preflight`, `bacon` (the full signed build) or `module <name>`.

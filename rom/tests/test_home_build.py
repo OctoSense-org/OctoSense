@@ -75,8 +75,8 @@ class OpenHarmonyKeyboardTests(unittest.TestCase):
 
 class OpenHarmonyLaunchParameterTests(unittest.TestCase):
     """Any app can start Home's exported ability with parameters, and Makepad
-    turns each `makepad.*` one into environment variables: only a development
-    build passes them on."""
+    turns each `makepad.*` one into environment variables. Only --dev-mode
+    passes them on."""
 
     def test_the_product_ability_forwards_none_by_default(self):
         source = (ROOT.parent / "phone/ohos/EntryAbility.ets").read_text()
@@ -94,6 +94,69 @@ class OpenHarmonyLaunchParameterTests(unittest.TestCase):
             text = staged.read_text()
             self.assertIn("const FORWARD_LAUNCH_PARAMETERS: boolean = true;", text)
             self.assertNotIn(ohos.FORWARD_LAUNCH_PARAMETERS, text)
+
+    def test_studio_tools_require_a_separate_bundle_and_exclude_test_hooks(self):
+        argv = ["build-home-ohos.py", "--deveco-home", "/deveco", "--signing-config", "/private/signing.json",
+                "--packager", "/tools/cargo-makepad", "--studio-tools"]
+        for extra, reason in (([], "separate --bundle-id"),
+                              (["--dev-mode", "--bundle-id", "dev.example.studio"], "not allowed with argument")):
+            with self.subTest(extra=extra), mock.patch.object(sys, "argv", argv + extra), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    ohos.main()
+                self.assertIn(reason, err.getvalue())
+
+    def test_studio_tools_compile_the_development_feature_without_launch_parameters(self):
+        # Exercise the signed build pipeline with a staged project and no device,
+        # credentials, SDK or compiler. Inspect both packager invocations and the HAP receipt.
+        for options, folder, development, forwarding in (
+                ([], "ohos", False, False),
+                (["--studio-tools"], "ohos-studio-tools", True, False),
+                (["--dev-mode"], "ohos-dev", True, True)):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as temp:
+                base = Path(temp)
+                repo = base / "repo"
+                project = repo / "phone/target/makepad-open-harmony/octosense_home"
+                files = {
+                    "repo/phone/ohos/EntryAbility.ets": (ROOT.parent / "phone/ohos/EntryAbility.ets").read_text(),
+                    "repo/native-runtime.lock.json": "{}", "repo/runtime-patches.lock.json": "{}",
+                    "sdk/default/openharmony/native/build-tools/cmake/bin/cmake": "",
+                    "jbr/Contents/Home/bin/java": "", "cargo-makepad": "",
+                }
+                for name, value in files.items():
+                    (base / name).parent.mkdir(parents=True, exist_ok=True)
+                    (base / name).write_text(value)
+                for name, value in {
+                    "AppScope/app.json5": '{"app":{}}',
+                    "AppScope/resources/base/element/string.json": '{"string":[]}',
+                    "build-profile.json5": '{"app":{"products":[{}]}}',
+                    "entry/build/default/outputs/default/makepad-default-signed.hap": "test",
+                }.items():
+                    (project / name).parent.mkdir(parents=True, exist_ok=True)
+                    (project / name).write_text(value)
+                bundle = "dev.example.studio"
+                signer = base / "signing.json"
+                material = {k: str(signer) for k in ("profile", "certpath", "storeFile")}
+                signer.write_text(json.dumps([{"name": "default", "material": material}]))
+                argv = ["build-home-ohos.py", "--deveco-home", temp, "--signing-config", str(signer),
+                        "--packager", str(base / "cargo-makepad"), "--bundle-id", bundle, *options]
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(ohos, "REPO", repo), \
+                        mock.patch.object(ohos, "ROOT", repo / "rom"), mock.patch.object(ohos, "stage_app_icons"), \
+                        mock.patch.object(ohos.shutil, "copytree"), mock.patch.object(ohos.subprocess, "run") as run, \
+                        mock.patch.object(ohos.subprocess, "check_output", return_value=""), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    run.return_value.stdout = json.dumps({"bundle-info": {"bundle-name": bundle}}).encode()
+                    ohos.main()
+                commands = [call.args[0] for call in run.call_args_list if "makepad" in call.args[0]]
+                self.assertEqual(len(commands), 2)
+                for cmd in commands:
+                    self.assertIn("--release", cmd)
+                    self.assertEqual(cmd[-2:] == ["--features", "dev-mode"], development)
+                entry = (project / "entry/src/main/ets/entryability/EntryAbility.ets").read_text()
+                self.assertEqual(ohos.FORWARD_LAUNCH_PARAMETERS in entry, not forwarding)
+                receipt = json.loads((repo / "rom/out/home" / folder / "build.json").read_text())
+                self.assertIs(receipt["dev_mode"], development)
+                self.assertIs(receipt["forward_launch_parameters"], forwarding)
 
     def test_portable_hap_keeps_camera_and_uses_gallery_dialog(self):
         with tempfile.TemporaryDirectory() as temp:
