@@ -45,7 +45,15 @@
 +    await this.inputMethodController.hideTextInput().then(() => {
        console.debug("Succeeded in hide softKeyboard");
      }).catch((err: Any) => {
-@@ -286,5 +304,6 @@
+@@ -264,5 +282,4 @@
+       this.inputMethodController.on('insertText', (text) => {
+-      this.xComponentContext?.handleInsertTextEvent(text);
+-      console.debug("insertText: " + text);
+-    });
++        this.xComponentContext?.handleInsertTextEvent(text);
++      });
+     } catch (err) {
+@@ -286,5 +303,6 @@
        this.inputMethodController.on('sendKeyboardStatus', (state) => {
          if (state == inputMethod.KeyboardStatus.HIDE) {
 +          this.keyboardWanted = false;

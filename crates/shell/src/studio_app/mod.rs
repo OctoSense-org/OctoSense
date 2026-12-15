@@ -4759,6 +4759,8 @@ impl StudioAppView {
                     }
                 }
                 self.editing_idea = true;
+                // A new tap must reclaim focus after a system keyboard dismissal.
+                cx.set_key_focus(self.area);
                 cx.show_text_ime(self.area, dvec2(40.0, 200.0));
             }
             HitAction::FinishIdeaEdit => {
@@ -5524,9 +5526,7 @@ pub struct DrawStudioIcon {
 mod tests {
     use super::*;
 
-    #[test]
-    fn studio_module_registers_and_creates_without_vm_errors() {
-        let mut cx = Cx::new(Box::new(|_, _| {}));
+    fn studio_widget(cx: &mut Cx) -> WidgetRef {
         cx.with_vm(|vm| {
             vm.bx.captured_errors = Some(Vec::new());
             makepad_widgets::script_mod(vm);
@@ -5543,12 +5543,33 @@ mod tests {
                 widget.borrow::<StudioAppView>().is_some(),
                 "StudioAppView widget must instantiate cleanly"
             );
-            let view = widget.borrow::<StudioAppView>().unwrap();
-            assert!(
-                view.motion_frame.is_none() && view.toast_timer.is_empty(),
-                "StudioAppView must start completely idle (zero background timers/frames)"
-            );
-        });
+            widget
+        })
+    }
+
+    #[test]
+    fn studio_module_registers_and_creates_without_vm_errors() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let view = widget.borrow::<StudioAppView>().unwrap();
+        assert!(
+            view.motion_frame.is_none() && view.toast_timer.is_empty(),
+            "StudioAppView must start completely idle (zero background timers/frames)"
+        );
+    }
+
+    #[test]
+    fn tapping_idea_again_reopens_the_dismissed_keyboard() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        view.execute_action(&mut cx, HitAction::FocusIdeaInput);
+        assert!(cx.hosted_ime_state().visible);
+        cx.text_ime_was_dismissed();
+        assert!(!cx.hosted_ime_state().visible);
+        assert!(view.editing_idea);
+        view.execute_action(&mut cx, HitAction::FocusIdeaInput);
+        assert!(cx.hosted_ime_state().visible, "a fresh tap should reopen the keyboard");
     }
 
     #[test]

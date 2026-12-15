@@ -65,6 +65,8 @@ class OpenHarmonyKeyboardTests(unittest.TestCase):
             staged.write_text("// template header\n" + template.read_text())
             ohos.stage_keyboard(Path(temp), ROOT.parent / "phone")
             source = staged.read_text()
+            self.assertIn("handleInsertTextEvent(text)", source)
+            self.assertNotRegex(source, r"console\.\w+\([^\n]*\btext\b")
             self.assertIn("if (this.keyboardWanted) { return; }", source)
             self.assertRegex(source, r"if \(state == inputMethod\.KeyboardStatus\.HIDE\) \{\s*"
                                      r"this\.keyboardWanted = false;\s*"
