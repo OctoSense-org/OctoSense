@@ -131,6 +131,21 @@ pub fn system_workspace_opened(path: Option<&str>) {
         .and_then(|p| std::fs::canonicalize(p).ok());
 }
 
+/// Prepare the project before the first file write. The workspace must come
+/// from this system session and the grant must still be active after queuing.
+#[cfg(unix)]
+pub(crate) fn prepare_system_preview(folder: &str) -> Result<(), String> {
+    if !crate::dev_mode::grants_all(SYSTEM) {
+        return Err("Assistant needs Studio access in Developer options.".into());
+    }
+    let root = SYSTEM_WORKSPACE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        .ok_or("Studio needs a confirmed Assistant workspace.")?;
+    let scope = scoped::Workspace::open(&root, None)
+        .map_err(|_| "Studio could not open the Assistant workspace.")?;
+    scope.prepare_folder(folder).and_then(|_| scope.verify(&root, None))
+        .map_err(|_| "Studio could not prepare the project folder. Check storage and try again.".into())
+}
+
 pub fn declaration(app: &str) -> Value {
     json!({
         "name": RENDER, "app": app,
@@ -657,6 +672,25 @@ pub(super) mod scoped {
         Ok(parts)
     }
     impl Workspace {
+        pub fn prepare_folder(&self, path: &str) -> Result<(), String> {
+            let names = parts(path)?;
+            if names.len() != 1 || names[0] != OsStr::new(path) {
+                return Err("expected one Studio folder name".into());
+            }
+            let name = cstr(names[0])?;
+            let dir = self.dir.as_raw_fd();
+            // SAFETY: the descriptor and NUL-terminated name outlive mkdirat.
+            if unsafe { libc::mkdirat(dir, name.as_ptr(), 0o700) } != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(err.to_string());
+                }
+            }
+            // Also verify an existing draft is a directory, without following a link.
+            openat(dir, names[0], libc::O_RDONLY | libc::O_DIRECTORY)?;
+            Ok(())
+        }
+
         pub fn create_file(&self, path: &str) -> Result<File, String> {
             let names = parts(path)?;
             let mut dir = self.dir.clone();
@@ -965,6 +999,24 @@ mod tests {
         std::fs::rename(&root, temp.0.as_path().join("old")).unwrap();
         std::fs::create_dir(&root).unwrap();
         assert!(scope.verify(&root, None).is_err());
+    }
+
+    #[test]
+    fn studio_preview_prepares_only_its_project_folder_and_preserves_edits() {
+        let temp = crate::app_storage::tests::Scratch::new("studio");
+        let root = temp.0.as_path();
+        let scope = scoped::Workspace::open(root, None).unwrap();
+        let name = "studio-1234567890abcdef";
+        scope.prepare_folder(name).unwrap();
+        let source = root.join(name).join("main.splash");
+        std::fs::write(&source, "saved").unwrap();
+        scope.prepare_folder(name).unwrap();
+        assert_eq!(std::fs::read_to_string(source).unwrap(), "saved");
+        symlink(root.join(name), root.join("studio-link")).unwrap();
+        std::fs::write(root.join("studio-file"), "unrelated").unwrap();
+        for path in ["../outside", "/absolute", "other/child", "contexts", "studio-link", "studio-file"] {
+            assert!(scope.prepare_folder(path).is_err(), "{path}");
+        }
     }
 
     #[test]

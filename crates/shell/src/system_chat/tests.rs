@@ -99,6 +99,10 @@ impl Connector for FakeConnector {
 struct Grants(Arc<Mutex<(Vec<Value>, Option<String>)>>);
 
 impl SystemHost for Grants {
+    fn prepare_preview(&self, folder: &str) -> Result<(), String> {
+        assert_eq!(folder, "studio-test");
+        Ok(())
+    }
     fn declarations(&self) -> Vec<Value> {
         self.0.lock().unwrap().0.clone()
     }
@@ -316,6 +320,21 @@ fn start_preview(d: &mut Driver) {
         },
     });
     settle(d);
+}
+
+#[test]
+fn studio_preview_does_not_send_the_idea_when_workspace_setup_fails() {
+    struct NoWorkspace;
+    impl SystemHost for NoWorkspace {
+        fn declarations(&self) -> Vec<Value> { Vec::new() }
+    }
+    let fake = Fake::default();
+    let mut d = Driver::with_system_host(Box::new(FakeConnector(fake.clone())), Box::new(NoWorkspace));
+    d.command(Command::Open);
+    settle(&mut d);
+    start_preview(&mut d);
+    assert!(fake.sent("turn/start").is_empty());
+    assert!(d.model.turn_failed("build"));
 }
 
 #[test]

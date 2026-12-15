@@ -92,6 +92,9 @@ pub trait SystemHost: Send {
     fn declarations(&self) -> Vec<Value>;
     /// Workspace confirmed by this connection, never a model-supplied path.
     fn workspace_opened(&self, _workspace: Option<&str>) {}
+    fn prepare_preview(&self, _folder: &str) -> Result<(), String> {
+        Err("No Studio workspace is available.".into())
+    }
 }
 
 /// The shell's: Setup's grants and the app peers' host state.
@@ -121,6 +124,10 @@ impl SystemHost for ShellSystemHost {
     }
     fn workspace_opened(&self, workspace: Option<&str>) {
         crate::host_tools::studio::system_workspace_opened(workspace);
+    }
+    #[cfg(unix)]
+    fn prepare_preview(&self, folder: &str) -> Result<(), String> {
+        crate::host_tools::studio::prepare_system_preview(folder)
     }
 }
 
@@ -458,8 +465,14 @@ impl Driver {
                 let note = match note {
                     TurnNote::Chat(note) => note,
                     TurnNote::StudioPreview { folder, app_id, style } => {
+                        if let Err(why) = self.system_host.prepare_preview(&folder) {
+                            self.model.start_rejected(&turn, &why);
+                            return;
+                        }
                         let note = format!(
                             "[OctoSense Studio preview] Build this offline Splash preview yourself now. \
+                             Your project folder {folder} already exists relative to this workspace. \
+                             Work only in this project. Never use a different or fallback folder. \
                              Use the app-studio skill and its template. Use workspace file tools to write \
                              or refine {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
                              Create missing files. Style: {style}. Run studio.bundle_check then studio.open, \
