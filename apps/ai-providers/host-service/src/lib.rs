@@ -880,7 +880,8 @@ impl LlmService {
         let Some(Kind::Import { scanned }) = self.pending_kind() else {
             return reply.send(Err("No app is waiting for this sheet.".into()));
         };
-        let pasted = text(args, "text").trim().to_string();
+        let pasted = text(args, "text").trim();
+        let pasted = encrypted_hex_paste(pasted).unwrap_or_else(|| pasted.to_string());
         let Some(code) = Some(pasted).filter(|c| !c.is_empty()).or(scanned) else {
             return reply.send(Err("Scan or paste a code first.".into()));
         };
@@ -894,6 +895,21 @@ impl LlmService {
             apply_import(&shared, &pending, &provisioning, reply);
         });
     }
+}
+
+/// OpenHarmony's USB text input can drop punctuation from Base45. Accept
+/// hex only for PIN-encrypted codes and keep the normal decoder and checks.
+fn encrypted_hex_paste(input: &str) -> Option<String> {
+    if input.len() > 2 * qr::MAX_INPUT_LEN || input.len() % 2 != 0
+        || !input.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bytes = (0..input.len()).step_by(2)
+        .map(|i| u8::from_str_radix(&input[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let code = String::from_utf8(bytes).ok()?;
+    code.starts_with(qr::PREFIX_ENCRYPTED).then_some(code)
 }
 
 /// "Added A, B as fallbacks. Updated the key for C." — what an import did.
