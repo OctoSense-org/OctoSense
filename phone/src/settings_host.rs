@@ -57,6 +57,10 @@ pub struct SettingsRuntime {
     last_observed: i64,
     resumed: bool,
     active: Option<(crate::hub::ClientId, WidgetUid)>,
+    /// Shell counters at the last Settings snapshot. A banner tap or expiry
+    /// can revoke access without a Settings request or a new module launch.
+    seen_launches: u64,
+    seen_dev_generation: u64,
     /// Whether this build ships the AI providers system app; fixed per build,
     /// so it is read from the registry once.
     ai_providers: std::cell::OnceCell<bool>,
@@ -239,7 +243,13 @@ impl App {
             developer:developer_options(self.developer_options_shown()),
         }
     }
+    pub(crate) fn settings_shell_changed(&self) -> bool {
+        self.settings_runtime.seen_launches != self.modules_launched
+            || self.settings_runtime.seen_dev_generation != self.dev_generation
+    }
     pub(crate) fn refresh_settings_app(&mut self, cx: &mut Cx) {
+        self.settings_runtime.seen_launches = self.modules_launched;
+        self.settings_runtime.seen_dev_generation = self.dev_generation;
         let state = self.settings_snapshot();
         let Some(client) = self.module_host.settings_instance().map(|i| i.client) else { return; };
         self.module_host.dispatch(cx, client, "a settings refresh", |cx, root| {
@@ -792,6 +802,26 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn developer_banner_revocation_refreshes_settings_without_a_new_launch() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let mut app = cx.with_vm(|vm| App::script_new(vm));
+        app.modules_launched = 1;
+        app.dev_generation = 1;
+        assert!(app.settings_shell_changed());
+        app.refresh_settings_app(&mut cx);
+        assert!(!app.settings_shell_changed());
+
+        // The shell handles Turn off or expiry while the same Settings instance lives.
+        app.dev_generation += 1;
+        assert!(app.settings_shell_changed(), "About phone still shows full access");
+        app.refresh_settings_app(&mut cx);
+        assert!(!app.settings_shell_changed(), "idle events should not refresh Settings");
+
+        app.modules_launched += 1;
+        assert!(app.settings_shell_changed(), "a new launch still needs a snapshot");
+    }
 
     #[test]
     fn developer_phone_scope_names_the_assistant_only_when_selected() {
