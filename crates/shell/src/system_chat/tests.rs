@@ -27,6 +27,8 @@ struct Script {
     unavailable: Option<Unavailable>,
     /// `session/open` fails with this message.
     open_error: Option<String>,
+    /// Reject the next `turn/start` before a prompt reaches history.
+    start_error: Option<String>,
     opened_workspace: Option<String>,
 }
 
@@ -61,6 +63,7 @@ impl Link for FakeLink {
                 None => json!({"jsonrpc": "2.0", "id": id, "result": {"opened": {"session_id": SYSTEM_SESSION, "workspace_root": s.opened_workspace}}}),
             },
             "session/hydrate" => json!({"jsonrpc": "2.0", "id": id, "result": {"messages": s.history.clone()}}),
+            "turn/start" if s.start_error.is_some() => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": s.start_error.take()}}),
             _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
         };
         s.inbox.push_back(reply.to_string());
@@ -294,6 +297,48 @@ fn history_replaces_the_transcript_and_keeps_what_is_still_open() {
     assert!(m.items.iter().any(|i| matches!(i, Item::Tool { name, status: ToolStatus::Done, .. } if name == "read_file")));
     assert!(!m.items.iter().any(|i| matches!(i, Item::Notice(_))), "notices are not history");
     assert_eq!(m.open_question(), Some(("q1", 1)), "an open question survives a reload");
+}
+
+#[test]
+fn history_keeps_redacted_failures_with_their_own_turns() {
+    let mut m = ChatModel::new();
+    m.start_turn("t1", "Build a counter");
+    m.apply("turn/error", &json!({"turn_id": "t1", "message": "Invalid key ****abcd"}));
+    m.start_turn("t2", "Build a counter");
+    m.apply("projection/envelope", &json!({
+        "turn_id": "t2", "payload": {"type": "turn_terminal", "data": {"outcome": "failed", "error": {"message": "Timed out"}}}
+    }));
+    m.start_turn("t3", "Build a counter");
+    m.end_turn("t3", Some("Stopped."));
+    m.apply("turn/error", &json!({"turn_id": "t3", "message": "Interrupted"}));
+    assert_eq!(m.items.iter().filter(|i| matches!(i, Item::Notice(_))).count(), 3, "only one notice per failure");
+    m.notice("Transient connection notice");
+    let history = json!([
+        {"role": "user", "content": "Build a counter", "thread_id": "t1"},
+        {"role": "user", "content": "Build a counter", "turn_id": "t2"},
+        {"role": "assistant", "content": "Starting", "thread_id": "t2"},
+        {"role": "tool", "content": "{}", "thread_id": "t2"},
+        {"role": "user", "content": "Build a counter", "thread_id": "t3"},
+        {"role": "user", "content": "Build a counter", "thread_id": "t4"},
+        {"role": "assistant", "content": "Done", "thread_id": "t4"}
+    ]);
+    for _ in 0..2 {
+        m.load_history(&history);
+        assert!(m.turn_failed("t1") && m.turn_failed("t2") && m.turn_failed("t3"));
+        assert!(!m.turn_failed("t4"));
+        let rows: Vec<&str> = m.items.iter().map(|item| match item {
+            Item::Message { turn: Some(t), .. } | Item::Tool { turn: Some(t), .. } => t.as_str(),
+            Item::Notice(message) => message.as_str(),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(rows, ["t1", "Invalid key [key]", "t2", "t2", "t2", "Timed out", "t3", "Stopped.", "t4", "t4"]);
+    }
+    m.clear();
+    assert!(!m.turn_failed("t1"));
+    m.apply("turn/error", &json!({"turn_id": "t1", "message": "Late error from the previous conversation"}));
+    assert!(m.items.is_empty(), "an old failure must not surface in a new conversation");
+    m.load_history(&history);
+    assert!(!m.items.iter().any(|i| matches!(i, Item::Notice(_))), "new conversations forget old failures");
 }
 
 /// `session/hydrate`'s rows carry no tool name, so a reloaded tool row read
@@ -584,6 +629,25 @@ fn reopening_the_pane_loads_the_history_again() {
     settle(&mut d);
     assert_eq!(fake.sent("session/hydrate").len(), hydrates + 1);
     assert!(text_of(&d.model, Role::User).contains(&"more".to_string()));
+}
+
+#[test]
+fn reopening_after_a_rejected_start_shows_the_unsaved_request_without_resending() {
+    let (mut d, fake) = opened();
+    fake.s().start_error = Some("Invalid token sk-test-123456".into());
+    d.command(Command::Send("Build a counter".into()));
+    d.command(Command::Close);
+    settle(&mut d);
+    for _ in 0..2 {
+        d.command(Command::Open);
+        settle(&mut d);
+        assert_eq!(text_of(&d.model, Role::User), ["Build a counter"]);
+        assert!(matches!(d.model.items.as_slice(), [Item::Message { .. }, Item::Notice(n)] if n == "The assistant could not start: Invalid token [key]"));
+    }
+    assert_eq!(fake.sent("turn/start").len(), 1);
+    d.command(Command::NewConversation);
+    settle(&mut d);
+    assert!(d.model.items.is_empty());
 }
 
 // ---------------------------------------------------------------- approvals
