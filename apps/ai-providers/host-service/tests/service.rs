@@ -400,6 +400,29 @@ fn assert_imported(rig: &mut Rig, answer: &Value) {
 }
 
 #[test]
+fn an_encrypted_paste_survives_a_keyboard_without_punctuation() {
+    let mut rig = Rig::new("paste-hex", None);
+    let (code, pin) = sample_code();
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let waiting = rig.send(APP, "llm.import_qr", Value::Null, false);
+    let encoded = hex(&code);
+    let mut plain = qr::Provisioning::default();
+    plain.set.primary = Some(Provider::new("openai", None));
+    let plain = qr::encode_plain(&plain, false).unwrap();
+    for text in [hex(&plain), format!("{encoded}0"), format!("{encoded}zz")] {
+        assert!(rig.sheet("llm.sheet.import", json!({"text": text, "pin": pin})).is_err());
+    }
+    let missing = rig.sheet("llm.sheet.import", json!({"text": encoded})).unwrap_err();
+    assert!(missing.contains("PIN"), "{missing}");
+    let wrong = rig.sheet("llm.sheet.import", json!({"text": encoded, "pin": "0000-0000"})).unwrap_err();
+    assert!(wrong.contains("wrong PIN"), "{wrong}");
+    assert_eq!(rig.changed.load(Ordering::SeqCst), 0);
+    let answer = rig.sheet("llm.sheet.import", json!({"text": encoded, "pin": pin})).unwrap();
+    assert_eq!(wait(waiting).unwrap()["applied"], answer["applied"]);
+    assert_imported(&mut rig, &answer);
+}
+
+#[test]
 fn a_pasted_code_imports_after_the_right_pin() {
     let mut rig = Rig::new("paste", None);
     let (code, pin) = sample_code();

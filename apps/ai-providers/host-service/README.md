@@ -165,6 +165,13 @@ and "That file is not a PNG or JPEG image.".
 
 ## The phone QR and the import
 
+Some OpenHarmony USB input tools drop punctuation. For these keyboards,
+**Paste code** also accepts the hexadecimal representation of the full
+PIN-encrypted `OCTOS1E:` string, including its prefix. Encode each byte
+as two hex digits without separators. Enter the PIN separately on the
+phone. The host decodes the hex and runs the usual PIN and profile checks.
+The hex form is limited to encrypted codes.
+
 The export sheet shows the `OCTOS1E:` code and its PIN for five minutes,
 counting down, and closes itself at 0 (the service closes it too, 5 s later,
 should the sheet stop counting); the code and the PIN are held by that sheet
