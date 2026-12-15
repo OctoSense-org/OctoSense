@@ -52,6 +52,27 @@ class OpenHarmonyIconTests(unittest.TestCase):
             self.assertEqual((entry_media / "unrelated.png").read_bytes(), b"keep")
 
 
+class OpenHarmonyKeyboardTests(unittest.TestCase):
+    def test_system_hide_allows_the_next_keyboard_request(self):
+        bridge = Path("entry/src/main/ets/makepad/makepad.ets")
+        template = ROOT.parent / ".sources/makepad/tools/open_harmony/deveco" / bridge
+        if not template.is_file():
+            self.skipTest("Run tools/setup.py to prepare the pinned OpenHarmony bridge")
+        with tempfile.TemporaryDirectory() as temp:
+            staged = Path(temp) / bridge
+            staged.parent.mkdir(parents=True)
+            # An unrelated edit can shift the callback in a new Makepad pin.
+            staged.write_text("// template header\n" + template.read_text())
+            ohos.stage_keyboard(Path(temp), ROOT.parent / "phone")
+            source = staged.read_text()
+            self.assertIn("handleInsertTextEvent(text)", source)
+            self.assertNotRegex(source, r"console\.\w+\([^\n]*\btext\b")
+            self.assertIn("if (this.keyboardWanted) { return; }", source)
+            self.assertRegex(source, r"if \(state == inputMethod\.KeyboardStatus\.HIDE\) \{\s*"
+                                     r"this\.keyboardWanted = false;\s*"
+                                     r"this\.xComponentContext\?\.handleKeyboardStatus\(false, 0\);")
+
+
 class OpenHarmonyLaunchParameterTests(unittest.TestCase):
     """Any app can start Home's exported ability with parameters, and Makepad
     turns each `makepad.*` one into environment variables: only a development
