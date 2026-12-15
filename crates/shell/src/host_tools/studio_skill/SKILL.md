@@ -15,7 +15,11 @@ Build offline Splash apps (`manifest.json` + `main.splash`) on this device while
 - `main.splash`: non-empty, <= 64 KiB, offline (no `://`, `http_resource(`, `{{assets}}`). Limits: <= 128 files, 2 MiB total, 512 KiB/file.
 - Pass the **folder** as `bundle_path`, never a file.
 
-## The loop (Image-First UX -> >=95/100 Live Splash)
+## Studio project previews
+
+For a Studio preview request, skip the loop below. Write or refine both files in the specified folder with the given manifest ID. Check, open by `bundle_path`, inspect, fix clipping and leave the preview open. Skip delegation, images, installation and publishing.
+
+## The loop for standalone app creation (Image-First UX -> >=95/100 Live Splash)
 
 1. Generate a portrait mockup via `studio.image` (`"size": "1024x1536"`, `"class": "strong"`), poll `{job}` while `"running"`, then inspect it with `view_image` for palette, hero craft, icons, and full-screen layout.
 2. Write `manifest.json` and `main.splash` following `reference.md` Apple-HIG recipes: balanced full-viewport layout (zero dead lower half), GPU shader hero, `GestureView` SDF-icon cards (no bare multi-line bordered button pills), iOS segmented control, `height: Fill` bottom log/list card, `uniform(...)` shaders, and frame-1 init.

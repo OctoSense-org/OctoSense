@@ -958,6 +958,16 @@ impl App {
                 studio_app::store::ShellAction::LaunchApp(app_id) => {
                     self.launch_app(cx, &app_id);
                 }
+                studio_app::store::ShellAction::ShowPreview(instance) => {
+                    // The preview may have closed since Studio drew the button.
+                    let client = self.studio_clients.get(&instance).copied();
+                    if let Some(client) = client.filter(|_| studio_app::preview_is_live(&instance)) {
+                        self.close_chat_panes(cx, true);
+                        self.activate_client(cx, client);
+                    } else {
+                        self.redraw_all(cx);
+                    }
+                }
                 studio_app::store::ShellAction::OpenAssistant => {
                     system_chat::open();
                     self.focus_system_chat(cx);

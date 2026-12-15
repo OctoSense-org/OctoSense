@@ -388,7 +388,9 @@ pub fn strip_note(text: &str) -> &str {
                 continue;
             }
         }
-        if let Some(rest) = cur.strip_prefix("[Voice refinement for open Studio app ") {
+        if let Some(rest) = cur.strip_prefix("[Voice refinement for open Studio app ")
+            .or_else(|| cur.strip_prefix("[OctoSense Studio preview] "))
+        {
             if let Some(end) = rest.find('\n') {
                 let after = rest[end + 1..].trim_start();
                 if !after.is_empty() {

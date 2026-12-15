@@ -165,6 +165,14 @@ pub enum Effect {
     ToolCancel(String),
 }
 
+/// Shell-owned context, never inferred from chat content or tool transcripts.
+#[derive(Clone, Debug)]
+struct StudioPreview {
+    folder: String,
+    app_id: String,
+    instance: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChatModel {
     pub items: Vec<Item>,
@@ -176,6 +184,8 @@ pub struct ChatModel {
     /// History omits terminal errors. Keep only redacted messages for this
     /// conversation's own prompts, in memory, keyed by turn rather than text.
     turn_errors: HashMap<String, String>,
+    /// Like prompts, retained across history refreshes until a new conversation.
+    previews: HashMap<String, StudioPreview>,
     /// A rejected `turn/start` may leave no history row at all. Keep that
     /// prompt visible until the next send or a new conversation.
     rejected_start: Option<String>,
@@ -231,6 +241,47 @@ impl ChatModel {
         self.own_turns.insert(turn.to_string());
         self.phase = Phase::Running { turn: turn.to_string() };
         self.changed();
+    }
+
+    pub(super) fn begin_preview(&mut self, turn: &str, folder: String, app_id: String) {
+        self.previews.insert(turn.to_string(), StudioPreview { folder, app_id, instance: None });
+    }
+
+    pub(super) fn preview_instance(&self, turn: &str) -> Option<&str> {
+        self.previews.get(turn)?.instance.as_deref()
+    }
+
+    /// Restrict only shell tools on locally submitted Studio turns. Ordinary
+    /// chat and kernel workspace tools still use their existing permissions.
+    pub(super) fn preview_refusal(&self, turn: &str, name: &str, args: &Value) -> Option<String> {
+        let preview = self.previews.get(turn)?;
+        let allowed = match name {
+            "studio.bundle_check" | "studio.open" => {
+                args.get("app_id").is_none()
+                    && args["bundle_path"].as_str().is_some_and(|p| {
+                        std::path::Path::new(p) == std::path::Path::new(&preview.folder)
+                    })
+            }
+            "studio.inspect" | "studio.input" | "studio.close" => {
+                preview.instance.as_deref().is_some_and(|id| args["instance_id"] == id)
+            }
+            _ => false,
+        };
+        (!allowed).then(|| format!(
+            "Build directly with app-studio. Write manifest.json and main.splash in {}, then use studio.bundle_check and studio.open with bundle_path {}. Only this preview's Studio tools are available. Skip delegation and installation.",
+            preview.folder, preview.folder,
+        ))
+    }
+
+    pub(super) fn preview_result(&mut self, turn: &str, fields: &Value) {
+        let Some(preview) = self.previews.get_mut(turn) else { return };
+        let data = &fields["data"];
+        if fields["ok"] == true && data["ready"] == true && data["bundle"]["app_id"] == preview.app_id {
+            if let Some(id) = data["instance_id"].as_str().filter(|id| !id.is_empty()) {
+                preview.instance = Some(id.to_string());
+                self.changed();
+            }
+        }
     }
 
     /// A turn this chat started without a visible prompt (`/new`).
@@ -718,6 +769,7 @@ impl ChatModel {
         self.items.clear();
         self.prompts.clear();
         self.turn_errors.clear();
+        self.previews.clear();
         self.rejected_start = None;
         self.changed();
     }

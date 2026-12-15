@@ -111,6 +111,7 @@ pub struct StudioProject {
 #[derive(Clone, Debug)]
 pub enum ShellAction {
     LaunchApp(String),
+    ShowPreview(String),
     OpenAssistant,
     OpenAiProviders,
 }
@@ -1032,18 +1033,12 @@ pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) ->
     save_project(&next).map_err(|_| "Could not save this project. Check storage.")?;
     *project = next;
 
-    let note = format!(
-        "[Voice refinement for open Studio app \"{}\" ({})] \
-         The user is building this app inside OctoSense Studio (style: {}, {}). \
-         Apply the requested design or feature changes, keep native Makepad GPU shaders and \
-         Apple HIG craft, inspect via studio_inspect + view_image and verify >= 95/100 UX with zero layout findings, \
-         then install and open the updated app.",
-        project.title,
-        project.app_id,
-        project.style.title(),
-        project.style.prompt_hint(),
-    );
-    Ok(crate::system_chat::queue_turn(trimmed, &note))
+    // A stable, single path component per project. Titles can contain
+    // newlines and two different drafts can have the same manifest ID.
+    let digest = format!("{:x}", Sha256::digest(project.id.as_bytes()));
+    let folder = format!("studio-{}", &digest[..16]);
+    let style = format!("{} ({})", project.style.title(), project.style.prompt_hint());
+    Ok(crate::system_chat::queue_studio_preview(trimmed, folder, project.app_id.clone(), style))
 }
 
 fn infer_title_from_idea(idea: &str) -> String {

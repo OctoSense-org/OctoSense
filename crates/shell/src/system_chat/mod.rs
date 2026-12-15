@@ -375,13 +375,11 @@ pub fn send_with_note(text: &str, extra_note: &str) {
     let question = snapshot().open_question().map(|(id, n)| (id.to_string(), n));
     match question {
         Some((question, count)) => answer(&question, count, text, false),
-        None => { queue_turn(text, extra_note); }
+        None => { queue_chat(text, extra_note); }
     }
 }
 
-/// Submit a new request with its own identity. Studio checks for a pending
-/// question first and must never route an app idea to answer that question.
-pub(crate) fn queue_turn(text: &str, extra_note: &str) -> String {
+fn queue_chat(text: &str, extra_note: &str) {
     // The apps' agents, when they changed since the system agent
     // was last told (it cannot see an agent that is not allowed).
     let note = crate::agents::system_note();
@@ -402,13 +400,23 @@ pub(crate) fn queue_turn(text: &str, extra_note: &str) -> String {
     }
     // Allowed agents get their peer before the system agent looks.
     crate::agents::prepare_allowed();
+    queue_turn(text, session::TurnNote::Chat(combined));
+}
+
+/// Studio has already checked for an open question. Its project instructions
+/// replace chat's delegation context, leaving the chat roster cache untouched.
+pub(crate) fn queue_studio_preview(text: &str, folder: String, app_id: String, style: String) -> String {
+    queue_turn(text, session::TurnNote::StudioPreview { folder, app_id, style })
+}
+
+fn queue_turn(text: &str, note: session::TurnNote) -> String {
     with(|c| {
         let model_gen = c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.generation;
         c.pending_send_gen = Some(model_gen);
         c.ui_generation += 1;
     });
     let turn = session::new_turn_id();
-    command(Command::SendNoted { text: text.to_string(), note: combined, turn: turn.clone() });
+    command(Command::SendNoted { text: text.to_string(), note, turn: turn.clone() });
     turn
 }
 
@@ -537,6 +545,7 @@ pub(crate) enum TurnProgress {
     Active(String),
     NeedsInput,
     Failed,
+    PreviewOpened(String),
     Ended,
     Unavailable,
 }
@@ -569,8 +578,10 @@ fn progress_for(model: &ChatModel, turn: &str, pending: bool) -> TurnProgress {
         return TurnProgress::Active(running_step(model, turn));
     }
     if model.prompt_of(turn).is_some() {
-        // A completed chat turn alone cannot establish that installation succeeded.
-        return TurnProgress::Ended;
+        return match model.preview_instance(turn) {
+            Some(instance) => TurnProgress::PreviewOpened(instance.to_string()),
+            None => TurnProgress::Ended,
+        };
     }
     if !model.is_own_turn(turn) && (pending || matches!(model.phase(), Phase::Connecting)) {
         return TurnProgress::Queued;

@@ -631,6 +631,7 @@ enum HitAction {
     RefineCancelVoice,
     ToggleCodeDrawer,
     OpenAssistant,
+    ShowPreview(String),
     InstallToHome,
     ShareQrPack,
     PublishToAppHub,
@@ -652,16 +653,38 @@ fn refine_center(recording: bool, transcribing: bool) -> (&'static str, HitActio
     }
 }
 
-fn build_feedback(progress: crate::system_chat::TurnProgress) -> (&'static str, String, bool) {
+pub(crate) fn preview_is_live(instance: &str) -> bool {
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    {
+        crate::studio::apps::launch_info(instance).is_some()
+    }
+    #[cfg(not(all(unix, any(feature = "app-hub", native_mobile))))]
+    {
+        let _ = instance;
+        false
+    }
+}
+
+fn build_feedback(
+    progress: crate::system_chat::TurnProgress,
+    is_live: impl FnOnce(&str) -> bool,
+) -> (&'static str, String, bool, HitAction) {
     use crate::system_chat::TurnProgress::*;
-    match progress {
+    let (label, detail, warning) = match progress {
         Queued => ("AI request queued", "Connecting to Assistant…".into(), false),
         Active(step) => ("AI build in progress", step, false),
         NeedsInput => ("Waiting for you", "Open Assistant to respond.".into(), true),
         Failed => ("AI request stopped", "Open Assistant to see what happened.".into(), true),
-        Ended => ("Assistant finished", "Check the result in Assistant.".into(), false),
+        PreviewOpened(instance) => {
+            if is_live(&instance) {
+                return ("Show preview ›", "Switch to the running app.".into(), false, HitAction::ShowPreview(instance));
+            }
+            ("Preview closed", "Open Assistant to see the build details.".into(), true)
+        }
+        Ended => ("No preview opened", "Open Assistant to read the reply.".into(), true),
         Unavailable => ("Build status unavailable", "Check Assistant before trying again.".into(), true),
-    }
+    };
+    (label, detail, warning, HitAction::OpenAssistant)
 }
 
 /// Keep the last dispatch for each project in memory only. A saved draft
@@ -2281,9 +2304,9 @@ impl StudioAppView {
         y = self.draw_stepper(cx, x, y, w, ProjectStage::Develop);
 
         if let Some(request) = self.builds.get(&project.id) {
-            let (label, detail, warning) = match request {
-                Err(reason) => ("AI build skipped", reason.clone(), true),
-                Ok(turn) => build_feedback(crate::system_chat::turn_progress(turn)),
+            let (label, detail, warning, action) = match request {
+                Err(reason) => ("AI build skipped", reason.clone(), true, HitAction::OpenAssistant),
+                Ok(turn) => build_feedback(crate::system_chat::turn_progress(turn), preview_is_live),
             };
             let (bg, fg) = if warning {
                 (rgb(0xFF, 0xF7, 0xED), rgb(0x9A, 0x34, 0x12))
@@ -2294,7 +2317,7 @@ impl StudioAppView {
             self.d.rounded(cx, row, 14.0, bg);
             self.d.label_elided(cx, rect(x + 12.0, y + 5.0, w - 24.0, 21.0), true, 13.0, fg, HAlign::Left, label);
             self.d.label_elided(cx, rect(x + 12.0, y + 26.0, w - 24.0, 20.0), false, 11.5, ink, HAlign::Left, &detail);
-            self.push_hit(row, HitAction::OpenAssistant);
+            self.push_hit(row, action);
             y += 66.0;
         }
 
@@ -5030,6 +5053,9 @@ impl StudioAppView {
             HitAction::OpenAssistant => {
                 store::request_shell_action(ShellAction::OpenAssistant);
             }
+            HitAction::ShowPreview(instance) => {
+                store::request_shell_action(ShellAction::ShowPreview(instance));
+            }
             HitAction::InstallToHome => {
                 let target_idx = match &self.screen {
                     Screen::Workspace { project_id } => {
@@ -5526,6 +5552,28 @@ pub struct DrawStudioIcon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_reply_alone_does_not_offer_a_preview() {
+        let (label, _, warning, action) = build_feedback(crate::system_chat::TurnProgress::Ended, |_| true);
+        assert_eq!(label, "No preview opened");
+        assert!(warning);
+        assert!(matches!(action, HitAction::OpenAssistant));
+    }
+
+    #[test]
+    fn show_preview_targets_only_the_builds_live_instance() {
+        use crate::system_chat::TurnProgress::PreviewOpened;
+        let live = |instance: &str| instance == "counter";
+        let (_, _, warning, action) = build_feedback(PreviewOpened("counter".into()), live);
+        assert!(!warning);
+        assert!(matches!(action, HitAction::ShowPreview(id) if id == "counter"));
+
+        let (label, _, warning, action) = build_feedback(PreviewOpened("closed".into()), live);
+        assert_eq!(label, "Preview closed");
+        assert!(warning);
+        assert!(matches!(action, HitAction::OpenAssistant));
+    }
 
     #[test]
     fn blocked_build_preserves_the_version_and_never_sends_a_turn() {
