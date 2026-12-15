@@ -463,8 +463,13 @@ pub fn basic_request(value: &Value, observed: &SettingsSnapshot) -> Option<Setti
             exact(value, &["kind", "app"])?;
             let app = text(value, "app")?;
             let options = observed.developer.as_ref()?;
-            if app == "all" { SettingsRequest::DeveloperChoose(None) }
-            else { SettingsRequest::DeveloperChoose(Some(options.apps.iter().find(|a| a.id == app)?.id.clone())) }
+            if app == "all" { SettingsRequest::DeveloperChoose(crate::DeveloperChoice::AllApps) }
+            else { SettingsRequest::DeveloperChoose(crate::DeveloperChoice::Toggle(options.apps.iter().find(|a| a.id == app)?.id.clone())) }
+        }
+        "developer_assistant_only" => {
+            exact(value, &["kind"])?;
+            observed.developer.as_ref()?.assistant_only?;
+            SettingsRequest::DeveloperChoose(crate::DeveloperChoice::AssistantOnly)
         }
         "developer_on" => {
             exact(value, &["kind"])?;

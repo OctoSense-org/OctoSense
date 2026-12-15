@@ -97,11 +97,19 @@ fn developer_options(shown: bool) -> Option<crate::settings_app::DeveloperOption
         None => "Developer mode is off.".to_string(),
     };
     let all = matches!(choice, Scope::AllApps);
+    let (covers, assistant_only) = developer_selection(&choice, crate::host_tools::studio::SUPPORTED);
     let apps = developer_apps()
         .into_iter()
         .map(|(id, name)| crate::settings_app::DeveloperApp { covered: !all && choice.covers(&id), id, name })
         .collect();
-    Some(crate::settings_app::DeveloperOptions { on: status.is_some(), summary, covers: choice.label(), all, apps })
+    Some(crate::settings_app::DeveloperOptions { on: status.is_some(), summary, covers, all, assistant_only, apps })
+}
+
+/// The confirmation and the check mark must describe the same saved choice.
+fn developer_selection(choice: &crate::dev_mode::Scope, studio_supported: bool) -> (String, Option<bool>) {
+    let assistant_only = studio_supported.then(|| choice == &crate::DeveloperChoice::assistant_scope());
+    let covers = if assistant_only == Some(true) { "Assistant".to_string() } else { choice.label() };
+    (covers, assistant_only)
 }
 
 /// The apps with an agent, read at most every few seconds (every Settings
@@ -297,8 +305,8 @@ impl App {
                 self.refresh_settings_app(cx);
                 return;
             }
-            SettingsRequest::DeveloperChoose(app) => {
-                self.developer_choose(cx, app.as_deref());
+            SettingsRequest::DeveloperChoose(choice) => {
+                self.developer_choose(cx, choice);
                 self.refresh_settings_app(cx);
                 return;
             }
@@ -784,6 +792,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn developer_phone_scope_names_the_assistant_only_when_selected() {
+        use crate::dev_mode::Scope;
+        let assistant = crate::DeveloperChoice::assistant_scope();
+        assert_eq!(developer_selection(&Scope::AllApps, true), ("all apps".into(), Some(false)));
+        assert_eq!(developer_selection(&assistant, true), ("Assistant".into(), Some(true)));
+        assert_eq!(developer_selection(&Scope::parse("os.news").unwrap(), true), ("os.news".into(), Some(false)));
+        assert_eq!(developer_selection(&Scope::AllApps, false).1, None);
+    }
+
     #[test]
     fn settings_entry_received_before_shell_start_is_retained_without_launching_or_mutating() {
         let mut cx=Cx::new(Box::new(|_,_|{}));let mut app=cx.with_vm(|vm|App::script_new(vm));
