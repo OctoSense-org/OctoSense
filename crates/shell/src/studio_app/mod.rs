@@ -642,6 +642,32 @@ enum HitAction {
     DismissToast,
 }
 
+fn refine_center(recording: bool, transcribing: bool) -> (&'static str, HitAction) {
+    if recording {
+        ("Cancel recording", HitAction::RefineCancelVoice)
+    } else if transcribing {
+        ("Cancel voice", HitAction::RefineCancelVoice)
+    } else {
+        ("Assistant ›", HitAction::OpenAssistant)
+    }
+}
+
+fn build_feedback(progress: crate::system_chat::TurnProgress) -> (&'static str, String, bool) {
+    use crate::system_chat::TurnProgress::*;
+    match progress {
+        Queued => ("AI request queued", "Connecting to Assistant…".into(), false),
+        Active(step) => ("AI build in progress", step, false),
+        NeedsInput => ("Waiting for you", "Open Assistant to respond.".into(), true),
+        Failed => ("AI request stopped", "Open Assistant to see what happened.".into(), true),
+        Ended => ("Assistant finished", "Check the result in Assistant.".into(), false),
+        Unavailable => ("Build status unavailable", "Check Assistant before trying again.".into(), true),
+    }
+}
+
+/// Keep the last dispatch for each project in memory only. A saved draft
+/// must never look like it resumed a request on restart.
+type BuildRequests = std::collections::HashMap<String, Result<String, String>>;
+
 #[derive(Script, ScriptHook, Widget)]
 pub struct StudioAppView {
     #[uid]
@@ -682,6 +708,8 @@ pub struct StudioAppView {
     pending_delete_id: Option<String>,
     #[rust]
     projects: Vec<StudioProject>,
+    #[rust]
+    builds: BuildRequests,
     #[rust]
     idea_draft: String,
     #[rust]
@@ -913,6 +941,26 @@ impl StudioAppView {
             _ => return None,
         };
         self.projects.iter_mut().find(|p| p.id == id)
+    }
+
+    fn request_build(&mut self, cx: &mut Cx, id: String, prompt: &str) {
+        let Some(project) = self.projects.iter_mut().find(|p| p.id == id) else { return };
+        let result = store::dispatch_ai_refinement(project, prompt);
+        if let Err(reason) = &result {
+            self.show_toast(cx, reason.clone(), true);
+            // A second tap while this project is building should leave the
+            // original request visible, including its eventual outcome.
+            if self.builds.get(&id).and_then(|r| r.as_ref().ok())
+                .is_some_and(|turn| crate::system_chat::turn_progress(turn).active())
+            {
+                return;
+            }
+        } else {
+            self.ensure_motion_frame(cx);
+        }
+        self.builds.insert(id, result);
+        self.invalidate_caches();
+        cx.redraw_area(self.area);
     }
 
     fn draw_card_box(
@@ -2210,7 +2258,7 @@ impl StudioAppView {
         let white = rgb(0xFF, 0xFF, 0xFF);
         let border = rgb(0xE2, 0xE8, 0xF0);
 
-        // Top Bar: < Title | UX 96/100 ✓ | v3 ↺
+        // This canvas is a local style preview, even during generation.
         let back_r = rect(x, y, 150.0, 34.0);
         let title_lbl = format!("\u{2039}  {}", project.title);
         self.d.label_elided(cx, back_r, true, 19.0, ink, HAlign::Left, &title_lbl);
@@ -2225,13 +2273,30 @@ impl StudioAppView {
 
         let ux_w = 104.0;
         let ux_r = rect(ver_r.pos.x - ux_w - 8.0, y + 3.0, ux_w, 28.0);
-        self.d.rounded(cx, ux_r, 14.0, rgb(0xDC, 0xFC, 0xE7));
-        let ux_txt = format!("UX {}/100 \u{2713}", project.ux_score);
-        self.d.label(cx, ux_r, true, 12.0, rgb(0x15, 0x80, 0x3D), HAlign::Center, &ux_txt);
+        self.d.rounded(cx, ux_r, 14.0, rgb(0xE0, 0xF2, 0xFE));
+        self.d.label(cx, ux_r, true, 12.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, "Local preview");
         y += 42.0;
 
         // 4-Step Progress Bar
         y = self.draw_stepper(cx, x, y, w, ProjectStage::Develop);
+
+        if let Some(request) = self.builds.get(&project.id) {
+            let (label, detail, warning) = match request {
+                Err(reason) => ("AI build skipped", reason.clone(), true),
+                Ok(turn) => build_feedback(crate::system_chat::turn_progress(turn)),
+            };
+            let (bg, fg) = if warning {
+                (rgb(0xFF, 0xF7, 0xED), rgb(0x9A, 0x34, 0x12))
+            } else {
+                (rgb(0xE0, 0xF2, 0xFE), rgb(0x07, 0x59, 0x85))
+            };
+            let row = rect(x, y, w, 54.0);
+            self.d.rounded(cx, row, 14.0, bg);
+            self.d.label_elided(cx, rect(x + 12.0, y + 5.0, w - 24.0, 21.0), true, 13.0, fg, HAlign::Left, label);
+            self.d.label_elided(cx, rect(x + 12.0, y + 26.0, w - 24.0, 20.0), false, 11.5, ink, HAlign::Left, &detail);
+            self.push_hit(row, HitAction::OpenAssistant);
+            y += 66.0;
+        }
 
         // 5-Style Artistic UX Switcher (25 Judge-Certified >= 95/100 Styles across 5 categories!)
         let archetype = self.preview_archetype(project);
@@ -2241,8 +2306,7 @@ impl StudioAppView {
             if let Some(av) = active_variant {
                 let hdr = format!("UX STYLE \u{00b7} {}", av.title);
                 self.d.label_elided(cx, rect(x, y, w - 76.0, 16.0), true, 10.5, muted, HAlign::Left, &hdr);
-                let sc = format!("Judge {}/100", av.judge_score);
-                self.d.label(cx, rect(x + w - 74.0, y, 74.0, 16.0), true, 10.0, rgb(0x15, 0x80, 0x3D), HAlign::Right, &sc);
+                self.d.label(cx, rect(x + w - 74.0, y, 74.0, 16.0), true, 10.0, muted, HAlign::Right, "Optional");
                 y += 20.0;
             }
             let gap = 5.0;
@@ -4167,14 +4231,13 @@ impl StudioAppView {
         let snap = voice_input::snapshot();
         let recording = matches!(
             &snap,
-            VoiceSnapshot::Recording { target: VoiceTarget::StudioProjectRefine { .. }, .. }
+            VoiceSnapshot::Recording { target: VoiceTarget::StudioProjectRefine { project_id, .. }, .. } if project_id == &project.id
         );
         let transcribing = matches!(
             &snap,
-            VoiceSnapshot::Preparing { target: VoiceTarget::StudioProjectRefine { .. } }
-                | VoiceSnapshot::Transcribing { target: VoiceTarget::StudioProjectRefine { .. } }
+            VoiceSnapshot::Preparing { target: VoiceTarget::StudioProjectRefine { project_id, .. } }
+                | VoiceSnapshot::Transcribing { target: VoiceTarget::StudioProjectRefine { project_id, .. } } if project_id == &project.id
         );
-        let agent_step = crate::system_chat::active_turn_activity();
 
         // Left glowing Mic button
         let mic_r = rect(x + 10.0, y + 10.0, 46.0, 46.0);
@@ -4192,7 +4255,9 @@ impl StudioAppView {
                 white,
                 t,
             );
-            self.push_hit(mic_r, HitAction::RefineSpeak);
+            if !transcribing {
+                self.push_hit(mic_r, HitAction::RefineSpeak);
+            }
         }
 
         // Right Publish -> CTA + </> code drawer toggle
@@ -4216,48 +4281,13 @@ impl StudioAppView {
         self.d.label(cx, code_r, true, 12.0, alpha(white, 0.88), HAlign::Center, "</>");
         self.push_hit(code_r, HitAction::ToggleCodeDrawer);
 
-        // Center waveform + status label
-        let cx_mid = mic_r.pos.x + 56.0;
-        let mid_w = (code_r.pos.x - cx_mid - 8.0).max(40.0);
-        let level = match &snap {
-            VoiceSnapshot::Recording { level, .. } => (*level).max(0.30),
-            _ => 0.30 + (t * 2.2).sin().abs() * 0.25,
-        };
-        let weights = [0.35f32, 0.72, 1.0, 0.82, 0.50, 0.35];
-        for (i, w_s) in weights.iter().enumerate() {
-            let wobble = (t * 4.0 + (i as f32) * 1.1).sin() * 0.22 + 0.78;
-            let bh = (5.0 + level * *w_s * wobble * 16.0).clamp(5.0, 20.0) as f64;
-            let bx = cx_mid + (i as f64) * 8.0;
-            if bx + 4.0 < cx_mid + mid_w {
-                self.d.rounded(cx, rect(bx, y + 12.0 + (20.0 - bh) * 0.5, 4.0, bh), 2.0, rgb(0x38, 0xBD, 0xF8));
-            }
-        }
-        let status_txt = if recording {
-            "Listening\u{2026} tap Send".to_string()
-        } else if transcribing {
-            "Transcribing voice\u{2026}".to_string()
-        } else if let Some(step) = agent_step {
-            format!("AI: {step}")
-        } else {
-            let _ = project;
-            "Tap & speak to refine\u{2026}".to_string()
-        };
-        self.d.label_elided(
-            cx,
-            rect(cx_mid, y + 36.0, mid_w, 20.0),
-            false,
-            12.0,
-            alpha(white, 0.82),
-            HAlign::Left,
-            &status_txt,
-        );
-        if crate::system_chat::is_turn_active() {
-            self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::OpenAssistant);
-        } else if !recording && !transcribing {
-            self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::RefineSpeak);
-        } else if transcribing {
-            self.push_hit(rect(cx_mid, y + 8.0, mid_w, h - 16.0), HitAction::RefineCancelVoice);
-        }
+        // The status area must never start a recording, even if the
+        // Assistant finishes between drawing the button and tapping it.
+        let mid_x = mic_r.pos.x + 54.0;
+        let mid = rect(mid_x, y + 8.0, (code_r.pos.x - mid_x - 6.0).max(36.0), h - 16.0);
+        let (label, action) = refine_center(recording, transcribing);
+        self.d.label_elided(cx, mid, true, 12.0, white, HAlign::Center, label);
+        self.push_hit(mid, action);
     }
 
     // ------------------------------------------------------------------
@@ -4793,7 +4823,7 @@ impl StudioAppView {
                 cx.hide_text_ime();
                 let draft = self.idea_draft.trim().to_string();
                 let style = self.idea_style;
-                let mut started_ai = false;
+                let mut request = None;
                 if let Some(p) = self.current_project_mut() {
                     if !draft.is_empty() {
                         p.idea = draft.clone();
@@ -4801,23 +4831,20 @@ impl StudioAppView {
                     p.style = style;
                     p.stage = ProjectStage::Develop;
                     store::write_project_files_async(p.clone());
-                    if crate::ai_host::can_transcribe() && !p.idea.is_empty() {
+                    if !p.idea.trim().is_empty() {
                         let prompt = format!(
                             "Build this OctoSense app: {} (style: {})",
                             p.idea,
                             p.style.title()
                         );
-                        if store::dispatch_ai_refinement(p, &prompt).is_ok() {
-                            started_ai = true;
-                        }
+                        request = Some((p.id.clone(), prompt));
                     }
                 }
                 self.reset_scroll();
                 self.invalidate_caches();
-                if started_ai {
-                    self.ensure_motion_frame(cx);
+                if let Some((id, prompt)) = request {
+                    self.request_build(cx, id, &prompt);
                 }
-                self.show_toast(cx, "Building app with live GPU shader preview", false);
             }
             HitAction::RollbackVersion => {
                 let res = self.current_project_mut().map(store::rollback_snapshot);
@@ -4972,18 +4999,14 @@ impl StudioAppView {
             HitAction::PolishChip(chip) => {
                 let focus = if self.preview_focus_orb { "Hero Orb" } else { "Quick Actions" };
                 let instruction = format!("Refine {focus}: make it {chip}");
-                if let Some(p) = self.current_project_mut() {
-                    match store::dispatch_ai_refinement(p, &instruction) {
-                        Ok(()) => {
-                            self.show_toast(cx, format!("Refining: {chip}"), false);
-                            self.ensure_motion_frame(cx);
-                        }
-                        Err(e) => self.show_toast(cx, e, true),
-                    }
+                if let Some(p) = self.current_project() {
+                    self.request_build(cx, p.id.clone(), &instruction);
                 }
             }
             HitAction::RefineSpeak => {
-                if let Some(p) = self.current_project() {
+                if let Err(reason) = store::check_ai_build() {
+                    self.show_toast(cx, reason, true);
+                } else if let Some(p) = self.current_project() {
                     voice_input::start(
                         cx,
                         VoiceTarget::StudioProjectRefine {
@@ -5187,50 +5210,28 @@ impl Widget for StudioAppView {
                     template_id,
                     style_variant,
                 } => {
-                    let mut proj = store::create_from_template_custom_fast(
+                    let proj = store::create_from_template_custom_fast(
                         &template_id,
                         style_variant.as_deref(),
                         Some(&text),
                     );
                     let id = proj.id.clone();
-                    let title = proj.title.clone();
                     self.idea_draft = proj.idea.clone();
                     self.idea_style = proj.style;
-                    let mut started_ai = false;
-                    if crate::ai_host::can_transcribe() {
-                        let prompt = format!(
-                            "Build a new app \"{}\" from the {} template based on user request: {}",
-                            proj.title, template_id, text
-                        );
-                        if store::dispatch_ai_refinement(&mut proj, &prompt).is_ok() {
-                            started_ai = true;
-                        }
-                    }
+                    let prompt = format!(
+                        "Build a new app \"{}\" from the {} template based on user request: {}",
+                        proj.title, template_id, text
+                    );
                     self.projects.insert(0, proj);
-                    self.screen = Screen::Workspace { project_id: id };
+                    self.screen = Screen::Workspace { project_id: id.clone() };
                     self.preview_detail = None;
                     self.reset_scroll();
                     self.invalidate_caches();
-                    if started_ai {
-                        self.ensure_motion_frame(cx);
-                    }
-                    self.show_toast(
-                        cx,
-                        format!("Created \"{title}\" \u{00b7} Added to My Work"),
-                        false,
-                    );
+                    self.request_build(cx, id, &prompt);
                     cx.redraw_area(self.area);
                 }
                 VoiceTarget::StudioProjectRefine { project_id, .. } => {
-                    if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
-                        match store::dispatch_ai_refinement(p, &text) {
-                            Ok(()) => {
-                                self.show_toast(cx, format!("Refining: \"{text}\""), false);
-                                self.ensure_motion_frame(cx);
-                            }
-                            Err(e) => self.show_toast(cx, e, true),
-                        }
-                    }
+                    self.request_build(cx, project_id, &text);
                     cx.redraw_area(self.area);
                 }
                 _ => {}
@@ -5525,6 +5526,22 @@ pub struct DrawStudioIcon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_build_preserves_the_version_and_never_sends_a_turn() {
+        let mut p = store::build_from_template("habit_grid");
+        let before = serde_json::to_value(&p).unwrap();
+        let result = store::dispatch_ai_refinement(&mut p, "Add a counter");
+        assert!(result.is_err(), "a local preview needs no Assistant turn");
+        assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    }
+
+    #[test]
+    fn center_opens_assistant_or_cancels_but_never_records() {
+        assert!(matches!(refine_center(false, false).1, HitAction::OpenAssistant));
+        assert!(matches!(refine_center(true, false).1, HitAction::RefineCancelVoice));
+        assert!(matches!(refine_center(false, true).1, HitAction::RefineCancelVoice));
+    }
 
     fn studio_widget(cx: &mut Cx) -> WidgetRef {
         cx.with_vm(|vm| {

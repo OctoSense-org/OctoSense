@@ -375,35 +375,41 @@ pub fn send_with_note(text: &str, extra_note: &str) {
     let question = snapshot().open_question().map(|(id, n)| (id.to_string(), n));
     match question {
         Some((question, count)) => answer(&question, count, text, false),
-        None => {
-            // The apps' agents, when they changed since the system agent
-            // was last told (it cannot see an agent that is not allowed).
-            let note = crate::agents::system_note();
-            let fresh = with(|c| {
-                let fresh = note.is_some() && c.told != note;
-                if fresh {
-                    c.told = note.clone();
-                }
-                fresh
-            });
-            let mut combined = if fresh { note.unwrap_or_default() } else { String::new() };
-            let extra = extra_note.trim();
-            if !extra.is_empty() {
-                if !combined.is_empty() {
-                    combined.push('\n');
-                }
-                combined.push_str(extra);
-            }
-            // Allowed agents get their peer before the system agent looks.
-            crate::agents::prepare_allowed();
-            with(|c| {
-                let model_gen = c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.generation;
-                c.pending_send_gen = Some(model_gen);
-                c.ui_generation += 1;
-            });
-            command(Command::SendNoted { text: text.to_string(), note: combined });
-        }
+        None => { queue_turn(text, extra_note); }
     }
+}
+
+/// Submit a new request with its own identity. Studio checks for a pending
+/// question first and must never route an app idea to answer that question.
+pub(crate) fn queue_turn(text: &str, extra_note: &str) -> String {
+    // The apps' agents, when they changed since the system agent
+    // was last told (it cannot see an agent that is not allowed).
+    let note = crate::agents::system_note();
+    let fresh = with(|c| {
+        let fresh = note.is_some() && c.told != note;
+        if fresh {
+            c.told = note.clone();
+        }
+        fresh
+    });
+    let mut combined = if fresh { note.unwrap_or_default() } else { String::new() };
+    let extra = extra_note.trim();
+    if !extra.is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(extra);
+    }
+    // Allowed agents get their peer before the system agent looks.
+    crate::agents::prepare_allowed();
+    with(|c| {
+        let model_gen = c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.generation;
+        c.pending_send_gen = Some(model_gen);
+        c.ui_generation += 1;
+    });
+    let turn = session::new_turn_id();
+    command(Command::SendNoted { text: text.to_string(), note: combined, turn: turn.clone() });
+    turn
 }
 
 pub fn answer_option(question: &str, count: usize, label: &str) {
@@ -510,45 +516,91 @@ pub fn generation() -> u64 {
 /// Human-friendly status label for the active tool call inside a running turn.
 pub(crate) fn tool_activity_label(tool: &str) -> String {
     match tool {
-        "studio_inspect" => "Inspecting app\u{2026}".to_string(),
+        "studio.inspect" | "studio_inspect" => "Inspecting app\u{2026}".to_string(),
         "view_image" => "Reviewing visual UX\u{2026}".to_string(),
         "read_file" | "list_dir" | "search_files" | "glob" | "grep" => "Reading app code\u{2026}".to_string(),
         "edit_file" | "write_file" => "Updating app\u{2026}".to_string(),
-        "studio_bundle_check" => "Checking build\u{2026}".to_string(),
-        "studio_open" => "Opening preview\u{2026}".to_string(),
-        "studio_input" => "Testing interactions\u{2026}".to_string(),
-        "studio_install" => "Installing update\u{2026}".to_string(),
-        "studio_close" => "Finalizing preview\u{2026}".to_string(),
+        "studio.bundle_check" | "studio_bundle_check" => "Checking build\u{2026}".to_string(),
+        "studio.open" | "studio_open" => "Opening preview\u{2026}".to_string(),
+        "studio.input" | "studio_input" => "Testing interactions\u{2026}".to_string(),
+        "studio.install" | "studio_install" => "Installing update\u{2026}".to_string(),
+        "studio.close" | "studio_close" => "Finalizing preview\u{2026}".to_string(),
         name if name.contains("image") => "Generating artwork\u{2026}".to_string(),
         other if !other.is_empty() => format!("Running {other}\u{2026}"),
         _ => "Thinking\u{2026}".to_string(),
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TurnProgress {
+    Queued,
+    Active(String),
+    NeedsInput,
+    Failed,
+    Ended,
+    Unavailable,
+}
+
+impl TurnProgress {
+    pub(crate) fn active(&self) -> bool {
+        matches!(self, Self::Queued | Self::Active(_) | Self::NeedsInput)
+    }
+}
+
+fn running_step(model: &ChatModel, turn: &str) -> String {
+    model.items.iter().rev().find_map(|item| match item {
+        model::Item::Tool { name, status: model::ToolStatus::Running, turn: t, .. }
+            if t.is_none() || t.as_deref() == Some(turn) => Some(tool_activity_label(name)),
+        _ => None,
+    }).unwrap_or_else(|| "Thinking…".to_string())
+}
+
+fn progress_for(model: &ChatModel, turn: &str, pending: bool) -> TurnProgress {
+    use model::{ApprovalState, Item, Phase};
+    if model.turn_failed(turn) {
+        return TurnProgress::Failed;
+    }
+    if model.phase().running_turn() == Some(turn) {
+        if model.open_question().is_some() || model.items.iter().any(|item|
+            matches!(item, Item::Approval { state: ApprovalState::Waiting, .. }))
+        {
+            return TurnProgress::NeedsInput;
+        }
+        return TurnProgress::Active(running_step(model, turn));
+    }
+    if model.prompt_of(turn).is_some() {
+        // A completed chat turn alone cannot establish that installation succeeded.
+        return TurnProgress::Ended;
+    }
+    if !model.is_own_turn(turn) && (pending || matches!(model.phase(), Phase::Connecting)) {
+        return TurnProgress::Queued;
+    }
+    TurnProgress::Unavailable
+}
+
+/// Inspect just the request this project submitted, without cloning the conversation.
+pub(crate) fn turn_progress(turn: &str) -> TurnProgress {
+    with(|c| {
+        let shared = c.shared.lock().unwrap_or_else(|e| e.into_inner());
+        progress_for(&shared.model, turn, c.pending_send_gen == Some(shared.model.generation))
+    })
+}
+
 /// Live activity label when a system-agent turn is queued, connecting in the
 /// background, or actively running. `None` when idle/ready.
 pub fn active_turn_activity() -> Option<String> {
     with(|c| {
-        let model = c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.clone();
+        let shared = c.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let model = &shared.model;
         if let Some(pending_gen) = c.pending_send_gen {
             if model.generation == pending_gen {
-                return Some("Sending\u{2026}".to_string());
+                return Some("Sending…".to_string());
             }
             c.pending_send_gen = None;
         }
         match model.phase() {
-            model::Phase::Connecting if !c.open => Some("Connecting\u{2026}".to_string()),
-            model::Phase::Running { turn } => {
-                let active_tool = model.items.iter().rev().find_map(|item| match item {
-                    model::Item::Tool { name, status: model::ToolStatus::Running, turn: t, .. }
-                        if t.is_none() || t.as_deref() == Some(turn.as_str()) =>
-                    {
-                        Some(tool_activity_label(name))
-                    }
-                    _ => None,
-                });
-                Some(active_tool.unwrap_or_else(|| "Thinking\u{2026}".to_string()))
-            }
+            model::Phase::Connecting if !c.open => Some("Connecting…".to_string()),
+            model::Phase::Running { turn } => Some(running_step(model, turn)),
             _ => None,
         }
     })
