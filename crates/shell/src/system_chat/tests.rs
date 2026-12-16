@@ -366,7 +366,7 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
     let input = request["input"][0]["text"].as_str().unwrap();
     assert_eq!(crate::agents::strip_note(input), "Build a counter");
     assert!(!input.contains("apps with an agent:"));
-    for term in ["app-studio", "studio-test", "dev.studio.test", "main.splash", "manifest.json", "studio.bundle_check", "studio.open", "bundle_path"] {
+    for term in ["app-studio", "studio-test", "dev.studio.test", "main.splash", "manifest.json", "studio.bundle_check", "studio.open", "bundle_path", "studio.input", "studio.inspect", "on_render"] {
         assert!(input.contains(term), "missing {term}");
     }
     assert_eq!(text_of(&d.model, Role::User), ["Build a counter"]);

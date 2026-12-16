@@ -247,6 +247,7 @@ fn lint_splash_source(source: &str) -> Result<(), String> {
             continue;
         }
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            code.push(' '); // Keep identifiers on either side separate.
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 if bytes[i] == b'\n' {
@@ -377,6 +378,70 @@ fn lint_splash_source(source: &str) -> Result<(), String> {
             }
         }
         scan = &scan[pos + "pixel:".len()..];
+    }
+    lint_render_targets(&code)
+}
+
+/// View.render forwards to that view's own on_render. Calling it on a
+/// static parent aborts the handler even if a child has an on_render.
+/// Use only the simple forms in the Studio reference, on scrubbed source.
+fn lint_render_targets(mut code: &str) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+
+    if !code.contains("render") {
+        return Ok(());
+    }
+    let mut tokens = Vec::new();
+    while let Some(first) = code.trim_start().chars().next() {
+        code = code.trim_start();
+        let end = code.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(code.len());
+        let (token, rest) = code.split_at(end.max(first.len_utf8()));
+        tokens.push(token);
+        code = rest;
+    }
+
+    let mut views = HashMap::new();
+    let mut parents = Vec::new();
+    let mut handlers = HashSet::new();
+    let mut aliases = HashSet::new();
+    let mut calls = Vec::new();
+    for i in 0..tokens.len() {
+        match &tokens[i..] {
+            ["let" | "fn", name, ..] => { aliases.insert(*name); }
+            [id, ":", "=", kind, rest @ ..] => {
+                // Duplicate names or indirect constructors cannot be resolved here.
+                let direct = (rest.first() == Some(&"{")).then_some(*kind);
+                views.entry(*id).and_modify(|v| *v = None).or_insert(direct);
+            }
+            ["{", ..] => parents.push(match &tokens[..i] {
+                [.., id, ":", "=", _] => Some(*id),
+                _ => None,
+            }),
+            ["}", ..] => { parents.pop(); }
+            ["on_render", ":", ..] => {
+                if let [.., id, "."] = &tokens[..i] {
+                    handlers.insert(*id);
+                } else if let Some(Some(id)) = parents.last() {
+                    handlers.insert(*id);
+                }
+            }
+            ["ui", ".", id, ".", "render", "(", ")", ..] if !tokens[..i].ends_with(&["."]) => {
+                calls.push(*id);
+            }
+            _ => {}
+        }
+    }
+    for id in calls {
+        let Some(&Some(kind)) = views.get(id) else { continue };
+        if matches!(kind, "View" | "RoundedView" | "SolidView" | "ScrollYView" | "ScrollXView" | "ScrollXYView")
+            && !aliases.contains(kind) && !aliases.contains("ui") && !handlers.contains(id)
+        {
+            return Err(format!(
+                "main.splash: ui.{id}.render() would stop the handler because {id} has no on_render. \
+                 Move changing children into on_render: || {{ ... }} on {id}, target the child that owns on_render, \
+                 or use set_text(...) on a named label."
+            ));
+        }
     }
     Ok(())
 }
@@ -1382,6 +1447,38 @@ mod tests {
         b = a.clone();
         b.session = "different-peer".into();
         assert_ne!(owner_key(&a), owner_key(&b));
+    }
+
+    #[test]
+    fn pre_eval_lint_requires_the_render_target_to_own_its_handler() {
+        for view in [
+            r#"panel := View{Label{text: "on_render: || {}"}}"#,
+            "panel := SolidView{ /* on_render: || {} */ }",
+            "panel := RoundedView{ScrollYView{on_render: || { Label{text: \"row\"} }}}",
+        ] {
+            let source = format!(
+                "fn refresh() {{ ui.panel.render() }}\nView{{ {view} ButtonFlat{{on_click: || refresh()}} }}"
+            );
+            let error = lint_splash_source(&source).expect_err("refresh would abort at runtime");
+            assert!(error.contains("ui.panel.render()") && error.contains("on_render"), "{error}");
+        }
+    }
+
+    #[test]
+    fn pre_eval_lint_accepts_live_views_and_leaves_ambiguous_calls_to_the_runtime() {
+        for source in [
+            "View{panel := RoundedView{on_render: || { Label{text: \"ok\"} }} ButtonFlat{on_click: || ui.panel.render()}}",
+            "fn update(){ ui.panel.render() } View{panel := ScrollYView{on_render: || {}}}",
+            "fn update(){ ui.panel.render() } View{panel := CustomPanel{}}",
+            "fn update(){ ui.panel.render() } View{panel := View{} panel := View{on_render: || {}}}",
+            "fn update(){ ui.external.render() } View{panel := View{}}",
+            "fn update(){ other.ui.panel.render() } View{panel := View{}}",
+            "View{panel := View{} Label{text: \"ui.panel.render()\"}} // ui.panel.render()",
+            "View{panel := View{}} /* ui.panel.render() */",
+            "View{panel := View{} ButtonFlat{on_click: || ui.panel.set_text(\"ok\")}}",
+        ] {
+            lint_splash_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        }
     }
 
     #[test]

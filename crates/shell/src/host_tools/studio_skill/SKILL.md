@@ -17,7 +17,7 @@ Build offline Splash apps (`manifest.json` + `main.splash`) on this device while
 
 ## Studio project previews
 
-For a Studio preview request, skip the loop below. Write or refine both files in the specified folder with the given manifest ID. Check, open by `bundle_path`, inspect, fix clipping and leave the preview open. Skip delegation, images, installation and publishing.
+For a Studio preview request, skip the loop below. Write or refine both files in the specified folder with the given manifest ID. Call `render()` only on a view with its own `on_render`. Check, open by `bundle_path`, inspect and test a reversible action via `studio.input`. Verify the visible change via `studio.inspect`. Fix issues, undo test changes and leave the preview open. Skip delegation, images, installation and publishing.
 
 ## The loop for standalone app creation (Image-First UX -> >=95/100 Live Splash)
 

@@ -476,8 +476,10 @@ impl Driver {
                              Use the app-studio skill and its template. Use workspace file tools to write \
                              or refine {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
                              Create missing files. Style: {style}. Run studio.bundle_check then studio.open, \
-                             both with bundle_path \"{folder}\". Use studio.inspect, fix clipped controls, \
-                             and leave the working preview open. Skip delegation, App Hub, image generation, \
+                             both with bundle_path \"{folder}\". Call render() only on views with their own on_render. \
+                             Use studio.inspect to check layout. Test a safe, reversible action in this disposable \
+                             preview with studio.input and verify its visible effect with studio.inspect. Fix inert \
+                             or clipped controls, restore initial state and leave the preview open. Skip delegation, App Hub, image generation, \
                              shell commands, installation and publishing. Choose sensible defaults and proceed \
                              without asking for app permissions. Report the actual result."
                         );
