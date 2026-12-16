@@ -206,7 +206,9 @@ fn admit_snapshot(
     if written.contains("{{assets}}") || source.contains("http_resource(") || source.contains("://") {
         return Err("this Studio release accepts offline, resource-free script screens: no {{assets}}, http_resource( or URL in main.splash; local launcher artwork may still ship in the bundle".into());
     }
-    lint_splash_source(&written)?;
+    // Only new submissions need the redraw check. An unchanged install still
+    // has to pass the receipt, offline policy and original syntax checks.
+    lint_splash_source(&written, expected.is_none())?;
     if expected.is_none() {
         std::fs::write(&manifest_path, &text).map_err(|e| e.to_string())?;
     }
@@ -228,7 +230,7 @@ fn admit_snapshot(
 /// mistakes and GLSL shader-variable errors fail immediately at
 /// `studio.bundle_check` with an actionable error instead of rendering an
 /// empty screen or failing fragment shader compilation at preview time.
-fn lint_splash_source(source: &str) -> Result<(), String> {
+fn lint_splash_source(source: &str, check_render_targets: bool) -> Result<(), String> {
     // Strip comments and string literal contents while preserving newlines and
     // punctuation so line numbers and brace depth remain exact.
     let mut code = String::with_capacity(source.len());
@@ -379,7 +381,10 @@ fn lint_splash_source(source: &str) -> Result<(), String> {
         }
         scan = &scan[pos + "pixel:".len()..];
     }
-    lint_render_targets(&code)
+    if check_render_targets {
+        lint_render_targets(&code)?;
+    }
+    Ok(())
 }
 
 /// View.render forwards to that view's own on_render. Calling it on a
@@ -1459,7 +1464,7 @@ mod tests {
             let source = format!(
                 "fn refresh() {{ ui.panel.render() }}\nView{{ {view} ButtonFlat{{on_click: || refresh()}} }}"
             );
-            let error = lint_splash_source(&source).expect_err("refresh would abort at runtime");
+            let error = lint_splash_source(&source, true).expect_err("refresh would abort at runtime");
             assert!(error.contains("ui.panel.render()") && error.contains("on_render"), "{error}");
         }
     }
@@ -1477,8 +1482,37 @@ mod tests {
             "View{panel := View{}} /* ui.panel.render() */",
             "View{panel := View{} ButtonFlat{on_click: || ui.panel.set_text(\"ok\")}}",
         ] {
-            lint_splash_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+            lint_splash_source(source, true).unwrap_or_else(|e| panic!("{source}: {e}"));
         }
+    }
+
+    #[test]
+    fn render_lint_does_not_hide_unchanged_installed_apps() {
+        let home = crate::app_storage::tests::Scratch::new("studio-render-upgrade");
+        let dir = home.0.join("installed");
+        fixture(&dir, |_| {});
+        // The earlier release admitted this unused callback. Recreate its receipt.
+        let script = "fn old() { ui.panel.render() } View{panel := View{}}";
+        std::fs::write(dir.join("main.splash"), script).unwrap();
+        let digest = octosense_app_policy::digest_dir(&dir).unwrap();
+        let path = dir.join("manifest.json");
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        json["integrity"]["bundle_blake3"] = json!(digest);
+        let manifest = serde_json::to_string_pretty(&json).unwrap();
+        std::fs::write(path, &manifest).unwrap();
+        let receipt = Some((digest.as_str(), manifest.as_str()));
+        let installed = admit_snapshot(dir.clone(), owner(), tag(), receipt)
+            .expect("a new authoring lint must not remove an installed app");
+        assert_eq!(installed.id, "dev.studio.planner");
+        let error = admit_snapshot(dir.clone(), owner(), tag(), None)
+            .err()
+            .expect("new submissions must still fix broken render calls");
+        assert!(error.contains("on_render"), "{error}");
+        std::fs::write(dir.join("main.splash"), "View{}").unwrap();
+        let error = admit_snapshot(dir, owner(), tag(), receipt)
+            .err()
+            .expect("changed snapshots must still fail integrity checks");
+        assert!(error.contains("changed after admission"), "{error}");
     }
 
     #[test]
