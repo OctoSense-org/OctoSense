@@ -206,7 +206,9 @@ fn admit_snapshot(
     if written.contains("{{assets}}") || source.contains("http_resource(") || source.contains("://") {
         return Err("this Studio release accepts offline, resource-free script screens: no {{assets}}, http_resource( or URL in main.splash; local launcher artwork may still ship in the bundle".into());
     }
-    lint_splash_source(&written)?;
+    // Only new submissions need the redraw check. An unchanged install still
+    // has to pass the receipt, offline policy and original syntax checks.
+    lint_splash_source(&written, expected.is_none())?;
     if expected.is_none() {
         std::fs::write(&manifest_path, &text).map_err(|e| e.to_string())?;
     }
@@ -228,7 +230,7 @@ fn admit_snapshot(
 /// mistakes and GLSL shader-variable errors fail immediately at
 /// `studio.bundle_check` with an actionable error instead of rendering an
 /// empty screen or failing fragment shader compilation at preview time.
-fn lint_splash_source(source: &str) -> Result<(), String> {
+fn lint_splash_source(source: &str, check_render_targets: bool) -> Result<(), String> {
     // Strip comments and string literal contents while preserving newlines and
     // punctuation so line numbers and brace depth remain exact.
     let mut code = String::with_capacity(source.len());
@@ -247,6 +249,7 @@ fn lint_splash_source(source: &str) -> Result<(), String> {
             continue;
         }
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            code.push(' '); // Keep identifiers on either side separate.
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 if bytes[i] == b'\n' {
@@ -377,6 +380,73 @@ fn lint_splash_source(source: &str) -> Result<(), String> {
             }
         }
         scan = &scan[pos + "pixel:".len()..];
+    }
+    if check_render_targets {
+        lint_render_targets(&code)?;
+    }
+    Ok(())
+}
+
+/// View.render forwards to that view's own on_render. Calling it on a
+/// static parent aborts the handler even if a child has an on_render.
+/// Use only the simple forms in the Studio reference, on scrubbed source.
+fn lint_render_targets(mut code: &str) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+
+    if !code.contains("render") {
+        return Ok(());
+    }
+    let mut tokens = Vec::new();
+    while let Some(first) = code.trim_start().chars().next() {
+        code = code.trim_start();
+        let end = code.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(code.len());
+        let (token, rest) = code.split_at(end.max(first.len_utf8()));
+        tokens.push(token);
+        code = rest;
+    }
+
+    let mut views = HashMap::new();
+    let mut parents = Vec::new();
+    let mut handlers = HashSet::new();
+    let mut aliases = HashSet::new();
+    let mut calls = Vec::new();
+    for i in 0..tokens.len() {
+        match &tokens[i..] {
+            ["let" | "fn", name, ..] => { aliases.insert(*name); }
+            [id, ":", "=", kind, rest @ ..] => {
+                // Duplicate names or indirect constructors cannot be resolved here.
+                let direct = (rest.first() == Some(&"{")).then_some(*kind);
+                views.entry(*id).and_modify(|v| *v = None).or_insert(direct);
+            }
+            ["{", ..] => parents.push(match &tokens[..i] {
+                [.., id, ":", "=", _] => Some(*id),
+                _ => None,
+            }),
+            ["}", ..] => { parents.pop(); }
+            ["on_render", ":", ..] => {
+                if let [.., id, "."] = &tokens[..i] {
+                    handlers.insert(*id);
+                } else if let Some(Some(id)) = parents.last() {
+                    handlers.insert(*id);
+                }
+            }
+            ["ui", ".", id, ".", "render", "(", ")", ..] if !tokens[..i].ends_with(&["."]) => {
+                calls.push(*id);
+            }
+            _ => {}
+        }
+    }
+    for id in calls {
+        let Some(&Some(kind)) = views.get(id) else { continue };
+        if matches!(kind, "View" | "RoundedView" | "SolidView" | "ScrollYView" | "ScrollXView" | "ScrollXYView")
+            && !aliases.contains(kind) && !aliases.contains("ui") && !handlers.contains(id)
+        {
+            return Err(format!(
+                "main.splash: ui.{id}.render() would stop the handler because {id} has no on_render. \
+                 Move changing children into on_render: || {{ ... }} on {id}, target the child that owns on_render, \
+                 or use set_text(...) on a named label."
+            ));
+        }
     }
     Ok(())
 }
@@ -1382,6 +1452,67 @@ mod tests {
         b = a.clone();
         b.session = "different-peer".into();
         assert_ne!(owner_key(&a), owner_key(&b));
+    }
+
+    #[test]
+    fn pre_eval_lint_requires_the_render_target_to_own_its_handler() {
+        for view in [
+            r#"panel := View{Label{text: "on_render: || {}"}}"#,
+            "panel := SolidView{ /* on_render: || {} */ }",
+            "panel := RoundedView{ScrollYView{on_render: || { Label{text: \"row\"} }}}",
+        ] {
+            let source = format!(
+                "fn refresh() {{ ui.panel.render() }}\nView{{ {view} ButtonFlat{{on_click: || refresh()}} }}"
+            );
+            let error = lint_splash_source(&source, true).expect_err("refresh would abort at runtime");
+            assert!(error.contains("ui.panel.render()") && error.contains("on_render"), "{error}");
+        }
+    }
+
+    #[test]
+    fn pre_eval_lint_accepts_live_views_and_leaves_ambiguous_calls_to_the_runtime() {
+        for source in [
+            "View{panel := RoundedView{on_render: || { Label{text: \"ok\"} }} ButtonFlat{on_click: || ui.panel.render()}}",
+            "fn update(){ ui.panel.render() } View{panel := ScrollYView{on_render: || {}}}",
+            "fn update(){ ui.panel.render() } View{panel := CustomPanel{}}",
+            "fn update(){ ui.panel.render() } View{panel := View{} panel := View{on_render: || {}}}",
+            "fn update(){ ui.external.render() } View{panel := View{}}",
+            "fn update(){ other.ui.panel.render() } View{panel := View{}}",
+            "View{panel := View{} Label{text: \"ui.panel.render()\"}} // ui.panel.render()",
+            "View{panel := View{}} /* ui.panel.render() */",
+            "View{panel := View{} ButtonFlat{on_click: || ui.panel.set_text(\"ok\")}}",
+        ] {
+            lint_splash_source(source, true).unwrap_or_else(|e| panic!("{source}: {e}"));
+        }
+    }
+
+    #[test]
+    fn render_lint_does_not_hide_unchanged_installed_apps() {
+        let home = crate::app_storage::tests::Scratch::new("studio-render-upgrade");
+        let dir = home.0.join("installed");
+        fixture(&dir, |_| {});
+        // The earlier release admitted this unused callback. Recreate its receipt.
+        let script = "fn old() { ui.panel.render() } View{panel := View{}}";
+        std::fs::write(dir.join("main.splash"), script).unwrap();
+        let digest = octosense_app_policy::digest_dir(&dir).unwrap();
+        let path = dir.join("manifest.json");
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        json["integrity"]["bundle_blake3"] = json!(digest);
+        let manifest = serde_json::to_string_pretty(&json).unwrap();
+        std::fs::write(path, &manifest).unwrap();
+        let receipt = Some((digest.as_str(), manifest.as_str()));
+        let installed = admit_snapshot(dir.clone(), owner(), tag(), receipt)
+            .expect("a new authoring lint must not remove an installed app");
+        assert_eq!(installed.id, "dev.studio.planner");
+        let error = admit_snapshot(dir.clone(), owner(), tag(), None)
+            .err()
+            .expect("new submissions must still fix broken render calls");
+        assert!(error.contains("on_render"), "{error}");
+        std::fs::write(dir.join("main.splash"), "View{}").unwrap();
+        let error = admit_snapshot(dir, owner(), tag(), receipt)
+            .err()
+            .expect("changed snapshots must still fail integrity checks");
+        assert!(error.contains("changed after admission"), "{error}");
     }
 
     #[test]
