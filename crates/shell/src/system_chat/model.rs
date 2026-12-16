@@ -173,6 +173,12 @@ pub struct ChatModel {
     pub generation: u64,
     /// The prompt of each turn this model saw start (for approval batches).
     prompts: Vec<(String, String)>,
+    /// History omits terminal errors. Keep only redacted messages for this
+    /// conversation's own prompts, in memory, keyed by turn rather than text.
+    turn_errors: HashMap<String, String>,
+    /// A rejected `turn/start` may leave no history row at all. Keep that
+    /// prompt visible until the next send or a new conversation.
+    rejected_start: Option<String>,
     /// Every turn id this chat started itself (its own `turn/start`), kept
     /// across a new conversation: only these turns' approvals are routed.
     own_turns: std::collections::HashSet<String>,
@@ -219,6 +225,7 @@ impl ChatModel {
 
     /// The person sent `text` as turn `turn`.
     pub fn start_turn(&mut self, turn: &str, text: &str) {
+        self.rejected_start = None;
         self.items.push(Item::Message { role: Role::User, text: text.to_string(), turn: Some(turn.to_string()), segment: None, seq: None, speaker: None });
         self.prompts.push((turn.to_string(), text.to_string()));
         self.own_turns.insert(turn.to_string());
@@ -254,14 +261,32 @@ impl ChatModel {
         self.own_turns.contains(turn)
     }
 
+    /// Whether this conversation saw its own turn fail or stop.
+    pub(crate) fn turn_failed(&self, turn: &str) -> bool {
+        self.turn_errors.contains_key(turn)
+    }
+
     /// The prompt that started `turn`, if this model saw it.
     pub fn prompt_of(&self, turn: &str) -> Option<&str> {
         self.prompts.iter().rev().find(|(t, _)| t == turn).map(|(_, p)| p.as_str())
     }
 
+    pub(super) fn start_rejected(&mut self, turn: &str, why: &str) {
+        if self.phase.running_turn() == Some(turn) {
+            self.rejected_start = Some(turn.to_string());
+        }
+        self.end_turn(turn, Some(&format!("The assistant could not start: {why}")));
+    }
+
     /// The turn ended (completed, failed, interrupted or lost): back to
     /// ready, and any tool still running is marked failed.
     pub fn end_turn(&mut self, turn: &str, error: Option<&str>) {
+        // A local stop may get a second terminal frame. A late failure from
+        // before /new still has an owned id, but its prompt has been cleared.
+        let own = self.is_own_turn(turn);
+        if self.turn_failed(turn) || (own && self.prompt_of(turn).is_none()) {
+            return;
+        }
         for item in &mut self.items {
             if let Item::Tool { status, turn: Some(t), .. } = item {
                 if t == turn && *status == ToolStatus::Running {
@@ -275,7 +300,11 @@ impl ChatModel {
             }
         }
         if let Some(error) = error {
-            self.items.push(Item::Notice(redact_secrets(error)));
+            let message = redact_secrets(error);
+            if own {
+                self.turn_errors.insert(turn.to_string(), message.clone());
+            }
+            self.items.push(Item::Notice(message));
         }
         if self.phase.running_turn() == Some(turn) || matches!(self.phase, Phase::Running { .. }) {
             self.phase = Phase::Ready;
@@ -639,23 +668,22 @@ impl ChatModel {
                 _ => {}
             }
         }
-        // Keep what history cannot know: notices, a question or approval still
-        // open, and live items of an in-flight turn whose pre-turn hydrate
-        // reply arrived right after `turn/start`.
+        // Keep a question or approval still open, a rejected prompt and live
+        // items of an in-flight turn whose pre-turn hydrate arrived late.
         let running_turn = self.phase.running_turn().map(str::to_string);
         for item in std::mem::take(&mut self.items) {
             let item_turn = match &item {
                 Item::Message { turn, .. } | Item::Tool { turn, .. } => turn.as_deref(),
                 _ => None,
             };
-            let in_running = running_turn.is_some()
-                && item_turn == running_turn.as_deref()
+            let local_row = item_turn.is_some()
+                && (item_turn == running_turn.as_deref() || item_turn == self.rejected_start.as_deref())
                 && !items.iter().any(|existing| match (existing, &item) {
                     (Item::Message { role: r1, turn: t1, .. }, Item::Message { role: r2, turn: t2, .. }) => r1 == r2 && t1 == t2,
                     (Item::Tool { call_id: c1, .. }, Item::Tool { call_id: c2, .. }) => !c1.is_empty() && c1 == c2,
                     _ => false,
                 });
-            let keep = in_running
+            let keep = local_row
                 || match &item {
                     Item::Question { answered: None, .. } => true,
                     Item::Approval { state: ApprovalState::Waiting | ApprovalState::External, .. } => true,
@@ -665,6 +693,22 @@ impl ChatModel {
                 items.push(item);
             }
         }
+        // Walk backwards so each error follows its turn's final visible row,
+        // even if some answer text or tools were saved before the failure.
+        if !self.turn_errors.is_empty() {
+            let mut errors: HashMap<_, _> = self.turn_errors.iter().collect();
+            let mut restored = Vec::with_capacity(items.len() + errors.len());
+            for item in items.into_iter().rev() {
+                if let Item::Message { turn: Some(t), .. } | Item::Tool { turn: Some(t), .. } = &item {
+                    if let Some(message) = errors.remove(t) {
+                        restored.push(Item::Notice(message.clone()));
+                    }
+                }
+                restored.push(item);
+            }
+            restored.reverse();
+            items = restored;
+        }
         self.items = items;
         self.changed();
     }
@@ -673,6 +717,8 @@ impl ChatModel {
     pub fn clear(&mut self) {
         self.items.clear();
         self.prompts.clear();
+        self.turn_errors.clear();
+        self.rejected_start = None;
         self.changed();
     }
 }

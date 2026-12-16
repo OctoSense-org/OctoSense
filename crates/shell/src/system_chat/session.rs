@@ -672,7 +672,7 @@ impl Driver {
             },
             Pending::Turn { turn } => {
                 if let Some(why) = error_text {
-                    self.model.end_turn(&turn, Some(&format!("The assistant could not start: {why}")));
+                    self.model.start_rejected(&turn, &why);
                 }
             }
             Pending::NewConversation => {
