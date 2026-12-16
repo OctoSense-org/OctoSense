@@ -317,6 +317,10 @@ impl ChatModel {
         self.turn_errors.contains_key(turn)
     }
 
+    pub(super) fn last_prompt_turn(&self) -> Option<&str> {
+        self.prompts.last().map(|(turn, _)| turn.as_str())
+    }
+
     /// The prompt that started `turn`, if this model saw it.
     pub fn prompt_of(&self, turn: &str) -> Option<&str> {
         self.prompts.iter().rev().find(|(t, _)| t == turn).map(|(_, p)| p.as_str())

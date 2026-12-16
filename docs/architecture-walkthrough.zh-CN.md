@@ -270,6 +270,10 @@ flowchart LR
 
 项目构建从 [dispatch_ai_refinement](../crates/shell/src/studio_app/store.rs) 开始。通过模型、会话和开发者模式检查后，`queue_studio_preview` 将创意和项目专属工作目录发送到系统会话，不附加普通聊天的应用 Agent 名单。驱动在本地记录请求 ID，将该轮的 Shell 调用限定为检查和打开这个目录及操作对应的预览。Studio 执行器继续验证归属和授权，内核文件工具保留原有工作区和权限。
 
+每次明确发起构建时，Studio 都会创建新目录。修改已有应用时，从已保存的文件开始，避免复用已放弃的改动。应用发出就绪信号后，[宿主](../crates/shell/src/host_tools/studio_bundles.rs)检查本地系统会话的轮次、目录、应用 ID 和草稿标识，将通过准入的应用包复制到[项目审阅区](../crates/shell/src/studio_app/store/generated.rs)。紧接着的用户追问也可以在同一目录、同一应用 ID 下提出新版本。单独的聊天回复不会改变项目。
+
+**Apply** 保存上一版本以供回退，再将项目切换到通过验证的快照。清单指纹同时锁定清单内的文件摘要。重新打开已保存的源码需要当前有效的 Assistant 授权，并会启动临时预览。单独点击 **Install to Home** 才会生成创作者沙箱的安装凭据。即使工作区发生变化，安装和导出仍使用已应用的快照。
+
 仅当 `studio.open` 成功返回匹配的应用 ID、已就绪的布局和实例 ID 时，Studio 才会显示 **Show preview**。点击时 Shell 会再次检查实例。仅收到文字回复时显示 **No preview opened**。关闭预览或撤销开发者授权后，该预览将不可用。实时预览不会覆盖已保存项目的本地源文件。
 
 Agent 可先用普通文件工具从头编写 `manifest.json` 和 `main.splash`，再执行以下步骤：

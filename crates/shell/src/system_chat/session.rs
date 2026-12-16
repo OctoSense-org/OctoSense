@@ -461,6 +461,9 @@ impl Driver {
                 // A grant that could not be registered yet (no credential
                 // at open) is tried again before the turn.
                 self.sync_tools();
+                if matches!(&note, TurnNote::Chat(_)) {
+                    crate::studio_app::store::follow_up(self.model.last_prompt_turn(), &turn);
+                }
                 self.model.start_turn(&turn, &text);
                 let note = match note {
                     TurnNote::Chat(note) => note,

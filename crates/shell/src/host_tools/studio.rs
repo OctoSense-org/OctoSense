@@ -142,7 +142,13 @@ pub(crate) fn prepare_system_preview(folder: &str) -> Result<(), String> {
         .ok_or("Studio needs a confirmed Assistant workspace.")?;
     let scope = scoped::Workspace::open(&root, None)
         .map_err(|_| "Studio could not open the Assistant workspace.")?;
-    scope.prepare_folder(folder).and_then(|_| scope.verify(&root, None))
+    let seed = crate::studio_app::store::refinement_files(folder)?;
+    scope.prepare_folder(folder).and_then(|_| {
+        for (name, bytes) in seed {
+            scope.seed_file(&format!("{folder}/{name}"), &bytes)?;
+        }
+        scope.verify(&root, None)
+    })
         .map_err(|_| "Studio could not prepare the project folder. Check storage and try again.".into())
 }
 
@@ -691,10 +697,29 @@ pub(super) mod scoped {
             Ok(())
         }
 
+        pub fn seed_file(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+            use std::io::Write;
+            self.create_file_at(path, true)?.write_all(bytes).map_err(|e| e.to_string())
+        }
+
         pub fn create_file(&self, path: &str) -> Result<File, String> {
+            self.create_file_at(path, false)
+        }
+
+        fn create_file_at(&self, path: &str, parents: bool) -> Result<File, String> {
             let names = parts(path)?;
             let mut dir = self.dir.clone();
             for name in &names[..names.len() - 1] {
+                if parents {
+                    let part = cstr(name)?;
+                    // SAFETY: parent descriptor and component stay valid throughout mkdirat.
+                    if unsafe { libc::mkdirat(dir.as_raw_fd(), part.as_ptr(), 0o700) } != 0 {
+                        let e = std::io::Error::last_os_error();
+                        if e.kind() != std::io::ErrorKind::AlreadyExists {
+                            return Err(e.to_string());
+                        }
+                    }
+                }
                 dir = Arc::new(openat(
                     dir.as_raw_fd(),
                     name,
@@ -1013,6 +1038,11 @@ mod tests {
         scope.prepare_folder(name).unwrap();
         assert_eq!(std::fs::read_to_string(source).unwrap(), "saved");
         symlink(root.join(name), root.join("studio-link")).unwrap();
+        scope.seed_file(&format!("{name}/art/icon.png"), &[1, 2, 3]).unwrap();
+        assert_eq!(std::fs::read(root.join(name).join("art/icon.png")).unwrap(), [1, 2, 3]);
+        assert!(scope.seed_file(&format!("{name}/main.splash"), b"replace").is_err());
+        assert!(scope.seed_file("studio-link/art/other", b"escape").is_err());
+        assert!(scope.seed_file("../outside", b"escape").is_err());
         std::fs::write(root.join("studio-file"), "unrelated").unwrap();
         for path in ["../outside", "/absolute", "other/child", "contexts", "studio-link", "studio-file"] {
             assert!(scope.prepare_folder(path).is_err(), "{path}");
