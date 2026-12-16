@@ -146,6 +146,7 @@
                 {t: "text", id: "developer_status", text: "Developer options", fillw: 1},
                 {t: "text", text: "Apps developer mode covers:", fillw: 1},
                 {t: "button", id: "developer_all", text: "All apps", fillw: 1},
+                {t: "button", id: "developer_assistant_only", text: "Assistant only", fillw: 1},
                 {t: "button", id: "developer_app_0", text: "", fillw: 1},
                 {t: "button", id: "developer_app_1", text: "", fillw: 1},
                 {t: "button", id: "developer_app_2", text: "", fillw: 1},

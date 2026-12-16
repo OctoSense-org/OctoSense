@@ -282,10 +282,30 @@ central pull for the app library still work inside the content area.
 Artifacts and source/hash receipts go to `out/home/ohos/`. The optional
 `--remote-port` enables app-owned loopback inspection for validation and writes
 to `out/home/ohos-validation/`; omit it for the normal package.
-The staged entry ability passes no launch parameters on: any app can start the
-exported ability with parameters, and Makepad would turn each `makepad.*` one
-into environment variables. `--dev-mode` builds a development HAP instead
-(`--features dev-mode`, launch parameters passed on for test hooks) and writes
+
+For interactive Studio testing, use `--studio-tools` with a separate
+`--bundle-id` authorized by the test signing profile. The builder compiles
+the full Cargo `dev-mode` feature and keeps external launch parameters
+disabled. The standard signed output goes to `out/home/ohos-studio-tools/`
+or `out/home/ohos-studio-tools-portable/` with `--portable-hap`. Check the
+receipt for `dev_mode: true` and `forward_launch_parameters: false`.
+
+Developer Mode starts off in a fresh profile. The Studio tools HAP and
+this device procedure are **unverified**.
+
+1. In Home's own **Settings → About phone**, tap **Build number** seven
+   times to reveal **Developer options**.
+2. Choose **Assistant only**. This replaces the previous selection with
+   the system Assistant and leaves the mode off.
+3. Tap **Turn on developer mode** and review the scope. Choosing **Turn on**
+   automatically approves **all Assistant tools** while the mode is active,
+   including actions unrelated to Studio. Turn it off after testing.
+
+The builder rejects combining `--studio-tools` and `--dev-mode`.
+Any app can pass parameters to the exported entry ability. Only
+`--dev-mode` forwards them to Makepad, which converts `makepad.*`
+parameters to environment variables for test hooks. This development
+build (`--features dev-mode`) writes its standard signed HAP
 to a directory ending in `-dev`; it needs a `--bundle-id` other than
 `dev.makepad.octosense` (**unverified**: no HAP was built). Existing warnings
 remain. Android device acceptance still requires an ordinary Android phone.

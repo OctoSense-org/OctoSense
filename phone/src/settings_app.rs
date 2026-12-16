@@ -87,8 +87,8 @@ pub enum SettingsRequest {
     /// Developer options › Turn on, confirmed on its sheet with the apps it
     /// covers shown.
     DeveloperOn,
-    /// Developer options › an app it covers, toggled (`None`: all apps).
-    DeveloperChoose(Option<String>),
+    /// Developer options › a scope preset or one of the listed apps.
+    DeveloperChoose(crate::DeveloperChoice),
     /// Developer options › Turn off developer mode.
     DeveloperOff,
     AppDetails { target: AppTarget, permission_offset: u32 },
@@ -242,6 +242,8 @@ pub struct DeveloperOptions {
     pub covers: String,
     /// It covers all apps (the choice).
     pub all: bool,
+    /// None when this build cannot offer Studio tools to the Assistant.
+    pub assistant_only: Option<bool>,
     /// Every app with an agent, and whether the choice covers it.
     pub apps: Vec<DeveloperApp>,
 }

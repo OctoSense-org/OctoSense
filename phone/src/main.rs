@@ -123,11 +123,6 @@ pub(crate) fn install_ext() {
     octosense_shell::ext::install(octosense_shell::ext::Ext { linked_modules, trusted_module });
 }
 
-thread_local! {
-    /// `App::modules_launched` when Settings last observed it.
-    static SEEN_LAUNCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 impl AppMain for App {
     fn script_mod(vm: &mut ScriptVm) -> ScriptValue {
         install_ext();
@@ -157,8 +152,8 @@ impl AppMain for App {
         // After the shell: the Android packets it queued for Settings.
         self.settings_android_packets(cx);
         // After the shell: Settings' requests to the host, attributed by the
-        // posting root; a module launched this event (Settings re-reads what
-        // it shows); a Settings entry opened from outside (Android intent);
+        // posting root; a module launch or developer mode change since the
+        // last snapshot; a Settings entry opened from outside (Android intent);
         // the accessibility tree Android reads.
         if let Event::Actions(actions) = event {
             for action in actions {
@@ -168,7 +163,7 @@ impl AppMain for App {
                 }
             }
         }
-        if SEEN_LAUNCHES.with(|seen| seen.replace(self.modules_launched)) != self.modules_launched {
+        if self.settings_shell_changed() {
             self.refresh_settings_app(cx);
         }
         if matches!(event, Event::Startup | Event::Resume) {

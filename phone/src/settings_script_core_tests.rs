@@ -95,7 +95,7 @@ fn script_device_steps_use_observed_bounds_and_do_not_require_optional_bridge(){
 }
 
 /// About phone › Build number: each tap asks the shell (which counts seven in
-/// a row and turns developer mode on), on any device, Android or not.
+/// a row reveal Developer options), on any device, Android or not.
 #[test]
 fn script_build_number_taps_reach_the_shell_as_developer_taps(){
     use crate::settings_app::SettingsRequest;
@@ -109,12 +109,54 @@ fn script_build_number_taps_reach_the_shell_as_developer_taps(){
     assert!(click(&mut c,&o,"build_number").requests.is_empty());
 }
 
+#[test]
+fn script_developer_options_select_assistant_without_activation() {
+    use crate::settings_app::{DeveloperOptions, SettingsRequest};
+    use crate::settings_script_bridge::basic_request;
+    use crate::DeveloperChoice;
+
+    let mut c = new();
+    let mut o = SettingsSnapshot::default();
+    click(&mut c, &o, "about");
+    let id = "developer_assistant_only";
+    let request = obj(vec![("kind", s(id))]);
+    assert!(click(&mut c, &o, id).requests.is_empty());
+    assert!(basic_request(&request, &o).is_none());
+
+    o.developer = Some(DeveloperOptions { all: true, ..Default::default() });
+    assert!(click(&mut c, &o, id).requests.is_empty(), "unavailable on this build");
+    assert!(basic_request(&request, &o).is_none());
+    o.developer.as_mut().unwrap().assistant_only = Some(false);
+    let tapped = click(&mut c, &o, id);
+    assert_eq!(tapped.requests, [request]);
+    assert!(matches!(basic_request(&tapped.requests[0], &o),
+        Some(SettingsRequest::DeveloperChoose(DeveloperChoice::AssistantOnly))));
+    assert!(basic_request(&obj(vec![("kind", s(id)), ("app", s("all"))]), &o).is_none());
+    assert!(basic_request(&obj(vec![("kind", s("developer_choose")), ("app", s("system"))]), &o).is_none());
+
+    o.developer = Some(DeveloperOptions {
+        covers: "Assistant".into(), assistant_only: Some(true), ..Default::default()
+    });
+    assert!(click(&mut c, &o, "developer_confirm").requests.is_empty());
+    let ask = click(&mut c, &o, "developer_turn_on");
+    assert!(ask.requests.is_empty());
+    assert_eq!(text(&ask, id), "✓ Assistant only");
+    assert_eq!(text(&ask, "developer_all"), "All apps");
+    assert!(text(&ask, "developer_confirm_text").contains("Assistant"));
+    click(&mut c, &o, "developer_all");
+    assert!(click(&mut c, &o, "developer_confirm").requests.is_empty(), "a changed choice needs a fresh confirmation");
+    click(&mut c, &o, "developer_turn_on");
+    let confirmed = click(&mut c, &o, "developer_confirm");
+    assert!(matches!(basic_request(&confirmed.requests[0], &o), Some(SettingsRequest::DeveloperOn)));
+}
+
 /// About phone › Developer options: hidden unless the host offers them; the
 /// apps it covers are listed (paged) and toggled one by one, or all at once;
 /// Turn on asks for a confirmation that names the apps before anything is
 /// sent; Turn off shows only while it is on.
 #[test]
 fn script_developer_options_choose_the_apps_it_covers(){
+    use crate::DeveloperChoice;
     use crate::settings_app::{DeveloperApp,DeveloperOptions,SettingsRequest};
     fn visible(f:&Frame,id:&str)->Option<bool>{f.patches.iter().rev().find_map(|p|match p{Patch::Visible(k,v)if k==id=>Some(*v),_=>None})}
     let mut c=new();let mut o=SettingsSnapshot::default();
@@ -123,7 +165,7 @@ fn script_developer_options_choose_the_apps_it_covers(){
     assert!(click(&mut c,&o,"developer_all").requests.is_empty());
     let mut apps=vec![DeveloperApp{id:"os.news".into(),name:"News".into(),covered:true},DeveloperApp{id:"rinx".into(),name:"Rinx".into(),covered:false}];
     for i in 0..9 { apps.push(DeveloperApp{id:format!("app{i}"),name:format!("App {i}"),covered:false}); }
-    o.developer=Some(DeveloperOptions{on:false,summary:"Developer mode is off.".into(),covers:"os.news".into(),all:false,apps});
+    o.developer=Some(DeveloperOptions{on:false,summary:"Developer mode is off.".into(),covers:"os.news".into(),all:false,assistant_only:Some(false),apps});
     let f=step(&mut c,&o,"observe","",Value::Null);
     assert_eq!(visible(&f,"developer_section"),Some(true));
     assert_eq!(text(&f,"developer_status"),"Developer mode is off.");
@@ -131,17 +173,17 @@ fn script_developer_options_choose_the_apps_it_covers(){
     assert_eq!(visible(&f,"developer_off"),Some(false),"off: nothing to turn off");
     assert_eq!((visible(&f,"developer_apps_next"),visible(&f,"developer_apps_previous")),(Some(true),Some(false)));
     let f=click(&mut c,&o,"developer_app_1");
-    assert!(matches!(crate::settings_script_bridge::basic_request(&f.requests[0],&o),Some(SettingsRequest::DeveloperChoose(Some(ref id))) if id=="rinx"));
+    assert!(matches!(crate::settings_script_bridge::basic_request(&f.requests[0],&o),Some(SettingsRequest::DeveloperChoose(DeveloperChoice::Toggle(ref id))) if id=="rinx"));
     // Every app is reachable: the next page.
     let f=click(&mut c,&o,"developer_apps_next");
     assert!(f.requests.is_empty());
     assert_eq!(text(&f,"developer_app_0"),"App 6");
     assert_eq!(visible(&f,"developer_app_3"),Some(false));
     let f=click(&mut c,&o,"developer_app_2");
-    assert!(matches!(crate::settings_script_bridge::basic_request(&f.requests[0],&o),Some(SettingsRequest::DeveloperChoose(Some(ref id))) if id=="app8"));
+    assert!(matches!(crate::settings_script_bridge::basic_request(&f.requests[0],&o),Some(SettingsRequest::DeveloperChoose(DeveloperChoice::Toggle(ref id))) if id=="app8"));
     click(&mut c,&o,"developer_apps_previous");
     let f=click(&mut c,&o,"developer_all");
-    assert!(matches!(crate::settings_script_bridge::basic_request(&f.requests[0],&o),Some(SettingsRequest::DeveloperChoose(None))));
+    assert!(matches!(crate::settings_script_bridge::basic_request(&f.requests[0],&o),Some(SettingsRequest::DeveloperChoose(DeveloperChoice::AllApps))));
     assert!(click(&mut c,&o,"developer_off").requests.is_empty(),"off: no request");
     // Turn on: a confirmation naming the apps first; nothing is sent until
     // the person confirms, and Cancel sends nothing.

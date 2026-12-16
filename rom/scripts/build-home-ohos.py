@@ -23,19 +23,18 @@ def read_json5(path):
 
 
 # The one line of phone/ohos/EntryAbility.ets that decides whether launch
-# parameters reach Makepad's environment. Only a development build turns it on.
+# parameters reach Makepad's environment. Only --dev-mode turns it on.
 FORWARD_LAUNCH_PARAMETERS = 'const FORWARD_LAUNCH_PARAMETERS: boolean = false;'
 
 
-def stage_entry_ability(project, home, dev_mode):
+def stage_entry_ability(project, home, forward_launch_parameters):
     """Copy the product's EntryAbility over the template's. Any app can start
     the exported ability with parameters, and Makepad turns each `makepad.*`
-    one into environment variables, so a release build forwards none; a
-    development build (`--dev-mode`) forwards them for test hooks."""
+    one into environment variables. Only --dev-mode forwards test hooks."""
     source = (home / 'ohos/EntryAbility.ets').read_text()
     if source.count(FORWARD_LAUNCH_PARAMETERS) != 1:
         raise RuntimeError('EntryAbility.ets must declare FORWARD_LAUNCH_PARAMETERS false exactly once')
-    if dev_mode:
+    if forward_launch_parameters:
         source = source.replace(FORWARD_LAUNCH_PARAMETERS, FORWARD_LAUNCH_PARAMETERS.replace('false', 'true'))
     target = project / 'entry/src/main/ets/entryability/EntryAbility.ets'
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -83,9 +82,12 @@ def main():
     p.add_argument('--packager', required=True, type=Path)
     p.add_argument('--compatible-sdk', default='6.0.1(21)')
     p.add_argument('--remote-port', type=int, help='Validation only: app-owned loopback inspection')
-    p.add_argument('--dev-mode', action='store_true',
-                   help='Development test build: --features dev-mode, and launch parameters reach the app '
-                        '(test hooks). Needs a separate --bundle-id')
+    development = p.add_mutually_exclusive_group()
+    development.add_argument('--dev-mode', action='store_true', dest='forward_launch_parameters',
+                             help='Development build with launch-time test hooks. Needs a separate --bundle-id')
+    development.add_argument('--studio-tools', action='store_true',
+                             help='Compile developer options for Studio without launch-time test hooks. '
+                                  'Needs a separate --bundle-id')
     p.add_argument('--portable-hap', action='store_true',
                    help='Compress native libraries and use the system gallery save dialog with a normal profile')
     p.add_argument('--offline', action='store_true')
@@ -96,7 +98,10 @@ def main():
         p.error('--remote-port must be between 1024 and 65535')
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+', args.bundle_id):
         p.error('Invalid bundle ID')
+    args.dev_mode = args.forward_launch_parameters or args.studio_tools
     if args.dev_mode and args.bundle_id == 'dev.makepad.octosense':
+        if args.studio_tools:
+            p.error('A --studio-tools build includes developer options and needs a separate --bundle-id')
         p.error('A --dev-mode build takes launch-time test hooks; give it a separate --bundle-id')
     if args.signing_config.is_relative_to(REPO):
         p.error('Keep signing configuration outside the checkout')
@@ -151,9 +156,8 @@ def main():
     shutil.copytree(REPO / '.sources/makepad/tools/open_harmony/deveco', project, dirs_exist_ok=True)
     stage_app_icons(project, home)
     # Product-owned window policy: keep native system navigation visible and
-    # keep the floating controls inside its safe area. A release build passes
-    # no launch parameters on.
-    stage_entry_ability(project, home, args.dev_mode)
+    # keep the floating controls inside its safe area.
+    stage_entry_ability(project, home, args.forward_launch_parameters)
     if args.portable_hap:
         stage_portable_module(project)
     stage_keyboard(project, home)
@@ -189,7 +193,9 @@ def main():
         build_path.write_text(json.dumps(build, indent=2) + '\n')
     hap = project / 'entry/build/default/outputs/default/makepad-default-signed.hap'
     variant = 'ohos-validation' if args.remote_port else 'ohos'
-    if args.dev_mode:
+    if args.studio_tools:
+        variant += '-studio-tools'
+    elif args.dev_mode:
         variant += '-dev'
     if args.portable_hap:
         variant += '-portable'
@@ -199,7 +205,8 @@ def main():
     receipt = {
         'schema_version': 1, 'variant': 'ohos', 'bundle_id': args.bundle_id,
         'validation_remote': bool(args.remote_port),
-        'dev_mode': args.dev_mode, 'portable_hap': args.portable_hap,
+        'dev_mode': args.dev_mode, 'forward_launch_parameters': args.forward_launch_parameters,
+        'portable_hap': args.portable_hap,
         'source_revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         'source_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)),
         'packager': str(args.packager),

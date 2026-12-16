@@ -57,6 +57,10 @@ pub struct SettingsRuntime {
     last_observed: i64,
     resumed: bool,
     active: Option<(crate::hub::ClientId, WidgetUid)>,
+    /// Shell counters at the last Settings snapshot. A banner tap or expiry
+    /// can revoke access without a Settings request or a new module launch.
+    seen_launches: u64,
+    seen_dev_generation: u64,
     /// Whether this build ships the AI providers system app; fixed per build,
     /// so it is read from the registry once.
     ai_providers: std::cell::OnceCell<bool>,
@@ -97,11 +101,19 @@ fn developer_options(shown: bool) -> Option<crate::settings_app::DeveloperOption
         None => "Developer mode is off.".to_string(),
     };
     let all = matches!(choice, Scope::AllApps);
+    let (covers, assistant_only) = developer_selection(&choice, crate::host_tools::studio::SUPPORTED);
     let apps = developer_apps()
         .into_iter()
         .map(|(id, name)| crate::settings_app::DeveloperApp { covered: !all && choice.covers(&id), id, name })
         .collect();
-    Some(crate::settings_app::DeveloperOptions { on: status.is_some(), summary, covers: choice.label(), all, apps })
+    Some(crate::settings_app::DeveloperOptions { on: status.is_some(), summary, covers, all, assistant_only, apps })
+}
+
+/// The confirmation and the check mark must describe the same saved choice.
+fn developer_selection(choice: &crate::dev_mode::Scope, studio_supported: bool) -> (String, Option<bool>) {
+    let assistant_only = studio_supported.then(|| choice == &crate::DeveloperChoice::assistant_scope());
+    let covers = if assistant_only == Some(true) { "Assistant".to_string() } else { choice.label() };
+    (covers, assistant_only)
 }
 
 /// The apps with an agent, read at most every few seconds (every Settings
@@ -231,7 +243,13 @@ impl App {
             developer:developer_options(self.developer_options_shown()),
         }
     }
+    pub(crate) fn settings_shell_changed(&self) -> bool {
+        self.settings_runtime.seen_launches != self.modules_launched
+            || self.settings_runtime.seen_dev_generation != self.dev_generation
+    }
     pub(crate) fn refresh_settings_app(&mut self, cx: &mut Cx) {
+        self.settings_runtime.seen_launches = self.modules_launched;
+        self.settings_runtime.seen_dev_generation = self.dev_generation;
         let state = self.settings_snapshot();
         let Some(client) = self.module_host.settings_instance().map(|i| i.client) else { return; };
         self.module_host.dispatch(cx, client, "a settings refresh", |cx, root| {
@@ -297,8 +315,8 @@ impl App {
                 self.refresh_settings_app(cx);
                 return;
             }
-            SettingsRequest::DeveloperChoose(app) => {
-                self.developer_choose(cx, app.as_deref());
+            SettingsRequest::DeveloperChoose(choice) => {
+                self.developer_choose(cx, choice);
                 self.refresh_settings_app(cx);
                 return;
             }
@@ -784,6 +802,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn developer_banner_revocation_refreshes_settings_without_a_new_launch() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let mut app = cx.with_vm(|vm| App::script_new(vm));
+        app.modules_launched = 1;
+        app.dev_generation = 1;
+        assert!(app.settings_shell_changed());
+        app.refresh_settings_app(&mut cx);
+        assert!(!app.settings_shell_changed());
+
+        // The shell handles Turn off or expiry while the same Settings instance lives.
+        app.dev_generation += 1;
+        assert!(app.settings_shell_changed(), "About phone still shows full access");
+        app.refresh_settings_app(&mut cx);
+        assert!(!app.settings_shell_changed(), "idle events should not refresh Settings");
+
+        app.modules_launched += 1;
+        assert!(app.settings_shell_changed(), "a new launch still needs a snapshot");
+    }
+
+    #[test]
+    fn developer_phone_scope_names_the_assistant_only_when_selected() {
+        use crate::dev_mode::Scope;
+        let assistant = crate::DeveloperChoice::assistant_scope();
+        assert_eq!(developer_selection(&Scope::AllApps, true), ("all apps".into(), Some(false)));
+        assert_eq!(developer_selection(&assistant, true), ("Assistant".into(), Some(true)));
+        assert_eq!(developer_selection(&Scope::parse("os.news").unwrap(), true), ("os.news".into(), Some(false)));
+        assert_eq!(developer_selection(&Scope::AllApps, false).1, None);
+    }
+
     #[test]
     fn settings_entry_received_before_shell_start_is_retained_without_launching_or_mutating() {
         let mut cx=Cx::new(Box::new(|_,_|{}));let mut app=cx.with_vm(|vm|App::script_new(vm));

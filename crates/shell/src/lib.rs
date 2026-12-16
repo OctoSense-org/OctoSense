@@ -367,6 +367,49 @@ script_mod! {
 const BAR_HEIGHT_FALLBACK: f64 = 26.0;
 /// `developer_options_activate`'s target for the phone's finished gesture.
 const DEVELOPER_PHONE_ON: &str = "setup.developer.phone-on";
+
+/// A selection in the phone's trusted Developer options. The system Assistant
+/// has no app manifest, so its preset has its own action rather than an app ID.
+#[derive(Clone, Debug)]
+pub enum DeveloperChoice {
+    AllApps,
+    AssistantOnly,
+    Toggle(String),
+}
+
+impl DeveloperChoice {
+    pub fn assistant_scope() -> dev_mode::Scope {
+        dev_mode::Scope::Apps([host_tools::SYSTEM.to_owned()].into())
+    }
+
+    fn scope(&self, current: &dev_mode::Scope, apps: &[String]) -> Option<dev_mode::Scope> {
+        match self {
+            Self::AllApps => Some(dev_mode::Scope::AllApps),
+            Self::AssistantOnly => Some(Self::assistant_scope()),
+            // A preset is exclusive. Do not silently keep the Assistant
+            // covered once the person starts picking individual apps.
+            Self::Toggle(id) if current == &Self::assistant_scope() => Some(dev_mode::Scope::Apps([id.clone()].into())),
+            Self::Toggle(id) => current.toggled(id, apps),
+        }
+    }
+}
+
+#[test]
+fn developer_phone_scope_selects_only_the_system_assistant() {
+    use dev_mode::Scope;
+    let apps = vec!["os.news".to_string(), "rinx".to_string()];
+    let assistant = DeveloperChoice::AssistantOnly.scope(&Scope::AllApps, &apps).unwrap();
+    assert!(assistant.covers(host_tools::SYSTEM));
+    assert!(!assistant.covers("os.news"));
+    assert!(!assistant.covers("rinx"));
+    assert_eq!(DeveloperChoice::AssistantOnly.scope(&assistant, &apps), Some(assistant.clone()));
+    let news = DeveloperChoice::Toggle("os.news".into()).scope(&assistant, &apps).unwrap();
+    assert!(news.covers("os.news"));
+    assert!(!news.covers(host_tools::SYSTEM), "switching to app selection clears the Assistant preset");
+    assert_eq!(DeveloperChoice::Toggle("rinx".into()).scope(&Scope::AllApps, &apps), Some(news.clone()));
+    assert_eq!(DeveloperChoice::AllApps.scope(&news, &apps), Some(Scope::AllApps));
+}
+
 /// A Mac's words for an app that didn't open. What went wrong is in the log.
 const COULD_NOT_OPEN: &str = "Try again. If it keeps happening, quit OctoSense and open it again.";
 
@@ -4665,16 +4708,7 @@ impl App {
                 let every: Vec<String> = agents::all().into_iter().map(|a| a.id).collect();
                 dev_mode::chosen_scope().toggled(&app, &every)
             };
-            match scope {
-                None => self.notify(cx, "Developer mode", "Choose at least one app, or All apps."),
-                Some(scope) => match dev_mode::choose_apps(scope) {
-                    Err(why) => self.notify(cx, "Developer mode", &why),
-                    Ok(true) => self.notify(cx, "Developer mode", "Saved. It covers more apps once you turn it off and on again, with the confirmation."),
-                    Ok(false) => {}
-                },
-            }
-            self.refresh_shell_menu(cx);
-            self.dev_mode_changed(cx);
+            self.save_developer_scope(cx, scope);
             return;
         }
         self.close_shell_menu(cx);
@@ -4712,18 +4746,32 @@ impl App {
         self.developer_options_revealed.is_some() || dev_mode::is_on()
     }
 
-    /// Home's Settings › About phone › Developer options: toggle `app` in the
-    /// apps developer mode covers (`None`: all apps). Only Settings' request
-    /// handler calls it (`dev_mode` tests scan `phone/`).
-    pub fn developer_choose(&mut self, cx: &mut Cx, app: Option<&str>) {
-        if !self.developer_options_shown() {
+    fn save_developer_scope(&mut self, cx: &mut Cx, scope: Option<dev_mode::Scope>) {
+        match scope {
+            None => self.notify(cx, "Developer mode", "Choose at least one app, or All apps."),
+            Some(scope) => match dev_mode::choose_apps(scope) {
+                Err(why) => self.notify(cx, "Developer mode", &why),
+                Ok(true) => self.notify(cx, "Developer mode", "Saved. It covers more apps once you turn it off and on again, with the confirmation."),
+                Ok(false) => {}
+            },
+        }
+        self.refresh_shell_menu(cx);
+        self.dev_mode_changed(cx);
+    }
+
+    /// Home's About phone › Developer options. Choosing a scope never turns
+    /// developer mode on. Only Settings' trusted request handler calls it.
+    pub fn developer_choose(&mut self, cx: &mut Cx, choice: &DeveloperChoice) {
+        if !self.developer_options_shown()
+            || (matches!(choice, DeveloperChoice::AssistantOnly) && !host_tools::studio::SUPPORTED)
+        {
             return;
         }
-        let row = match app {
-            Some(app) => shell::menu::developer_app_row(app),
-            None => format!("{}.all", shell::menu::DEVELOPER_APPS_ROW),
+        let apps = match choice {
+            DeveloperChoice::Toggle(_) => agents::all().into_iter().map(|a| a.id).collect::<Vec<_>>(),
+            _ => Vec::new(),
         };
-        self.developer_options_activate(cx, &row);
+        self.save_developer_scope(cx, choice.scope(&dev_mode::chosen_scope(), &apps));
     }
 
     /// Home's Settings › About phone › Turn off developer mode.
