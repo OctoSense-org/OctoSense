@@ -280,6 +280,10 @@ Three channel kinds recur: `oneshot` for one answer (a request's reply, a turn's
 
 App Studio adds shell-owned tools to the existing system or app agent while developer mode covers that caller. Their [declarations and executor](../crates/shell/src/host_tools/studio.rs) use the same relay, audit and cancellation path as other host tools. A system call uses the workspace confirmed by `session/open`; an app call uses the broker-confirmed peer workspace, narrowed to its own `contexts/<id>/` for a human conversation. Arguments cannot replace that identity or choose an output directory.
 
+A project build starts in [dispatch_ai_refinement](../crates/shell/src/studio_app/store.rs). After the provider, session and Developer Mode checks, `queue_studio_preview` sends the idea to the system session with a project-specific workspace folder. This path leaves the ordinary chat roster alone. The driver records the request ID locally and restricts shell calls on that turn to checking and opening that folder and interacting with its preview. The normal Studio executor still checks ownership and grants. Kernel file tools keep their existing workspace and permissions.
+
+Only a successful `studio.open` reply with the expected manifest ID, a ready layout and an instance ID enables **Show preview**. The shell checks the instance again when tapped. A text reply alone shows **No preview opened**. Closing the preview or revoking the developer grant ends its availability. The live preview does not replace the saved project's local sources.
+
 An agent can write a fresh `manifest.json` and `main.splash` with its normal file tools, then follow this sequence:
 
 | Tool | What it does |

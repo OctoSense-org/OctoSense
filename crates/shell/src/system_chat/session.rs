@@ -92,6 +92,9 @@ pub trait SystemHost: Send {
     fn declarations(&self) -> Vec<Value>;
     /// Workspace confirmed by this connection, never a model-supplied path.
     fn workspace_opened(&self, _workspace: Option<&str>) {}
+    fn prepare_preview(&self, _folder: &str) -> Result<(), String> {
+        Err("No Studio workspace is available.".into())
+    }
 }
 
 /// The shell's: Setup's grants and the app peers' host state.
@@ -122,6 +125,10 @@ impl SystemHost for ShellSystemHost {
     fn workspace_opened(&self, workspace: Option<&str>) {
         crate::host_tools::studio::system_workspace_opened(workspace);
     }
+    #[cfg(unix)]
+    fn prepare_preview(&self, folder: &str) -> Result<(), String> {
+        crate::host_tools::studio::prepare_system_preview(folder)
+    }
 }
 
 /// The system session's host tools: the declarations of its grants, then
@@ -143,6 +150,19 @@ pub(crate) fn session_set(granted: Vec<Value>, agents: Vec<Value>) -> Vec<Value>
     set
 }
 
+/// The origin is set by the shell. Even an identical prompt typed into
+/// Assistant is an ordinary chat request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TurnNote {
+    Chat(String),
+    StudioPreview { folder: String, app_id: String, style: String },
+}
+
+struct HostResult {
+    open_turn: Option<String>,
+    fields: Value,
+}
+
 /// What the UI asks of the driver.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -154,7 +174,7 @@ pub enum Command {
     /// The person's message, with the shell's note for the system agent
     /// in front of it (`crate::agents::system_note`): the kernel gets both,
     /// the pane shows the person's words.
-    SendNoted { text: String, note: String, turn: String },
+    SendNoted { text: String, note: TurnNote, turn: String },
     Interrupt,
     NewConversation,
     /// Answer the open question with one option or free text.
@@ -201,7 +221,7 @@ pub struct Driver {
     /// set changes or the link does.
     refused: Option<Vec<String>>,
     /// `peer/tool/result` fields from the relay's answers, for this link.
-    outbox: Arc<Mutex<Vec<Value>>>,
+    outbox: Arc<Mutex<Vec<HostResult>>>,
     waker: Option<std::thread::Thread>,
     /// The system agent's calls not answered yet.
     calls: HashMap<String, ToolReply>,
@@ -280,7 +300,10 @@ impl Driver {
     /// Send the relay's answers on this link.
     fn flush_results(&mut self) {
         let results = std::mem::take(&mut *self.outbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for fields in results {
+        for HostResult { open_turn, fields } in results {
+            if let Some(turn) = open_turn {
+                self.model.preview_result(&turn, &fields);
+            }
             let mut params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
             for (k, v) in fields.as_object().into_iter().flatten() {
                 params[k] = v.clone();
@@ -297,10 +320,13 @@ impl Driver {
             Err(_) => return,
         };
         let not_ours = call.peer.is_some() || call.session_id != SYSTEM_SESSION;
+        let open_turn = (!not_ours && call.name == "studio.open").then(|| call.turn_id.clone());
         let outbox = self.outbox.clone();
         let waker = self.waker.clone();
         let reply = ToolReply::new(call.call_id.clone(), move |fields| {
-            outbox.lock().unwrap_or_else(|e| e.into_inner()).push(fields);
+            outbox.lock().unwrap_or_else(|e| e.into_inner()).push(HostResult {
+                open_turn: open_turn.clone(), fields,
+            });
             if let Some(thread) = &waker {
                 thread.unpark();
             }
@@ -314,6 +340,11 @@ impl Driver {
         }
         if self.interrupted.contains(&call.turn_id) {
             reply.finish(ToolOutcome::error("turn_interrupted", "the person stopped that answer"));
+            return;
+        }
+        // Stop attempts to delegate before they can trigger an app consent sheet.
+        if let Some(reason) = self.model.preview_refusal(&call.turn_id, &call.name, &call.args) {
+            reply.finish(ToolOutcome::error("studio_preview_only", reason));
             return;
         }
         // Whose turn (ADR 0004 §8). octos routes a host-session call only
@@ -416,7 +447,7 @@ impl Driver {
                     self.try_connect();
                 }
             }
-            Command::Send(text) => self.command(Command::SendNoted { text, note: String::new(), turn: new_turn_id() }),
+            Command::Send(text) => self.command(Command::SendNoted { text, note: TurnNote::Chat(String::new()), turn: new_turn_id() }),
             Command::SendNoted { text, note, turn } => {
                 let text = text.trim().to_string();
                 if text.is_empty() {
@@ -431,6 +462,29 @@ impl Driver {
                 // at open) is tried again before the turn.
                 self.sync_tools();
                 self.model.start_turn(&turn, &text);
+                let note = match note {
+                    TurnNote::Chat(note) => note,
+                    TurnNote::StudioPreview { folder, app_id, style } => {
+                        if let Err(why) = self.system_host.prepare_preview(&folder) {
+                            self.model.start_rejected(&turn, &why);
+                            return;
+                        }
+                        let note = format!(
+                            "[OctoSense Studio preview] Build this offline Splash preview yourself now. \
+                             Your project folder {folder} already exists relative to this workspace. \
+                             Work only in this project. Never use a different or fallback folder. \
+                             Use the app-studio skill and its template. Use workspace file tools to write \
+                             or refine {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
+                             Create missing files. Style: {style}. Run studio.bundle_check then studio.open, \
+                             both with bundle_path \"{folder}\". Use studio.inspect, fix clipped controls, \
+                             and leave the working preview open. Skip delegation, App Hub, image generation, \
+                             shell commands, installation and publishing. Choose sensible defaults and proceed \
+                             without asking for app permissions. Report the actual result."
+                        );
+                        self.model.begin_preview(&turn, folder, app_id);
+                        note
+                    }
+                };
                 let input = if note.is_empty() { text } else { format!("{note}\n{text}") };
                 let params = json!({"session_id": SYSTEM_SESSION, "turn_id": turn, "input": [{"kind": "text", "text": input}]});
                 self.request("turn/start", params, Pending::Turn { turn });

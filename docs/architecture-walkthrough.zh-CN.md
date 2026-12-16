@@ -268,6 +268,10 @@ flowchart LR
 
 开发者模式覆盖当前调用方时，App Studio 会向已有的系统或应用 Agent 提供 Shell 所有的工具。[工具声明与执行器](../crates/shell/src/host_tools/studio.rs)沿用宿主工具的 relay、审计与取消路径。系统调用使用 `session/open` 确认的 workspace；应用调用使用 broker 确认的 peer workspace，人类对话进一步限定到自己的 `contexts/<id>/`。工具参数不能替换调用身份，也不能选择任意输出目录。
 
+项目构建从 [dispatch_ai_refinement](../crates/shell/src/studio_app/store.rs) 开始。通过模型、会话和开发者模式检查后，`queue_studio_preview` 将创意和项目专属工作目录发送到系统会话，不附加普通聊天的应用 Agent 名单。驱动在本地记录请求 ID，将该轮的 Shell 调用限定为检查和打开这个目录及操作对应的预览。Studio 执行器继续验证归属和授权，内核文件工具保留原有工作区和权限。
+
+仅当 `studio.open` 成功返回匹配的应用 ID、已就绪的布局和实例 ID 时，Studio 才会显示 **Show preview**。点击时 Shell 会再次检查实例。仅收到文字回复时显示 **No preview opened**。关闭预览或撤销开发者授权后，该预览将不可用。实时预览不会覆盖已保存项目的本地源文件。
+
 Agent 可先用普通文件工具从头编写 `manifest.json` 和 `main.splash`，再执行以下步骤：
 
 | 工具 | 行为 |

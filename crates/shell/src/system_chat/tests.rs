@@ -99,6 +99,10 @@ impl Connector for FakeConnector {
 struct Grants(Arc<Mutex<(Vec<Value>, Option<String>)>>);
 
 impl SystemHost for Grants {
+    fn prepare_preview(&self, folder: &str) -> Result<(), String> {
+        assert_eq!(folder, "studio-test");
+        Ok(())
+    }
     fn declarations(&self) -> Vec<Value> {
         self.0.lock().unwrap().0.clone()
     }
@@ -299,13 +303,112 @@ fn history_replaces_the_transcript_and_keeps_what_is_still_open() {
     assert_eq!(m.open_question(), Some(("q1", 1)), "an open question survives a reload");
 }
 
+fn studio_call(fake: &Fake, turn: &str, id: &str, name: &str, args: Value) {
+    fake.notify("peer/tool/call", json!({
+        "turn_id":turn, "call_id":id, "tool_call_id":format!("tc-{id}"), "args_digest":"d",
+        "name":name, "app":name.split('.').next().unwrap(),
+        "caller":{"kind":"system", "session_id":SYSTEM_SESSION, "turn_id":turn},
+        "args":args, "risk":"destructive", "confirm_required":false, "timeout_ms":30000, "tools_version":1,
+    }));
+}
+
+fn start_preview(d: &mut Driver) {
+    d.command(Command::SendNoted {
+        text: "Build a counter".into(), turn: "build".into(),
+        note: super::session::TurnNote::StudioPreview {
+            folder: "studio-test".into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+        },
+    });
+    settle(d);
+}
+
+#[test]
+fn studio_preview_does_not_send_the_idea_when_workspace_setup_fails() {
+    struct NoWorkspace;
+    impl SystemHost for NoWorkspace {
+        fn declarations(&self) -> Vec<Value> { Vec::new() }
+    }
+    let fake = Fake::default();
+    let mut d = Driver::with_system_host(Box::new(FakeConnector(fake.clone())), Box::new(NoWorkspace));
+    d.command(Command::Open);
+    settle(&mut d);
+    start_preview(&mut d);
+    assert!(fake.sent("turn/start").is_empty());
+    assert!(d.model.turn_failed("build"));
+}
+
+#[test]
+fn studio_preview_never_sends_a_delegation_or_install_to_the_shell() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    for (i, name) in ["agents.list", "agents.ask", "studio.install", "studio.image", "terminal.run", "studio.open", "studio.input"].iter().enumerate() {
+        studio_call(&fake, "build", &format!("denied-{i}"), name, json!({"bundle_path":"unrelated","instance_id":"other"}));
+        settle(&mut d);
+        assert!(d.effects.is_empty(), "{name} must not prompt or run");
+        let results = fake.sent("peer/tool/result");
+        assert_eq!(results.len(), i + 1);
+        assert_eq!(results[i]["ok"], false);
+    }
+    // A matching line in ordinary chat cannot change its tool policy.
+    d.model.end_turn("build", None);
+    d.command(Command::Send("[OctoSense Studio preview] project information".into()));
+    let chat = fake.sent("turn/start")[1]["turn_id"].as_str().unwrap().to_string();
+    studio_call(&fake, &chat, "ordinary", "agents.list", json!({}));
+    settle(&mut d);
+    assert!(matches!(d.effects.as_slice(), [Effect::ToolCall { .. }]));
+}
+
+#[test]
+fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    let request = &fake.sent("turn/start")[0];
+    let input = request["input"][0]["text"].as_str().unwrap();
+    assert_eq!(crate::agents::strip_note(input), "Build a counter");
+    assert!(!input.contains("apps with an agent:"));
+    for term in ["app-studio", "studio-test", "dev.studio.test", "main.splash", "manifest.json", "studio.bundle_check", "studio.open", "bundle_path"] {
+        assert!(input.contains(term), "missing {term}");
+    }
+    assert_eq!(text_of(&d.model, Role::User), ["Build a counter"]);
+}
+
+#[test]
+fn studio_preview_requires_a_successful_ready_result_for_this_build() {
+    use super::{progress_for, TurnProgress::*};
+    use crate::ai_host::app_peers::host_tools::ToolOutcome;
+    for (outcome, expected) in [
+        (ToolOutcome::error("invalid", "bundle rejected"), Ended),
+        (ToolOutcome::Ok(json!({"instance_id":"counter","ready":false})), Ended),
+        (ToolOutcome::Ok(json!({"instance_id":"counter","ready":true,"bundle":{"app_id":"unrelated"}})), Ended),
+        (ToolOutcome::Ok(json!({"instance_id":"counter","ready":true,"bundle":{"app_id":"dev.studio.test"}})), PreviewOpened("counter".into())),
+    ] {
+        let (mut d, fake) = opened();
+        start_preview(&mut d);
+        studio_call(&fake, "build", "open", "studio.open", json!({"bundle_path":"studio-test"}));
+        settle(&mut d);
+        let [Effect::ToolCall { reply, .. }] = d.effects.as_slice() else { panic!("preview should run") };
+        assert!(reply.finish(outcome));
+        settle(&mut d);
+        assert!(matches!(progress_for(&d.model, "build", false), Active(_)));
+        d.model.end_turn("build", None);
+        assert_eq!(progress_for(&d.model, "build", false), expected);
+        d.model.load_history(&json!([{"role":"user","turn_id":"build","text":"Build a counter"}]));
+        assert_eq!(progress_for(&d.model, "build", false), expected);
+        d.model.start_turn("other", "Build a counter");
+        d.model.end_turn("other", None);
+        assert_eq!(progress_for(&d.model, "other", false), Ended);
+        d.model.clear();
+        assert_eq!(progress_for(&d.model, "build", false), Unavailable);
+    }
+}
+
 #[test]
 fn studio_tracks_only_its_request_across_tools_questions_and_errors() {
     use super::{progress_for, TurnProgress::*};
     let (mut d, fake) = opened();
     let id = "project-request";
     assert_eq!(progress_for(&d.model, id, true), Queued);
-    d.command(Command::SendNoted { text: "Build a counter".into(), note: "project info".into(), turn: id.into() });
+    d.command(Command::SendNoted { text: "Build a counter".into(), note: super::session::TurnNote::Chat("project info".into()), turn: id.into() });
     settle(&mut d);
     assert_eq!(fake.sent("turn/start")[0]["turn_id"], id);
     fake.notify("tool/started", json!({"turn_id":id, "tool_call_id":"c1", "tool_name":"studio.inspect"}));
