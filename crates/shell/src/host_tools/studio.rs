@@ -134,7 +134,8 @@ pub fn system_workspace_opened(path: Option<&str>) {
 /// Prepare the project before the first file write. The workspace must come
 /// from this system session and the grant must still be active after queuing.
 #[cfg(unix)]
-pub(crate) fn prepare_system_preview(folder: &str) -> Result<(), String> {
+pub(crate) fn prepare_system_preview(folder: &str) -> Result<crate::system_chat::session::PreviewSource, String> {
+    use crate::system_chat::session::PreviewSource;
     if !crate::dev_mode::grants_all(SYSTEM) {
         return Err("Assistant needs Studio access in Developer options.".into());
     }
@@ -143,13 +144,15 @@ pub(crate) fn prepare_system_preview(folder: &str) -> Result<(), String> {
     let scope = scoped::Workspace::open(&root, None)
         .map_err(|_| "Studio could not open the Assistant workspace.")?;
     let seed = crate::studio_app::store::refinement_files(folder)?;
+    let source = if seed.is_empty() { PreviewSource::New } else { PreviewSource::Saved };
     scope.prepare_folder(folder).and_then(|_| {
         for (name, bytes) in seed {
             scope.seed_file(&format!("{folder}/{name}"), &bytes)?;
         }
         scope.verify(&root, None)
     })
-        .map_err(|_| "Studio could not prepare the project folder. Check storage and try again.".into())
+        .map_err(|_| "Studio could not prepare the project folder. Check storage and try again.")?;
+    Ok(source)
 }
 
 pub fn declaration(app: &str) -> Value {
