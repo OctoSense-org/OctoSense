@@ -99,9 +99,13 @@ impl Connector for FakeConnector {
 struct Grants(Arc<Mutex<(Vec<Value>, Option<String>)>>);
 
 impl SystemHost for Grants {
-    fn prepare_preview(&self, folder: &str) -> Result<(), String> {
-        assert_eq!(folder, "studio-test");
-        Ok(())
+    fn prepare_preview(&self, folder: &str) -> Result<super::session::PreviewSource, String> {
+        use super::session::PreviewSource;
+        match folder {
+            "studio-test" => Ok(PreviewSource::New),
+            "studio-revision" => Ok(PreviewSource::Saved),
+            _ => panic!("unexpected test folder {folder}"),
+        }
     }
     fn declarations(&self) -> Vec<Value> {
         self.0.lock().unwrap().0.clone()
@@ -370,6 +374,37 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
         assert!(input.contains(term), "missing {term}");
     }
     assert_eq!(text_of(&d.model, Role::User), ["Build a counter"]);
+}
+
+#[test]
+fn studio_refinement_uses_the_saved_copy_in_its_own_turn_folder() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    d.model.end_turn("build", None);
+    d.command(Command::SendNoted {
+        text: "Change only the heading".into(),
+        turn: "refine".into(),
+        note: super::session::TurnNote::StudioPreview {
+            folder: "studio-revision".into(),
+            app_id: "dev.studio.test".into(),
+            style: "Simple".into(),
+        },
+    });
+    settle(&mut d);
+    let sent = fake.sent("turn/start");
+    let first = sent[0]["input"][0]["text"].as_str().unwrap();
+    let second = sent[1]["input"][0]["text"].as_str().unwrap();
+    assert!(first.contains("for this turn only"));
+    assert!(!first.contains("copied the saved revision"));
+    assert!(second.contains("copied the saved revision"));
+    assert!(second.contains("for this turn only"));
+    assert!(second.contains("studio-revision/main.splash"));
+    assert!(!second.contains("studio-test"));
+    assert_eq!(crate::agents::strip_note(second), "Change only the heading");
+    for (folder, refused) in [("studio-test", true), ("studio-revision", false)] {
+        let args = json!({"bundle_path":folder});
+        assert_eq!(d.model.preview_refusal("refine", "studio.open", &args).is_some(), refused);
+    }
 }
 
 #[test]

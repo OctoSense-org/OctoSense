@@ -85,6 +85,12 @@ pub trait Connector: Send {
     fn connect(&mut self) -> Result<Box<dyn Link>, Unavailable>;
 }
 
+/// What the host actually prepared in the working folder for this turn.
+pub enum PreviewSource {
+    New,
+    Saved,
+}
+
 /// What the system session is granted.
 pub trait SystemHost: Send {
     /// The host tools to register on the system session now (empty: none
@@ -92,7 +98,7 @@ pub trait SystemHost: Send {
     fn declarations(&self) -> Vec<Value>;
     /// Workspace confirmed by this connection, never a model-supplied path.
     fn workspace_opened(&self, _workspace: Option<&str>) {}
-    fn prepare_preview(&self, _folder: &str) -> Result<(), String> {
+    fn prepare_preview(&self, _folder: &str) -> Result<PreviewSource, String> {
         Err("No Studio workspace is available.".into())
     }
 }
@@ -126,7 +132,7 @@ impl SystemHost for ShellSystemHost {
         crate::host_tools::studio::system_workspace_opened(workspace);
     }
     #[cfg(unix)]
-    fn prepare_preview(&self, folder: &str) -> Result<(), String> {
+    fn prepare_preview(&self, folder: &str) -> Result<PreviewSource, String> {
         crate::host_tools::studio::prepare_system_preview(folder)
     }
 }
@@ -461,21 +467,32 @@ impl Driver {
                 // A grant that could not be registered yet (no credential
                 // at open) is tried again before the turn.
                 self.sync_tools();
+                if matches!(&note, TurnNote::Chat(_)) {
+                    crate::studio_app::store::follow_up(self.model.last_prompt_turn(), &turn);
+                }
                 self.model.start_turn(&turn, &text);
                 let note = match note {
                     TurnNote::Chat(note) => note,
                     TurnNote::StudioPreview { folder, app_id, style } => {
-                        if let Err(why) = self.system_host.prepare_preview(&folder) {
-                            self.model.start_rejected(&turn, &why);
-                            return;
-                        }
+                        let task = match self.system_host.prepare_preview(&folder) {
+                            Err(why) => {
+                                self.model.start_rejected(&turn, &why);
+                                return;
+                            }
+                            Ok(PreviewSource::New) =>
+                                "Create a new app here using the app-studio skill and its template.",
+                            Ok(PreviewSource::Saved) =>
+                                "Studio copied the saved revision of this same app into this folder. \
+                                 Read both files here first. Use the app-studio skill to edit the copy in place, \
+                                 keeping the app ID and all behavior outside the requested change.",
+                        };
                         let note = format!(
                             "[OctoSense Studio preview] Build this offline Splash preview yourself now. \
-                             Your project folder {folder} already exists relative to this workspace. \
-                             Work only in this project. Never use a different or fallback folder. \
-                             Use the app-studio skill and its template. Use workspace file tools to write \
-                             or refine {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
-                             Create missing files. Style: {style}. Run studio.bundle_check then studio.open, \
+                             Studio prepares a fresh working folder for each build of an app. Earlier folder \
+                             assignments ended with their turns. The folder for this turn only is {folder}. \
+                             Work exclusively in that folder. {task} Use workspace file tools on \
+                             {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
+                             Style: {style}. Run studio.bundle_check then studio.open, \
                              both with bundle_path \"{folder}\". Call render() only on views with their own on_render. \
                              Use studio.inspect to check layout. Test a safe, reversible action in this disposable \
                              preview with studio.input and verify its visible effect with studio.inspect. Fix inert \

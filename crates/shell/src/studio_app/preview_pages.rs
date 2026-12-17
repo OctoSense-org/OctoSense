@@ -367,6 +367,8 @@ impl StudioAppView {
             last_status: String::new(),
             share_path: None,
             submission_path: None,
+            generated: None,
+            request: None,
         };
 
         self.d.solid(cx, screen, th.canvas);

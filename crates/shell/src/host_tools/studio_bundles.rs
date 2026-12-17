@@ -1,9 +1,13 @@
 //! Host-owned developer bundle snapshots. These are local installs, never
 //! signed catalog releases. Source trees remain in the author's workspace;
 //! admitted bytes and DevTag receipts stay outside every app's storage jail.
-use super::studio::scoped::Workspace;
-use crate::ai_host::app_peers::host_tools::HostToolCall;
+use super::{studio::scoped::Workspace, SYSTEM};
+use crate::ai_host::app_peers::{
+    host_tools::{CallerKind, HostToolCall},
+    TurnTrigger,
+};
 use crate::dev_mode::DevTag;
+use crate::system_chat::session::SYSTEM_SESSION;
 use octosense_app_policy::{AppManifest, AppPolicy, HostLimits, RefuseAllSignatures};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -762,69 +766,78 @@ fn creator_tag() -> DevTag {
     }
 }
 
-fn copy_creator_files(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
-    let mut files = 0usize;
-    let mut bytes = 0usize;
-    let entries = std::fs::read_dir(src_dir).map_err(|e| format!("read bundle dir: {e}"))?;
-    for entry in entries.flatten() {
-        let meta = std::fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
-        if meta.file_type().is_symlink() || meta.is_dir() {
-            continue;
-        }
-        files += 1;
-        if files > MAX_FILES {
-            return Err("bundle exceeds file limit".into());
-        }
-        let size = meta.len() as usize;
-        if size > MAX_FILE_BYTES {
-            return Err("file exceeds 512 KiB studio limit".into());
-        }
-        bytes = bytes.saturating_add(size);
-        if bytes > MAX_BYTES {
-            return Err("bundle exceeds 2 MiB studio limit".into());
-        }
-        std::fs::copy(entry.path(), dst_dir.join(entry.file_name())).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+// Use the same descriptor-relative, bounded tree walk for saved projects as
+// for their original previews. Nested artwork participates in the digest.
+fn project_folder(src_dir: &Path) -> Result<(Workspace, &str), String> {
+    let parent = src_dir.parent().ok_or("missing project directory")?;
+    let name = src_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid project folder")?;
+    Ok((Workspace::open(parent, None)?, name))
+}
+
+/// Copy an admitted snapshot into a newly created, private empty directory.
+pub(crate) fn copy_creator_files(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
+    let (scope, name) = project_folder(src_dir)?;
+    scope.copy_bundle(name, dst_dir, MAX_FILES, MAX_BYTES, MAX_FILE_BYTES)
+}
+
+fn stage_project(src_dir: &Path, owner: Owner, tag: DevTag) -> Result<Arc<Bundle>, String> {
+    let (scope, name) = project_folder(src_dir)?;
+    stage(&scope, name, owner, tag)
 }
 
 /// Validate a creator project source directory using the exact Studio admission
 /// and Splash lint pipeline without retaining the staged copy.
 pub fn check_creator_dir(src_dir: &Path) -> Result<Value, String> {
-    let snapshots = private_child(&base()?, "bundles")?;
-    let root = snapshots.join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
-    let res = (|| {
-        copy_creator_files(src_dir, &root)?;
-        let bundle = admit_snapshot(root.clone(), creator_owner(), creator_tag(), None)?;
-        Ok(bundle.summary())
-    })();
-    let _ = std::fs::remove_dir_all(&root);
-    res
+    Ok(stage_project(src_dir, creator_owner(), creator_tag())?.summary())
 }
 
 /// Stage, admit, and persistently install a creator project built inside
 /// OctoSense Studio under Creator Sandbox (ADR 0016 §2).
 pub fn install_creator_dir(src_dir: &Path) -> Result<Value, String> {
-    let snapshots = private_child(&base()?, "bundles")?;
-    let root = snapshots.join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
-    let bundle = match (|| {
-        copy_creator_files(src_dir, &root)?;
-        admit_snapshot(root.clone(), creator_owner(), creator_tag(), None).map(Arc::new)
-    })() {
-        Ok(b) => b,
-        Err(err) => {
-            let _ = std::fs::remove_dir_all(&root);
-            return Err(err);
-        }
-    };
+    let bundle = stage_project(src_dir, creator_owner(), creator_tag())?;
     let mut out = install(&bundle)?;
     out["id"] = json!(bundle.id);
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     makepad_widgets::makepad_platform::SignalToUI::set_ui_signal();
     Ok(out)
 }
+
+/// A reopened project is a disposable Assistant preview. Its access ends
+/// with the current grant, even when an earlier grant admitted the source.
+pub(crate) fn open_project_preview(src_dir: &Path, app_id: &str) -> Result<String, String> {
+    if !super::studio::is_tool("studio.open") {
+        return Err("Studio previews require a development build.".into());
+    }
+    let tag = crate::dev_mode::tag()
+        .filter(|tag| super::studio::authorized(SYSTEM, tag))
+        .ok_or("Assistant needs Studio access in Developer options.")?;
+    let owner = Owner {
+        app: SYSTEM.into(),
+        account: None,
+        session: SYSTEM_SESSION.into(),
+        context: None,
+    };
+    let bundle = stage_project(src_dir, owner, tag)?;
+    if bundle.id != app_id {
+        return Err("Preview belongs to a different project.".into());
+    }
+    open_bundle(bundle, false)
+}
+
+fn project_preview_call(call: &HostToolCall) -> bool {
+    call.caller_kind == CallerKind::System
+        && call.calling_app == SYSTEM
+        && call.peer.is_none()
+        && call.account.is_none()
+        && call.context_id.is_none()
+        && call.session_id == SYSTEM_SESSION
+        && call.trigger == TurnTrigger::Person
+        && !call.turn_id.is_empty()
+}
+
 fn owner_key(owner: &Owner) -> String {
     serde_json::to_string(owner).expect("owner serializes")
 }
@@ -903,7 +916,7 @@ pub fn execute(
     let run = || -> Result<Value, String> {
         let scope = Workspace::open(root, call.context_id.as_deref())?;
         let owner = Owner::of(call);
-        let mut opened: Option<String> = None;
+        let mut project_preview = None;
         let mut guard = OpenGuard {
             instance: None,
             owner: owner_key(&owner),
@@ -949,10 +962,14 @@ pub fn execute(
                 } else {
                     stage(&scope, path.unwrap(), owner.clone(), tag.clone())?
                 };
+                // Keep the admitted bytes alive through layout. The Assistant
+                // can edit the workspace again before Ready arrives.
+                if let Some(path) = path.filter(|_| project_preview_call(call)) {
+                    project_preview = Some((path, Arc::clone(&bundle)));
+                }
                 opened_summary = Some(bundle.summary());
                 let instance = open_bundle(bundle, persistent)?;
                 guard.instance = Some(instance.clone());
-                opened = Some(instance.clone());
                 (instance, crate::studio::apps::Action::Ready)
             }
             "studio.input" => {
@@ -1027,18 +1044,32 @@ pub fn execute(
                 Err(_) => return Err("studio app runner stopped".into()),
             }
         };
-        scope.verify(root, call.context_id.as_deref())?;
-        if !crate::dev_mode::tag_valid(tag)
-            || !reply.is_open()
-            || cancel.load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err("studio_cancelled".into());
-        }
-        if let Some(id) = opened {
-            result["instance_id"] = json!(id);
-            if let Some(summary) = opened_summary {
-                result["bundle"] = summary;
+        let verify = || -> Result<(), String> {
+            scope.verify(root, call.context_id.as_deref())?;
+            if !super::studio::authorized(super::app_of_peer(&owner.app), tag)
+                || !reply.is_open()
+                || cancel.load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Err("studio_cancelled".into());
             }
+            Ok(())
+        };
+        verify()?;
+        if let Some((path, bundle)) = project_preview {
+            if result["ready"] != true || result["instance_id"] != instance_id {
+                return Err("Studio preview did not finish opening.".into());
+            }
+            crate::studio_app::store::capture_generated(
+                &call.turn_id,
+                path,
+                &bundle.id,
+                &bundle.root,
+                verify,
+            )?;
+        }
+        if let Some(summary) = opened_summary {
+            result["instance_id"] = json!(instance_id);
+            result["bundle"] = summary;
         }
         if let Some(output) = output {
             use std::io::Write;
@@ -1068,14 +1099,7 @@ pub fn execute(
             result = compact_inspect(&result, artifact.path(), offset)?;
             // Both guards unlink on any error, including revocation or a
             // replaced context directory during artifact serialization.
-            scope.verify(root, call.context_id.as_deref())?;
-            if !crate::dev_mode::tag_valid(tag)
-                || !crate::dev_mode::grants_all(super::app_of_peer(&owner.app))
-                || !reply.is_open()
-                || cancel.load(std::sync::atomic::Ordering::Acquire)
-            {
-                return Err("studio_cancelled".into());
-            }
+            verify()?;
             output.keep();
             artifact.keep();
         }
@@ -1250,6 +1274,71 @@ mod tests {
         edit(&mut manifest);
         std::fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
     }
+    #[test]
+    fn only_a_locally_driven_assistant_turn_can_capture_a_project_preview() {
+        let mut call = HostToolCall::parse(&json!({
+            "call_id":"open", "name":"studio.open", "turn_id":"build",
+            "session_id":SYSTEM_SESSION,
+            "args":{"bundle_path":"studio-project"}
+        }))
+        .unwrap();
+        assert!(!project_preview_call(&call));
+        call.calling_app = SYSTEM.into();
+        assert!(!project_preview_call(&call));
+        call.trigger = TurnTrigger::Person;
+        assert!(project_preview_call(&call));
+        call.peer = Some("other".into());
+        assert!(!project_preview_call(&call));
+        call.peer = None;
+        call.account = Some("other".into());
+        assert!(!project_preview_call(&call));
+        call.account = None;
+        call.context_id = Some("other".into());
+        assert!(!project_preview_call(&call));
+        call.context_id = None;
+        call.session_id = "other".into();
+        assert!(!project_preview_call(&call));
+    }
+
+    #[test]
+    fn creator_copy_preserves_the_admitted_tree_and_manifest() {
+        let home = crate::app_storage::tests::Scratch::new("studio-project-copy");
+        let source = home.0.join("source");
+        fixture(&source, |_| {});
+        std::fs::create_dir_all(source.join("icons/dark")).unwrap();
+        std::fs::write(source.join("icons/dark/app.png"), [0, 1, 2, 255]).unwrap();
+        let original = admit_snapshot(source, owner(), tag(), None).unwrap();
+        let copy = home.0.join("copy");
+        std::fs::create_dir(&copy).unwrap();
+        copy_creator_files(&original.root, &copy).unwrap();
+        assert_eq!(
+            octosense_app_policy::digest_dir(&copy).unwrap(),
+            original.digest
+        );
+        for name in ["main.splash", "manifest.json", "icons/dark/app.png"] {
+            assert_eq!(
+                std::fs::read(copy.join(name)).unwrap(),
+                std::fs::read(original.root.join(name)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn creator_copy_rejects_links_and_unsupported_nested_files() {
+        let home = crate::app_storage::tests::Scratch::new("studio-project-link");
+        let src = home.0.join("src");
+        fixture(&src, |_| {});
+        std::os::unix::fs::symlink("main.splash", src.join("link")).unwrap();
+        let copy = home.0.join("copy");
+        std::fs::create_dir(&copy).unwrap();
+        assert!(copy_creator_files(&src, &copy).is_err());
+        let nested = home.0.join("nested");
+        std::fs::create_dir_all(nested.join("assets")).unwrap();
+        std::fs::write(nested.join("assets/x.wasm"), b"x").unwrap();
+        let error = copy_creator_files(&nested, &copy).unwrap_err();
+        assert!(error.contains("WebAssembly"), "{error}");
+    }
+
     /// Studio bundles carry no WebAssembly: a `.wasm` file is refused while
     /// the bundle is copied, and a manifest that pins shared components is
     /// refused at admission (ADR 0014 components are App Hub's to admit).

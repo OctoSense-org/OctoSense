@@ -588,7 +588,7 @@ enum Screen {
     PublishOverview,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum HitAction {
     Tab(BottomTab),
     FilterCategory(TemplateCategory),
@@ -632,6 +632,10 @@ enum HitAction {
     ToggleCodeDrawer,
     OpenAssistant,
     ShowPreview(String),
+    ReviewGenerated(String),
+    ApplyGenerated(String),
+    DiscardGenerated(String),
+    OpenGenerated,
     InstallToHome,
     ShareQrPack,
     PublishToAppHub,
@@ -685,6 +689,23 @@ fn build_feedback(
         Unavailable => ("Build status unavailable", "Check Assistant before trying again.".into(), true),
     };
     (label, detail, warning, HitAction::OpenAssistant)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BuildSurface {
+    Template,
+    Saved,
+    Waiting,
+    Review(String),
+}
+
+fn build_surface(saved: bool, pending: Option<String>, busy: bool) -> BuildSurface {
+    match pending {
+        Some(_) if busy => BuildSurface::Waiting,
+        Some(token) => BuildSurface::Review(token),
+        None if saved => BuildSurface::Saved,
+        None => BuildSurface::Template,
+    }
 }
 
 /// Keep the last dispatch for each project in memory only. A saved draft
@@ -769,6 +790,8 @@ pub struct StudioAppView {
     viewport: Rect,
     #[rust]
     hits: Vec<(Rect, HitAction)>,
+    #[rust]
+    pressed_action: Option<HitAction>,
     #[rust]
     toast: Option<(String, bool, Instant)>,
     #[rust]
@@ -964,6 +987,29 @@ impl StudioAppView {
             _ => return None,
         };
         self.projects.iter_mut().find(|p| p.id == id)
+    }
+
+    fn invalidate_build(&mut self) {
+        if let Some(p) = self.current_project_mut() {
+            store::invalidate_request(p);
+            let id = p.id.clone();
+            self.builds.remove(&id);
+        }
+    }
+
+    fn set_idea(&mut self, draft: &str) {
+        if self.current_project().is_some_and(|p| p.idea != draft) {
+            self.invalidate_build();
+            if let Some(p) = self.current_project_mut() {
+                p.idea = draft.to_string();
+            }
+        }
+    }
+
+    fn awaiting_build(&self, project: &StudioProject) -> bool {
+        store::pending_generated(project).is_some()
+            || self.builds.get(&project.id).and_then(|r| r.as_ref().ok())
+                .is_some_and(|turn| crate::system_chat::turn_progress(turn).active())
     }
 
     fn request_build(&mut self, cx: &mut Cx, id: String, prompt: &str) {
@@ -1234,7 +1280,7 @@ impl StudioAppView {
                             16.0,
                             rgb(0xFF, 0xFF, 0xFF),
                             HAlign::Center,
-                            "Build This App  \u{2192}",
+                            if store::has_generated(&project) { "Build changes  ›" } else { "Build This App  \u{2192}" },
                         );
                         self.push_hit(cta_r, HitAction::BuildFromIdea);
                     }
@@ -1964,7 +2010,14 @@ impl StudioAppView {
                 self.d.label_elided(cx, rect(tx, y + 14.0, title_w, 22.0), true, 16.0, ink, HAlign::Left, &title);
                 self.d.label_elided(cx, rect(tx, y + 38.0, (x + w - tx - 14.0).max(80.0), 17.0), false, 12.0, muted, HAlign::Left, &subtitle);
 
-                let meta = format!("{time_str} \u{00b7} v{version} \u{00b7} UX {ux_score}/100");
+                let source = if store::pending_generated(&self.projects[idx]).is_some() {
+                    "Review build".into()
+                } else if store::has_generated(&self.projects[idx]) {
+                    "Generated app".into()
+                } else {
+                    format!("UX {ux_score}/100")
+                };
+                let meta = format!("{time_str} \u{00b7} v{version} \u{00b7} {source}");
                 self.d.label_elided(cx, rect(tx, y + 58.0, (x + w - tx - 14.0).max(80.0), 16.0), false, 11.0, muted, HAlign::Left, &meta);
 
                 // Safe 2-tap Delete / Confirm control (top-right)
@@ -2093,7 +2146,8 @@ impl StudioAppView {
         let back_r = rect(x, y, 88.0, 34.0);
         self.d.label(cx, back_r, true, 15.0, blue, HAlign::Left, "\u{2039} Studio");
         self.push_hit(back_r, HitAction::BackToHome);
-        self.d.label(cx, rect(x + 88.0, y, w - 176.0, 34.0), true, 18.0, ink, HAlign::Center, "New App");
+        let generated = store::has_generated(project);
+        self.d.label_elided(cx, rect(x + 88.0, y, w - 176.0, 34.0), true, 18.0, ink, HAlign::Center, if generated { "Refine app" } else { "New App" });
         y += 44.0;
 
         // 4-Step Progress Bar
@@ -2205,6 +2259,12 @@ impl StudioAppView {
 
         y += idea_h + 22.0;
 
+        if generated {
+            self.d.label_elided(cx, rect(x, y, w, 22.0), true, 13.0, ink, HAlign::Left, "Describe what you want to change.");
+            self.d.label_elided(cx, rect(x, y + 24.0, w, 20.0), false, 12.0, muted, HAlign::Left, "Your app stays unchanged until you tap Apply.");
+            return y + 56.0;
+        }
+
         // PICK A LOOK — 2x2 Distinct Design Languages
         self.d.label(cx, rect(x, y, w, 20.0), true, 12.5, ink, HAlign::Left, "PICK A DESIGN SYSTEM  \u{2728}");
         self.d.label(cx, rect(x, y + 20.0, w, 18.0), false, 12.5, muted, HAlign::Left, "Choose a completely distinct visual language");
@@ -2281,8 +2341,11 @@ impl StudioAppView {
         let white = rgb(0xFF, 0xFF, 0xFF);
         let border = rgb(0xE2, 0xE8, 0xF0);
 
-        // This canvas is a local style preview, even during generation.
-        let back_r = rect(x, y, 150.0, 34.0);
+        let saved = store::has_generated(project);
+        let pending = store::pending_generated(project);
+        let busy = pending.is_some() && crate::system_chat::is_turn_active();
+        let surface = build_surface(saved, pending, busy);
+        let back_r = rect(x, y, (w - 176.0).max(44.0), 34.0);
         let title_lbl = format!("\u{2039}  {}", project.title);
         self.d.label_elided(cx, back_r, true, 19.0, ink, HAlign::Left, &title_lbl);
         self.push_hit(back_r, HitAction::BackToHome);
@@ -2297,17 +2360,44 @@ impl StudioAppView {
         let ux_w = 104.0;
         let ux_r = rect(ver_r.pos.x - ux_w - 8.0, y + 3.0, ux_w, 28.0);
         self.d.rounded(cx, ux_r, 14.0, rgb(0xE0, 0xF2, 0xFE));
-        self.d.label(cx, ux_r, true, 12.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, "Local preview");
+        self.d.label(cx, ux_r, true, 12.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, if saved { "Saved app" } else { "Template" });
         y += 42.0;
 
         // 4-Step Progress Bar
         y = self.draw_stepper(cx, x, y, w, ProjectStage::Develop);
 
-        if let Some(request) = self.builds.get(&project.id) {
-            let (label, detail, warning, action) = match request {
+        let feedback = match &surface {
+            BuildSurface::Review(_) => None,
+            BuildSurface::Waiting => Some(("Preview ready · Assistant busy", "Review when Assistant finishes.".into(), false, HitAction::OpenAssistant)),
+            _ => self.builds.get(&project.id).map(|request| match request {
                 Err(reason) => ("AI build skipped", reason.clone(), true, HitAction::OpenAssistant),
                 Ok(turn) => build_feedback(crate::system_chat::turn_progress(turn), preview_is_live),
-            };
+            }),
+        };
+        if let BuildSurface::Review(token) = &surface {
+            self.d.label(cx, rect(x, y, w, 24.0), true, 17.0, ink, HAlign::Left, "Generated preview ready");
+            let detail = format!("Apply saves a version. You can restore v{}.", project.version);
+            self.d.label_elided(cx, rect(x, y + 26.0, w, 20.0), false, 12.0, muted, HAlign::Left, &detail);
+            y += 58.0;
+            let width = (w - 16.0) / 3.0;
+            for (i, (label, action)) in [
+                ("Review", HitAction::ReviewGenerated(token.clone())),
+                ("Apply", HitAction::ApplyGenerated(token.clone())),
+                ("Discard", HitAction::DiscardGenerated(token.clone())),
+            ].into_iter().enumerate() {
+                let button = rect(x + i as f64 * (width + 8.0), y, width, 46.0);
+                let fg = if i == 1 {
+                    self.draw_grad_pill(cx, button, 23.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+                    white
+                } else {
+                    self.draw_card_box(cx, button, 23.0, white, border, false);
+                    ink
+                };
+                self.d.label(cx, button, true, 13.5, fg, HAlign::Center, label);
+                self.push_hit(button, action);
+            }
+            y += 66.0;
+        } else if let Some((label, detail, warning, action)) = feedback {
             let (bg, fg) = if warning {
                 (rgb(0xFF, 0xF7, 0xED), rgb(0x9A, 0x34, 0x12))
             } else {
@@ -2320,6 +2410,58 @@ impl StudioAppView {
             self.push_hit(row, action);
             y += 66.0;
         }
+
+        if saved {
+            let button = rect(x, y, w, 48.0);
+            self.draw_card_box(cx, button, 18.0, white, border, false);
+            let label = format!("Open saved app  ·  v{}  ›", project.version);
+            self.d.label(cx, button, true, 15.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, &label);
+            self.push_hit(button, HitAction::OpenGenerated);
+            y += 58.0;
+        }
+        if surface == BuildSurface::Template {
+            y = self.draw_template_canvas(cx, project, x, y, w, t);
+        } else if surface == BuildSurface::Saved {
+            let refine = rect(x, y, w, 44.0);
+            self.d.label(cx, refine, true, 14.0, ink, HAlign::Center, "Refine with text  ›");
+            self.push_hit(refine, HitAction::SetStage(ProjectStage::Idea));
+            y += 54.0;
+        }
+
+        // Optional collapsible Code Inspector drawer (cached — zero disk I/O per frame!)
+        if self.code_drawer_open {
+            let code_h = 160.0;
+            if self.rect_visible(y, code_h) {
+                let code_r = rect(x, y, w, code_h);
+                self.d.rounded(cx, code_r, 18.0, rgb(0x0F, 0x17, 0x2A));
+                let source = if saved { "Saved app" } else { "Template" };
+                let label = format!("{source} v{} · main.splash", project.version);
+                self.d.label(cx, rect(x + 14.0, y + 10.0, w - 28.0, 18.0), true, 11.5, rgb(0x38, 0xBD, 0xF8), HAlign::Left, &label);
+                let lines = self.code_lines_for(project);
+                for (li, line) in lines.iter().enumerate() {
+                    self.d.label_elided(
+                        cx,
+                        rect(x + 14.0, y + 32.0 + (li as f64) * 17.0, w - 28.0, 17.0),
+                        false,
+                        11.0,
+                        rgb(0xE2, 0xE8, 0xF0),
+                        HAlign::Left,
+                        line,
+                    );
+                }
+            }
+            y += code_h + 12.0;
+        }
+        y + 12.0
+    }
+
+    fn draw_template_canvas(
+        &mut self, cx: &mut Cx2d, project: &StudioProject, x: f64, mut y: f64, w: f64, t: f32,
+    ) -> f64 {
+        let ink = rgb(0x0F, 0x17, 0x2A);
+        let muted = rgb(0x64, 0x74, 0x8B);
+        let white = rgb(0xFF, 0xFF, 0xFF);
+        let border = rgb(0xE2, 0xE8, 0xF0);
 
         // 5-Style Artistic UX Switcher (25 Judge-Certified >= 95/100 Styles across 5 categories!)
         let archetype = self.preview_archetype(project);
@@ -2459,31 +2601,7 @@ impl StudioAppView {
             self.push_hit(cr, HitAction::PolishChip(chip));
             cx_chip += cw + 6.0;
         }
-        y += 40.0;
-
-        // Optional collapsible Code Inspector drawer (cached — zero disk I/O per frame!)
-        if self.code_drawer_open {
-            let code_h = 160.0;
-            if self.rect_visible(y, code_h) {
-                let code_r = rect(x, y, w, code_h);
-                self.d.rounded(cx, code_r, 18.0, rgb(0x0F, 0x17, 0x2A));
-                self.d.label(cx, rect(x + 14.0, y + 10.0, w - 28.0, 18.0), true, 11.5, rgb(0x38, 0xBD, 0xF8), HAlign::Left, "src/main.splash (read-only preview)");
-                let lines = self.code_lines_for(project);
-                for (li, line) in lines.iter().enumerate() {
-                    self.d.label_elided(
-                        cx,
-                        rect(x + 14.0, y + 32.0 + (li as f64) * 17.0, w - 28.0, 17.0),
-                        false,
-                        11.0,
-                        rgb(0xE2, 0xE8, 0xF0),
-                        HAlign::Left,
-                        line,
-                    );
-                }
-            }
-            y += code_h + 12.0;
-        }
-        y + 12.0
+        y + 40.0
     }
 
     fn preview_archetype(&self, project: &StudioProject) -> &'static str {
@@ -4353,10 +4471,19 @@ impl StudioAppView {
 
         y = self.draw_stepper(cx, x, y, w, if is_live { ProjectStage::Live } else { ProjectStage::Publish });
 
+        if self.awaiting_build(project) {
+            let button = rect(x, y, w, 54.0);
+            self.draw_card_box(cx, button, 18.0, white, border, false);
+            self.d.label_elided(cx, button, true, 14.0, blue, HAlign::Center, "Finish reviewing your build  ›");
+            self.push_hit(button, HitAction::OpenProject(project.id.clone()));
+            return y + 68.0;
+        }
+
         // App Store Listing Preview Card (tinted with active Judge-certified StyleVariant!)
+        let generated = store::has_generated(project);
         let archetype = self.preview_archetype(project);
-        let active_variant = templates::find_style_variant(archetype, project.style_variant.as_deref());
-        let list_h = 186.0;
+        let active_variant = if generated { None } else { templates::find_style_variant(archetype, project.style_variant.as_deref()) };
+        let list_h = if generated { 98.0 } else { 186.0 };
         let list_r = rect(x, y, w, list_h);
         self.draw_card_box(cx, list_r, 24.0, white, border, false);
 
@@ -4421,7 +4548,8 @@ impl StudioAppView {
             "focus_timer" => ["Chrono", "Presets", "Blocks"],
             _ => ["Water Orb", "4-7-8 Breath", "Rituals"],
         };
-        for (i, lbl) in thumb_labels.iter().enumerate() {
+        let thumbnails = if generated { &[][..] } else { &thumb_labels[..] };
+        for (i, lbl) in thumbnails.iter().enumerate() {
             let tr = rect(x + 16.0 + (i as f64) * (thumb_w + thumb_gap), thumb_y, thumb_w, thumb_h);
             if i == 0 {
                 self.draw_template_thumbnail(cx, tr, archetype, t);
@@ -4576,8 +4704,8 @@ impl StudioAppView {
         self.draw_card_box(cx, qr_r, 20.0, white, border, false);
         self.draw_card_box(cx, rect(qr_x + 12.0, y + 17.0, 40.0, 40.0), 12.0, rgb(0xED, 0xE9, 0xFE), alpha(rgb(0x6D, 0x28, 0xD9), 0.2), false);
         self.draw_icon_glyph(cx, rect(qr_x + 18.0, y + 23.0, 28.0, 28.0), 9.0, rgb(0x6D, 0x28, 0xD9), rgb(0x0E, 0xA5, 0xE9), t);
-        self.d.label_elided(cx, rect(qr_x + 60.0, y + 18.0, sec_w - 68.0, 20.0), true, 13.5, ink, HAlign::Left, "Share QR Pack");
-        self.d.label_elided(cx, rect(qr_x + 60.0, y + 40.0, sec_w - 68.0, 16.0), false, 11.0, muted, HAlign::Left, "Send to friends");
+        self.d.label_elided(cx, rect(qr_x + 60.0, y + 18.0, sec_w - 68.0, 20.0), true, 13.5, ink, HAlign::Left, "Export pack");
+        self.d.label_elided(cx, rect(qr_x + 60.0, y + 40.0, sec_w - 68.0, 16.0), false, 11.0, muted, HAlign::Left, "Save a copy");
         self.push_hit(qr_r, HitAction::ShareQrPack);
 
         y + sec_h + 24.0
@@ -4743,7 +4871,10 @@ impl StudioAppView {
             }
             HitAction::OpenProject(id) => {
                 self.pending_delete_id = None;
-                if let Some(p) = self.projects.iter().find(|p| p.id == id).cloned() {
+                if let Some(p) = self.projects.iter_mut().find(|p| p.id == id) {
+                    if store::has_generated(p) || store::pending_generated(p).is_some() {
+                        p.stage = ProjectStage::Develop;
+                    }
                     self.idea_draft = p.idea.clone();
                     self.idea_style = p.style;
                     self.preview_step = 0;
@@ -4767,6 +4898,13 @@ impl StudioAppView {
             HitAction::SetStage(stage) => {
                 self.editing_idea = false;
                 cx.hide_text_ime();
+                if matches!(stage, ProjectStage::Publish | ProjectStage::Live)
+                    && self.current_project().is_some_and(|p| self.awaiting_build(p))
+                {
+                    self.show_toast(cx, "Finish reviewing the build before publishing.", true);
+                    cx.redraw_area(self.area);
+                    return;
+                }
                 if let Some(p) = self.current_project_mut() {
                     p.stage = stage;
                     p.updated_at = store::now_secs();
@@ -4776,6 +4914,9 @@ impl StudioAppView {
             }
             HitAction::SelectStyle(style) => {
                 self.idea_style = style;
+                if self.current_project().is_some_and(|p| p.style != style) {
+                    self.invalidate_build();
+                }
                 if let Some(p) = self.current_project_mut() {
                     p.style = style;
                     p.updated_at = store::now_secs();
@@ -4784,6 +4925,9 @@ impl StudioAppView {
                 self.invalidate_caches();
             }
             HitAction::SelectVariant(variant_id) => {
+                if self.current_project().is_some_and(|p| p.style_variant.as_deref() != Some(variant_id)) {
+                    self.invalidate_build();
+                }
                 let toast_msg = if let Some(p) = self.current_project_mut() {
                     let tid = p.template_id.clone().unwrap_or_else(|| "auraflow".to_string());
                     p.style_variant = Some(variant_id.to_string());
@@ -4821,8 +4965,8 @@ impl StudioAppView {
                 cx.hide_text_ime();
                 let draft = self.idea_draft.trim().to_string();
                 if !draft.is_empty() {
+                    self.set_idea(&draft);
                     if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
                         store::write_project_files_async(p.clone());
                     }
                     self.invalidate_caches();
@@ -4847,19 +4991,22 @@ impl StudioAppView {
                 let draft = self.idea_draft.trim().to_string();
                 let style = self.idea_style;
                 let mut request = None;
+                if !draft.is_empty() {
+                    self.set_idea(&draft);
+                }
+                if self.current_project().is_some_and(|p| p.style != style) {
+                    self.invalidate_build();
+                }
                 if let Some(p) = self.current_project_mut() {
-                    if !draft.is_empty() {
-                        p.idea = draft.clone();
-                    }
                     p.style = style;
                     p.stage = ProjectStage::Develop;
                     store::write_project_files_async(p.clone());
                     if !p.idea.trim().is_empty() {
-                        let prompt = format!(
-                            "Build this OctoSense app: {} (style: {})",
-                            p.idea,
-                            p.style.title()
-                        );
+                        let prompt = if store::has_generated(p) {
+                            format!("Refine the existing app with these changes: {}", p.idea)
+                        } else {
+                            format!("Build this OctoSense app: {} (style: {})", p.idea, p.style.title())
+                        };
                         request = Some((p.id.clone(), prompt));
                     }
                 }
@@ -4869,14 +5016,34 @@ impl StudioAppView {
                     self.request_build(cx, id, &prompt);
                 }
             }
-            HitAction::RollbackVersion => {
-                let res = self.current_project_mut().map(store::rollback_snapshot);
-                self.invalidate_caches();
-                if let Some(res) = res {
-                    match res {
-                        Ok(msg) => self.show_toast(cx, msg, false),
-                        Err(e) => self.show_toast(cx, e, true),
+            HitAction::OpenGenerated | HitAction::ReviewGenerated(_) => {
+                let Some(p) = self.current_project() else { return };
+                let result = match action {
+                    HitAction::ReviewGenerated(token) => store::review_generated(p, &token),
+                    _ => store::open_generated(p),
+                };
+                if let Err(error) = result {
+                    self.show_toast(cx, error, true);
+                }
+            }
+            HitAction::ApplyGenerated(_) | HitAction::DiscardGenerated(_) | HitAction::RollbackVersion => {
+                let Some(p) = self.current_project_mut() else { return };
+                let result = match action {
+                    HitAction::ApplyGenerated(token) => store::apply_generated(p, &token),
+                    HitAction::DiscardGenerated(token) => store::discard_generated(p, &token),
+                    _ => store::rollback_snapshot(p),
+                };
+                match result {
+                    Ok(message) => {
+                        let (id, draft, style) = (p.id.clone(), p.idea.clone(), p.style);
+                        self.builds.remove(&id);
+                        self.idea_draft = draft;
+                        self.idea_style = style;
+                        self.invalidate_caches();
+                        self.reset_scroll();
+                        self.show_toast(cx, message, false);
                     }
+                    Err(error) => self.show_toast(cx, error, true),
                 }
             }
             HitAction::TogglePreviewFocus => {
@@ -4973,6 +5140,9 @@ impl StudioAppView {
                 }
             }
             HitAction::CyclePreviewStyle => {
+                if matches!(self.screen, Screen::FullScreenPreview { .. }) {
+                    self.invalidate_build();
+                }
                 let toast_msg = if let Screen::TemplatePreview {
                     template_id,
                     style_variant,
@@ -5143,6 +5313,7 @@ impl StudioAppView {
                     .map(|p| p.title.clone())
                     .unwrap_or_else(|| "Project".to_string());
                 self.pending_delete_id = None;
+                self.builds.remove(&id);
                 store::delete_project_async(id.clone());
                 self.projects.retain(|p| p.id != id);
                 self.invalidate_caches();
@@ -5162,6 +5333,13 @@ impl StudioAppView {
             .rev()
             .find(|(r, _)| contains(*r, pos))
             .map(|(_, a)| a.clone())
+    }
+
+    // A build can finish or be refined while a finger is down. Never execute
+    // a button that appeared under that finger, even at the same coordinates.
+    fn released_action(&mut self, pos: Vec2d) -> Option<HitAction> {
+        let pressed = self.pressed_action.take()?;
+        self.hit_at(pos).filter(|action| *action == pressed)
     }
 }
 
@@ -5222,9 +5400,11 @@ impl Widget for StudioAppView {
             match target {
                 VoiceTarget::StudioIdea => {
                     self.idea_draft = text.clone();
+                    self.set_idea(&text);
                     if let Some(p) = self.current_project_mut() {
-                        p.idea = text.clone();
-                        p.title = store::extract_title_from_template_prompt(&text, &p.title);
+                        if !store::has_generated(p) {
+                            p.title = store::extract_title_from_template_prompt(&text, &p.title);
+                        }
                         p.updated_at = store::now_secs();
                         store::write_project_files_async(p.clone());
                     }
@@ -5314,6 +5494,7 @@ impl Widget for StudioAppView {
                                 self.last_frame_time = None;
                                 self.touch_samples.clear();
                                 self.touch_samples.push((now, t.abs.y));
+                                self.pressed_action = self.hit_at(t.abs);
                                 self.touch_start = Some((t.uid, t.abs, t.abs.y, arrested));
                             }
                         }
@@ -5381,7 +5562,7 @@ impl Widget for StudioAppView {
                                             self.scroll_vel = finger_vel;
                                             self.ensure_motion_frame(cx);
                                         }
-                                    } else if let Some(action) = self.hit_at(t.abs) {
+                                    } else if let Some(action) = self.released_action(t.abs) {
                                         self.execute_action(cx, action);
                                     }
                                 }
@@ -5397,6 +5578,7 @@ impl Widget for StudioAppView {
                     self.scroll_vel = 0.0;
                     self.scroll_stretch_vel = 0.0;
                     self.last_frame_time = None;
+                    self.pressed_action = self.hit_at(e.abs);
                     self.mouse_down = Some((e.abs, e.abs.y, arrested));
                 }
             }
@@ -5427,7 +5609,7 @@ impl Widget for StudioAppView {
                         if self.scroll_stretch != 0.0 {
                             self.ensure_motion_frame(cx);
                         }
-                    } else if let Some(action) = self.hit_at(e.abs) {
+                    } else if let Some(action) = self.released_action(e.abs) {
                         self.execute_action(cx, action);
                     }
                 }
@@ -5445,9 +5627,7 @@ impl Widget for StudioAppView {
                 if !ti.input.is_empty() {
                     self.idea_draft.push_str(&ti.input);
                     let draft = self.idea_draft.clone();
-                    if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
-                    }
+                    self.set_idea(&draft);
                     cx.redraw_area(self.area);
                 }
             }
@@ -5455,17 +5635,15 @@ impl Widget for StudioAppView {
                 KeyCode::Backspace => {
                     self.idea_draft.pop();
                     let draft = self.idea_draft.clone();
-                    if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
-                    }
+                    self.set_idea(&draft);
                     cx.redraw_area(self.area);
                 }
                 KeyCode::ReturnKey => {
                     self.editing_idea = false;
                     cx.hide_text_ime();
                     let draft = self.idea_draft.clone();
+                    self.set_idea(&draft);
                     if let Some(p) = self.current_project_mut() {
-                        p.idea = draft;
                         store::write_project_files_async(p.clone());
                     }
                     self.invalidate_caches();
@@ -5552,6 +5730,68 @@ pub struct DrawStudioIcon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_idle_validated_result_offers_review_and_apply() {
+        use BuildSurface::*;
+        assert_eq!(build_surface(false, None, false), Template);
+        assert_eq!(build_surface(true, None, false), Saved);
+        for saved in [false, true] {
+            let token = Some("current-result".to_string());
+            assert_eq!(build_surface(saved, token.clone(), true), Waiting);
+            // The window and turn can be gone by the time My Work is reopened.
+            assert_eq!(build_surface(saved, token, false), Review("current-result".into()));
+        }
+    }
+
+    #[test]
+    fn an_apply_button_cannot_change_revisions_during_a_tap() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        let pos = dvec2(10.0, 10.0);
+        view.push_hit(rect(0.0, 0.0, 44.0, 44.0), HitAction::ApplyGenerated("new".into()));
+        view.pressed_action = Some(HitAction::ApplyGenerated("old".into()));
+        assert!(view.released_action(pos).is_none());
+        view.pressed_action = Some(HitAction::OpenAssistant);
+        assert!(view.released_action(pos).is_none());
+        view.pressed_action = view.hit_at(pos);
+        assert!(matches!(view.released_action(pos), Some(HitAction::ApplyGenerated(id)) if id == "new"));
+    }
+
+    #[test]
+    fn desktop_click_reopens_the_saved_app_controls_from_my_work() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        view.initialized = true;
+        view.screen = Screen::MyWork;
+        let mut project = store::build_from_template("habit_grid");
+        project.generated = Some("a".repeat(64));
+        project.stage = ProjectStage::Publish;
+        let id = project.id.clone();
+        view.projects.push(project);
+        let bounds = rect(0.0, 0.0, 300.0, 80.0);
+        view.viewport = bounds;
+        view.push_hit(bounds, HitAction::OpenProject(id.clone()));
+        let abs = dvec2(45.0, 32.0);
+        let button = MouseButton::PRIMARY;
+        let window_id = CxWindowPool::id_zero();
+        for event in [
+            Event::MouseDown(MouseDownEvent {
+                abs, button, window_id, modifiers: Default::default(), handled: Default::default(), time: 0.0,
+            }),
+            Event::MouseUp(MouseUpEvent {
+                abs, button, window_id, modifiers: Default::default(), time: 0.1,
+            }),
+        ] {
+            view.handle_event(&mut cx, &event, &mut Scope::empty());
+        }
+        assert_eq!(view.screen, Screen::Workspace { project_id: id });
+        let p = view.current_project().unwrap();
+        assert_eq!(p.stage, ProjectStage::Develop);
+        assert!(store::has_generated(p));
+    }
 
     #[test]
     fn chat_reply_alone_does_not_offer_a_preview() {

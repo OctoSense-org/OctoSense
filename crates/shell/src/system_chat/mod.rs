@@ -400,24 +400,22 @@ fn queue_chat(text: &str, extra_note: &str) {
     }
     // Allowed agents get their peer before the system agent looks.
     crate::agents::prepare_allowed();
-    queue_turn(text, session::TurnNote::Chat(combined));
+    queue_turn(text, session::TurnNote::Chat(combined), session::new_turn_id());
 }
 
 /// Studio has already checked for an open question. Its project instructions
 /// replace chat's delegation context, leaving the chat roster cache untouched.
-pub(crate) fn queue_studio_preview(text: &str, folder: String, app_id: String, style: String) -> String {
-    queue_turn(text, session::TurnNote::StudioPreview { folder, app_id, style })
+pub(crate) fn queue_studio_preview(text: &str, folder: String, app_id: String, style: String, turn: String) {
+    queue_turn(text, session::TurnNote::StudioPreview { folder, app_id, style }, turn);
 }
 
-fn queue_turn(text: &str, note: session::TurnNote) -> String {
+fn queue_turn(text: &str, note: session::TurnNote, turn: String) {
     with(|c| {
         let model_gen = c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.generation;
         c.pending_send_gen = Some(model_gen);
         c.ui_generation += 1;
     });
-    let turn = session::new_turn_id();
-    command(Command::SendNoted { text: text.to_string(), note, turn: turn.clone() });
-    turn
+    command(Command::SendNoted { text: text.to_string(), note, turn });
 }
 
 pub fn answer_option(question: &str, count: usize, label: &str) {

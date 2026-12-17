@@ -2,6 +2,15 @@
 //! checks, Creator Sandbox local installation, and App Hub submission staging
 //! for OctoSense Studio (ADR 0016).
 
+mod generated;
+pub use generated::{apply_generated, discard_generated, has_generated, invalidate_request,
+    open_generated, pending_generated, review_generated};
+pub(crate) use generated::follow_up;
+#[cfg(unix)]
+pub(crate) use generated::refinement_files;
+#[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+pub(crate) use generated::capture_generated;
+
 use super::templates::{
     find_style_variant, find_template, generate_listing, generate_manifest,
     generate_splash_source_with_variant, slugify_app_id, IconKind, StylePreset, TEMPLATES,
@@ -105,6 +114,10 @@ pub struct StudioProject {
     pub share_path: Option<String>,
     #[serde(default)]
     pub submission_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) generated: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) request: Option<generated::Request>,
 }
 
 /// Shell-side actions requested by the Studio UI (drained on the UI thread in `lib.rs`).
@@ -245,8 +258,11 @@ pub fn load_all_projects_at(root: &Path) -> Vec<StudioProject> {
         for entry in entries.flatten() {
             let meta = entry.path().join("project.json");
             if let Ok(bytes) = std::fs::read(&meta) {
-                if let Ok(project) = serde_json::from_slice::<StudioProject>(&bytes) {
-                    out.push(project);
+                if let Ok(mut project) = serde_json::from_slice::<StudioProject>(&bytes) {
+                    if entry.file_name() == std::ffi::OsStr::new(&project.id) {
+                        generated::restore_review(&entry.path(), &mut project);
+                        out.push(project);
+                    }
                 }
             }
         }
@@ -282,6 +298,8 @@ pub fn load_all_projects_at(root: &Path) -> Vec<StudioProject> {
                 last_status: "Installed on Home".to_string(),
                 share_path: None,
                 submission_path: None,
+                generated: None,
+                request: None,
             };
             // Mirror its source into a project directory so the creator can inspect/publish/refine it.
             let src = project_src_dir(root, &id);
@@ -321,7 +339,7 @@ pub fn save_project_at(root: &Path, project: &StudioProject) -> Result<(), Strin
     let dir = project_dir(root, &project.id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(project).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("project.json"), body).map_err(|e| e.to_string())
+    generated::atomic_write(&dir.join("project.json"), body.as_bytes())
 }
 
 pub fn save_snapshot_at(root: &Path, project: &StudioProject) -> Result<(), String> {
@@ -330,6 +348,12 @@ pub fn save_snapshot_at(root: &Path, project: &StudioProject) -> Result<(), Stri
         .join("snapshots")
         .join(format!("v{}", project.version));
     std::fs::create_dir_all(&snap).map_err(|e| e.to_string())?;
+    let mut saved = project.clone();
+    invalidate_request(&mut saved);
+    generated::atomic_write(&snap.join("project.json"), &serde_json::to_vec(&saved).map_err(|e| e.to_string())?)?;
+    if has_generated(&saved) {
+        return Ok(());
+    }
     for name in ["manifest.json", "main.splash", "listing.json"] {
         let from = src.join(name);
         if from.is_file() {
@@ -352,21 +376,44 @@ pub fn rollback_snapshot_at(root: &Path, project: &mut StudioProject) -> Result<
     let snap = project_dir(root, &project.id)
         .join("snapshots")
         .join(format!("v{prev}"));
-    if !snap.join("main.splash").is_file() {
-        return Err(format!("Snapshot v{prev} not found."));
-    }
-    let src = project_src_dir(root, &project.id);
-    std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
-    for name in ["manifest.json", "main.splash", "listing.json"] {
-        let from = snap.join(name);
-        if from.is_file() {
-            std::fs::copy(&from, src.join(name)).map_err(|e| e.to_string())?;
+    // Old snapshots contain only the template files.
+    let mut saved = if snap.join("project.json").is_file() {
+        let bytes = std::fs::read(snap.join("project.json")).map_err(|e| e.to_string())?;
+        let saved: StudioProject = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if saved.id != project.id || saved.app_id != project.app_id || saved.version != prev {
+            return Err("Snapshot does not match this project.".into());
+        }
+        saved
+    } else {
+        let mut legacy = project.clone();
+        legacy.generated = None;
+        legacy.version = prev;
+        legacy
+    };
+    invalidate_request(&mut saved);
+    if has_generated(&saved) {
+        generated::checked_source(root, &saved)?;
+    } else {
+        if !snap.join("main.splash").is_file() {
+            return Err(format!("Snapshot v{prev} not found."));
+        }
+        let src = project_src_dir(root, &project.id);
+        std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+        for name in ["manifest.json", "main.splash", "listing.json"] {
+            let from = snap.join(name);
+            if from.is_file() {
+                std::fs::copy(&from, src.join(name)).map_err(|e| e.to_string())?;
+            }
         }
     }
-    project.version = prev;
-    project.updated_at = now_secs();
-    project.last_status = format!("Restored snapshot v{prev}");
-    save_project_at(root, project)?;
+    // Undo restores source, never the separate install or publication.
+    saved.installed = false;
+    saved.published_to_hub = false;
+    saved.stage = ProjectStage::Develop;
+    saved.updated_at = now_secs();
+    saved.last_status = format!("Restored snapshot v{prev}");
+    save_project_at(root, &saved)?;
+    *project = saved;
     Ok(project.last_status.clone())
 }
 
@@ -524,7 +571,7 @@ pub fn build_from_template_custom(
     let tpl = find_template(template_id).unwrap_or(&TEMPLATES[0]);
     let ts = now_secs();
     let nonce = next_project_nonce();
-    let suffix = (ts % 100_000).wrapping_add(nonce);
+    let suffix = format!("{ts}-{nonce}");
     let id = format!("{}-{suffix}", tpl.id);
     let chosen_variant = find_style_variant(tpl.id, style_variant);
     let trimmed_prompt = custom_prompt.map(str::trim).filter(|s| !s.is_empty());
@@ -578,6 +625,8 @@ pub fn build_from_template_custom(
         last_status,
         share_path: None,
         submission_path: None,
+        generated: None,
+        request: None,
     }
 }
 
@@ -627,9 +676,9 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
         trimmed.to_string()
     };
     let title = infer_title_from_idea(&idea_text);
-    let app_id = slugify_app_id(&title);
     let ts = now_secs();
-    let id = format!("idea-{}-{}", app_id.trim_start_matches("dev.studio."), ts % 100_000);
+    let app_id = format!("{}-{}", slugify_app_id(&title), &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let id = format!("idea-{}", app_id.trim_start_matches("dev.studio."));
     let icon = infer_icon_from_idea(&idea_text);
     let category = infer_category_from_idea(&idea_text);
     let subtitle = format!("{} · Built in Studio", style.title());
@@ -654,6 +703,8 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
         last_status: "Ready to build".to_string(),
         share_path: None,
         submission_path: None,
+        generated: None,
+        request: None,
     }
 }
 
@@ -683,6 +734,11 @@ pub fn write_project_files(project: &StudioProject) -> Result<(), String> {
 }
 
 pub fn write_project_files_at(root: &Path, project: &StudioProject) -> Result<(), String> {
+    // Editing the next prompt must never regenerate the saved app or the
+    // template beneath it.
+    if has_generated(project) {
+        return save_project_at(root, project);
+    }
     let dir = project_dir(root, &project.id);
     let src = project_src_dir(root, &project.id);
     std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
@@ -738,7 +794,7 @@ pub fn write_project_files_at(root: &Path, project: &StudioProject) -> Result<()
 
 pub fn read_project_source(project: &StudioProject) -> String {
     flush_pending_writes();
-    let path = project_src_dir(&projects_root(), &project.id).join("main.splash");
+    let path = generated::source_dir(&projects_root(), project).join("main.splash");
     std::fs::read_to_string(path).unwrap_or_else(|_| "// No source yet".to_string())
 }
 
@@ -761,7 +817,7 @@ pub fn run_preflight(project: &StudioProject) -> PreflightReport {
 }
 
 pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport {
-    let src = project_src_dir(root, &project.id);
+    let src = generated::source_dir(root, project);
     let mut checks = Vec::new();
     let mut bundle_valid = true;
     let mut bundle_detail = "manifest.json + main.splash valid".to_string();
@@ -803,13 +859,17 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
         && !splash_raw.contains("{{assets}}");
 
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-    if bundle_valid && offline_safe {
+    if bundle_valid && offline_safe && !has_generated(project) {
         if let Err(err) = crate::host_tools::studio_bundles::check_creator_dir(&src) {
             bundle_valid = false;
             bundle_detail = err;
         }
     }
 
+    if let Err(err) = generated::checked_source(root, project) {
+        bundle_valid = false;
+        bundle_detail = err;
+    }
     let ux_ok = project.ux_score >= 95;
     checks.push(PreflightCheck {
         label: "Bundle Valid".to_string(),
@@ -860,7 +920,10 @@ pub fn install_to_home(project: &mut StudioProject) -> Result<String, String> {
     flush_pending_writes();
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
     {
-        let src = project_src_dir(&projects_root(), &project.id);
+        let src = generated::checked_source(&projects_root(), project)?;
+        if crate::studio::apps::app_is_open(&project.app_id) {
+            return Err("Close the installed app on Home before replacing it.".into());
+        }
         let result = crate::host_tools::studio_bundles::install_creator_dir(&src)?;
         let app_id = result["id"]
             .as_str()
@@ -891,12 +954,22 @@ pub fn export_share_pack_at(root: &Path, project: &mut StudioProject) -> Result<
     if !report.all_passed {
         return Err("Fix pre-flight checks before exporting a share pack.".to_string());
     }
-    let src = project_src_dir(root, &project.id);
+    let src = generated::source_dir(root, project);
     let export_dir = project_dir(root, &project.id).join("export");
     std::fs::create_dir_all(&export_dir).map_err(|e| e.to_string())?;
     let slug = project.app_id.trim_start_matches("dev.studio.");
-    let out_path = export_dir.join(format!("{slug}-v{}.octoapp.json", project.semver));
-    let pack = json!({
+    let file = if let Some(key) = &project.generated {
+        format!("{slug}-r{}-{key}.octoapp.json", project.version)
+    } else {
+        format!("{slug}-v{}.octoapp.json", project.semver)
+    };
+    let out_path = export_dir.join(file);
+    let listing = match std::fs::read_to_string(src.join("listing.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut pack = json!({
         "format": "octosense-creator-pack/v1",
         "kind": "creator_preview",
         "app_id": project.app_id,
@@ -905,10 +978,13 @@ pub fn export_share_pack_at(root: &Path, project: &mut StudioProject) -> Result<
         "ux_score": project.ux_score,
         "sha256": report.bundle_hash,
         "permissions": report.permissions_summary,
-        "manifest": std::fs::read_to_string(src.join("manifest.json")).unwrap_or_default(),
-        "listing": std::fs::read_to_string(src.join("listing.json")).unwrap_or_default(),
-        "main_splash": std::fs::read_to_string(src.join("main.splash")).unwrap_or_default(),
+        "manifest": std::fs::read_to_string(src.join("manifest.json")).map_err(|e| e.to_string())?,
+        "listing": listing,
+        "main_splash": std::fs::read_to_string(src.join("main.splash")).map_err(|e| e.to_string())?,
     });
+    if has_generated(project) {
+        generated::include_files(&src, &mut pack)?;
+    }
     std::fs::write(
         &out_path,
         serde_json::to_string_pretty(&pack).map_err(|e| e.to_string())?,
@@ -936,7 +1012,6 @@ pub fn prepare_apphub_submission_at(
     if !report.all_passed {
         return Err("Complete all pre-flight checks (>= 95/100 UX & valid bundle) before publishing.".to_string());
     }
-    let src = project_src_dir(root, &project.id);
     let pub_dir = project_dir(root, &project.id).join("publish");
     std::fs::create_dir_all(&pub_dir).map_err(|e| e.to_string())?;
     let listing = generate_listing(
@@ -947,7 +1022,7 @@ pub fn prepare_apphub_submission_at(
         &project.semver,
     );
     std::fs::write(
-        src.join("listing.json"),
+        pub_dir.join("listing.json"),
         serde_json::to_string_pretty(&listing).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
@@ -1023,22 +1098,10 @@ pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) ->
     }
     check_ai_build()?;
     flush_pending_writes();
-    save_snapshot_at(&projects_root(), project)
-        .map_err(|_| "Could not save a rollback copy. Check storage.")?;
-    let mut next = project.clone();
-    next.version = next.version.saturating_add(1);
-    next.stage = ProjectStage::Develop;
-    next.updated_at = now_secs();
-    next.last_status = "See Assistant for the build result".into();
-    save_project(&next).map_err(|_| "Could not save this project. Check storage.")?;
-    *project = next;
-
-    // A stable, single path component per project. Titles can contain
-    // newlines and two different drafts can have the same manifest ID.
-    let digest = format!("{:x}", Sha256::digest(project.id.as_bytes()));
-    let folder = format!("studio-{}", &digest[..16]);
+    let route = generated::begin(&projects_root(), project)
+        .map_err(|_| "Could not save this project. Check storage.")?;
     let style = format!("{} ({})", project.style.title(), project.style.prompt_hint());
-    Ok(crate::system_chat::queue_studio_preview(trimmed, folder, project.app_id.clone(), style))
+    Ok(generated::dispatch(route, trimmed, style))
 }
 
 fn infer_title_from_idea(idea: &str) -> String {
