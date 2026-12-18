@@ -148,6 +148,28 @@ in the manifest when you store anything. Keep state as one JSON file:
 `fs.write("state.json", state.to_json())` and
 `fs.read("state.json").parse_json()`.
 
+The body builds the initial widgets **before** a deferred load runs. Assigning
+to a variable leaves an existing label at its initial text. Call the same
+refresh function after loading and after each edit, including reset.
+
+```splash
+let count = 0
+fn refresh(){ ui.total.set_text("" + count) }
+fn load(){
+    if fs.exists("state.json") {
+        let saved = fs.read("state.json").parse_json()
+        if saved != nil && saved.count != nil { count = saved.count }
+    }
+    refresh()
+}
+start_timeout(0.05, || load())
+View{ total := Label{text: "" + count} }
+```
+
+For a dynamic list, refresh its owning view with `ui.list.render()` when it
+has its own `on_render`. Test reopening with a saved count of 7. The display
+should show 7 before input, then 8 on one increment and 0 after reset.
+
 ## Data and strings
 
 | | Available | Notes |

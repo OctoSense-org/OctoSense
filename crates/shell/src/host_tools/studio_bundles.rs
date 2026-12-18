@@ -104,7 +104,20 @@ fn valid_id(id: &str) -> Result<(), String> {
     crate::apps::check_script_app_id(id)
 }
 
+/// Only agent-authored workspace submissions can be repaired in place. Keep
+/// opening saved projects and installed receipts independent of authoring advice.
 pub fn stage(
+    scope: &Workspace,
+    relative: &str,
+    owner: Owner,
+    tag: DevTag,
+) -> Result<Arc<Bundle>, String> {
+    let bundle = stage_snapshot(scope, relative, owner, tag)?;
+    lint_deferred_restore(&bundle.source)?;
+    Ok(bundle)
+}
+
+fn stage_snapshot(
     scope: &Workspace,
     relative: &str,
     owner: Owner,
@@ -230,11 +243,7 @@ fn admit_snapshot(
     })
 }
 
-/// Fast static pre-eval lint on `main.splash` so common non-Splash syntax
-/// mistakes and GLSL shader-variable errors fail immediately at
-/// `studio.bundle_check` with an actionable error instead of rendering an
-/// empty screen or failing fragment shader compilation at preview time.
-fn lint_splash_source(source: &str, check_render_targets: bool) -> Result<(), String> {
+fn scrub_splash(source: &str) -> Result<String, String> {
     // Strip comments and string literal contents while preserving newlines and
     // punctuation so line numbers and brace depth remain exact.
     let mut code = String::with_capacity(source.len());
@@ -323,6 +332,15 @@ fn lint_splash_source(source: &str, check_render_targets: bool) -> Result<(), St
         ));
     }
 
+    Ok(code)
+}
+
+/// Fast static pre-eval lint on `main.splash` so common non-Splash syntax
+/// mistakes and GLSL shader-variable errors fail immediately at
+/// `studio.bundle_check` with an actionable error instead of rendering an
+/// empty screen or failing fragment shader compilation at preview time.
+fn lint_splash_source(source: &str, check_render_targets: bool) -> Result<(), String> {
+    let code = scrub_splash(source)?;
     // Reject obvious SwiftUI / JS / HTML hallucinations before GPU eval.
     for (idx, raw_line) in code.lines().enumerate() {
         let trimmed = raw_line.trim_start();
@@ -391,15 +409,7 @@ fn lint_splash_source(source: &str, check_render_targets: bool) -> Result<(), St
     Ok(())
 }
 
-/// View.render forwards to that view's own on_render. Calling it on a
-/// static parent aborts the handler even if a child has an on_render.
-/// Use only the simple forms in the Studio reference, on scrubbed source.
-fn lint_render_targets(mut code: &str) -> Result<(), String> {
-    use std::collections::{HashMap, HashSet};
-
-    if !code.contains("render") {
-        return Ok(());
-    }
+fn splash_tokens(mut code: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     while let Some(first) = code.trim_start().chars().next() {
         code = code.trim_start();
@@ -409,6 +419,103 @@ fn lint_render_targets(mut code: &str) -> Result<(), String> {
         code = rest;
     }
 
+    tokens
+}
+
+/// Recognize only a single direct start_timeout(delay, || load()) callback.
+fn deferred_loader<'a>(tokens: &'a [&'a str]) -> Option<(&'a str, &'a [&'a str])> {
+    let mut timers = tokens.iter().enumerate().filter(|(_, t)| **t == "start_timeout");
+    let (i, _) = timers.next()?;
+    if timers.next().is_some() {
+        return None;
+    }
+    let comma = tokens[i..].iter().position(|t| matches!(*t, "," | ")"))?;
+    let [",", "|", "|", load, "(", ")", ")", ..] = &tokens[i + comma..] else {
+        return None;
+    };
+    let start = tokens.windows(5).position(|w| w == ["fn", load, "(", ")", "{"])?;
+    let body = &tokens[start + 5..];
+    let mut depth = 1;
+    let end = body.iter().position(|t| {
+        match *t {
+            "{" => depth += 1,
+            "}" => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })?;
+    Some((load, &body[..end]))
+}
+
+/// A named label's initial text is evaluated before a deferred load. Catch the
+/// simple generated pattern where a timer only restores JSON fields and a
+/// separate handler already has the setter needed to show the restored value.
+/// Leave indirect callbacks, helper calls and other UI updates to the runtime.
+fn lint_deferred_restore(source: &str) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+
+    if !source.contains("parse_json") || !source.contains("set_text") {
+        return Ok(());
+    }
+    let code = scrub_splash(source)?;
+    let tokens = splash_tokens(&code);
+    let Some((load, body)) = deferred_loader(&tokens) else { return Ok(()) };
+    if body.contains(&"ui") || body.windows(2).any(|w| {
+        w[1] == "(" && !matches!(w[0], "exists" | "read" | "parse_json")
+    }) {
+        return Ok(());
+    }
+    let Some(saved) = body.windows(14).find_map(|w| match w {
+        ["let", name, "=", "fs", ".", "read", "(", "\"", "\"", ")", ".", "parse_json", "(", ")"] => Some(*name),
+        _ => None,
+    }) else { return Ok(()) };
+    let restored: HashSet<_> = body.windows(6).filter_map(|w| match w {
+        [before, var, "=", object, ".", _] if *object == saved && !matches!(*before, "let" | ".") => Some(*var),
+        _ => None,
+    }).collect();
+    if restored.is_empty() {
+        return Ok(());
+    }
+    let mut labels = HashMap::new();
+    let mut setters = Vec::new();
+    for i in 0..tokens.len() {
+        match &tokens[i..] {
+            ["let" | "fn", "ui" | "Label", ..] => return Ok(()),
+            [id, ":", "=", rest @ ..] => {
+                // A shadowed label ID cannot be resolved statically.
+                let binding = match rest {
+                    ["Label", "{", "text", ":", "\"", "\"", "+", var, ..] => Some(*var),
+                    _ => None,
+                };
+                labels.entry(*id).and_modify(|v| *v = None).or_insert(binding);
+            }
+            ["ui", ".", id, ".", "set_text", "(", "\"", "\"", "+", var, ")", ..]
+                if !tokens[..i].ends_with(&["."]) => setters.push((*id, *var)),
+            _ => {}
+        }
+    }
+    for (id, variable) in setters {
+        if restored.contains(variable) && labels.get(id) == Some(&Some(variable)) {
+            return Err(format!(
+                "main.splash: {load}() restores {variable} after {id} was created. \
+                 Refresh the label at the end of {load}() with ui.{id}.set_text(\"\" + {variable}) \
+                 or call the same refresh helper as your button handlers."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// View.render forwards to that view's own on_render. Calling it on a
+/// static parent aborts the handler even if a child has an on_render.
+/// Use only the simple forms in the Studio reference, on scrubbed source.
+fn lint_render_targets(code: &str) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+
+    if !code.contains("render") {
+        return Ok(());
+    }
+    let tokens = splash_tokens(code);
     let mut views = HashMap::new();
     let mut parents = Vec::new();
     let mut handlers = HashSet::new();
@@ -785,11 +892,11 @@ pub(crate) fn copy_creator_files(src_dir: &Path, dst_dir: &Path) -> Result<(), S
 
 fn stage_project(src_dir: &Path, owner: Owner, tag: DevTag) -> Result<Arc<Bundle>, String> {
     let (scope, name) = project_folder(src_dir)?;
-    stage(&scope, name, owner, tag)
+    stage_snapshot(&scope, name, owner, tag)
 }
 
-/// Validate a creator project source directory using the exact Studio admission
-/// and Splash lint pipeline without retaining the staged copy.
+/// Validate a saved creator project without retaining the staged copy or
+/// asking the authoring agent to change its source.
 pub fn check_creator_dir(src_dir: &Path) -> Result<Value, String> {
     Ok(stage_project(src_dir, creator_owner(), creator_tag())?.summary())
 }
@@ -1572,6 +1679,99 @@ mod tests {
             "View{panel := View{} ButtonFlat{on_click: || ui.panel.set_text(\"ok\")}}",
         ] {
             lint_splash_source(source, true).unwrap_or_else(|e| panic!("{source}: {e}"));
+        }
+    }
+
+    const COUNTER: &str = r#"
+let count = 0
+fn load() {
+    if fs.exists("state.json") {
+        let saved = fs.read("state.json").parse_json()
+        if saved != nil && saved.count != nil { count = saved.count }
+    }
+    ui.total.set_text("" + count)
+}
+fn update() {
+    fs.write("state.json", {count: count}.to_json())
+    ui.total.set_text("" + count)
+}
+fn increment() { count += 1; update() }
+fn reset_count() { count = 0; update() }
+start_timeout(0.05, || load())
+View{
+    total := Label{text: "" + count}
+    ButtonFlat{text: "Add one" on_click: || increment()}
+    ButtonFlat{text: "Reset" on_click: || reset_count()}
+}
+"#;
+
+    #[test]
+    fn deferred_restore_requires_refreshing_the_bound_label() {
+        let stale = COUNTER.replacen("ui.total.set_text(\"\" + count)", "/* ui.total.render() */", 1);
+        let renamed = stale.replace("load", "restore").replace("total", "display").replace("count", "score");
+        for (script, loader, id, state) in [
+            (stale, "load", "total", "count"),
+            (renamed, "restore", "display", "score"),
+        ] {
+            let error = lint_deferred_restore(&script).expect_err("restored value would be invisible");
+            assert!(error.contains(loader) && error.contains(&format!("ui.{id}.set_text"))
+                && error.contains(state), "{error}");
+            // An old project or an installed receipt remains accessible for repair.
+            lint_splash_source(&script, true).unwrap();
+            lint_splash_source(&script, false).unwrap();
+        }
+    }
+
+    #[test]
+    fn deferred_restore_leaves_helpers_and_unrelated_state_alone() {
+        let stale = COUNTER.replacen("ui.total.set_text(\"\" + count)", "", 1);
+        for valid in [
+            COUNTER.to_owned(),
+            COUNTER.replacen("ui.total.set_text(\"\" + count)", "update()", 1),
+            stale.replace("|| load()", "|| { load(); update() }"),
+            stale.replace("count = saved.count", "let other = saved.count"),
+            stale.replace("count = saved.count", "let count = saved.count"),
+            stale.replace("count = saved.count", "other.count = saved.count"),
+            stale.replace("total := Label", "total := Label{text: \"Duplicate\"} total := Label"),
+            stale.replace("start_timeout(0.05, || load())", "start_timeout(0.05, || load())\nstart_timeout(0.10, || update())"),
+            stale.replace("total := Label", "total := TextInput"),
+            stale.replace("start_timeout(0.05, || load())", "// start_timeout(0.05, || load())"),
+            include_str!("studio_skill/template/main.splash").to_owned(),
+        ] {
+            lint_deferred_restore(&valid).unwrap_or_else(|e| panic!("{valid}: {e}"));
+        }
+    }
+
+    #[test]
+    fn deferred_restore_updates_the_label_before_the_first_action() {
+        use makepad_widgets::{makepad_platform::makepad_script_std::handle_script_tasks, *};
+        let jail = crate::app_storage::tests::Scratch::new("studio-restored-label");
+        let state = jail.0.join("state.json");
+        std::fs::write(&state, r#"{"count":7}"#).unwrap();
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let root = cx.with_vm(|vm| {
+            makepad_widgets::script_mod(vm);
+            let value = script_eval!(vm, { use mod.widgets.* View { card := Splash{} } });
+            WidgetRef::script_from_value(vm, value)
+        });
+        widget_tree::set_ui_root(&mut cx, &root);
+        let card = root.splash(&cx, ids!(card));
+        card.set_sandbox_dir(&mut cx, Some(jail.0.clone()));
+        card.set_text(&mut cx, COUNTER);
+        let label = root.label(&cx, ids!(total));
+        assert_eq!(label.text(), "0");
+        // Dispatch the actual deferred load without a wall-clock wait or a GPU.
+        let timer = cx.script_data.timers.timers.pop().unwrap();
+        let hooks = cx.script_data.timers.dispatch_hooks.clone();
+        assert!(hooks.iter().any(|hook| hook(&mut cx, &timer, ScriptValue::NIL)));
+        handle_script_tasks(&mut cx);
+        assert_eq!(label.text(), "7");
+        for (action, expected) in [(id!(increment), "8"), (id!(reset_count), "0")] {
+            assert!(card.call_script_fn(&mut cx, action, &[]));
+            handle_script_tasks(&mut cx);
+            assert_eq!(label.text(), expected);
+            let stored: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            assert_eq!(stored["count"].to_string(), expected);
         }
     }
 
