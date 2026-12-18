@@ -57,6 +57,14 @@ impl ProjectStage {
 }
 
 impl StudioProject {
+    /// An empty refinement still has a saved app behind it.
+    pub(super) fn is_blank_draft(&self) -> bool {
+        self.idea.trim().is_empty()
+            && self.template_id.is_none()
+            && !has_generated(self)
+            && !self.is_published()
+    }
+
     /// True when the app is published to App Hub, installed to Home, or in Live stage.
     pub fn is_published(&self) -> bool {
         self.stage == ProjectStage::Live || self.published_to_hub || self.installed
@@ -669,12 +677,7 @@ pub fn create_from_template_at(root: &Path, template_id: &str) -> Result<StudioP
 }
 
 pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
-    let trimmed = idea.trim();
-    let idea_text = if trimmed.is_empty() {
-        TEMPLATES[0].starter_idea.to_string()
-    } else {
-        trimmed.to_string()
-    };
+    let idea_text = idea.trim().to_string();
     let title = infer_title_from_idea(&idea_text);
     let ts = now_secs();
     let app_id = format!("{}-{}", slugify_app_id(&title), &uuid::Uuid::new_v4().simple().to_string()[..12]);
@@ -706,6 +709,20 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
         generated: None,
         request: None,
     }
+}
+
+/// Keep the draft's identity stable when the user replaces the initial idea.
+pub fn finish_idea(project: &mut StudioProject) {
+    project.idea = project.idea.trim().to_string();
+    if project.template_id.is_none() && project.version == 1 && !project.installed {
+        // The fallback Splash embeds this title in both a line comment and a
+        // quoted label. Keep line breaks and escapes in the prompt only.
+        let title_input = project.idea.replace(|c: char| c.is_control() || c == '\\', " ");
+        project.title = extract_title_from_template_prompt(&title_input, "My Studio App");
+        project.icon = infer_icon_from_idea(&project.idea);
+        project.category = infer_category_from_idea(&project.idea).to_string();
+    }
+    project.updated_at = now_secs();
 }
 
 /// Zero-blocking idea creation for UI taps: builds in memory and persists asynchronously.
@@ -1183,6 +1200,42 @@ fn infer_category_from_idea(idea: &str) -> &'static str {
 mod tests {
     use super::super::templates::styles_for_template;
     use super::*;
+
+    #[test]
+    fn blank_ideas_stay_empty_and_distinct_from_templates() {
+        let first = build_from_idea("", StylePreset::LiquidOrb);
+        let second = build_from_idea("  \n", StylePreset::LiquidOrb);
+        assert_eq!(first.idea, "");
+        assert_eq!(second.idea, "");
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.app_id, second.app_id);
+        assert_eq!(build_from_template("wanderatlas").idea, find_template("wanderatlas").unwrap().starter_idea);
+    }
+
+    #[test]
+    fn blank_ideas_keep_their_random_workspace_after_editing() {
+        let mut project = build_from_idea("", StylePreset::LiquidOrb);
+        let (id, app_id) = (project.id.clone(), project.app_id.clone());
+        let suffix = app_id.rsplit_once('-').unwrap().1;
+        assert_eq!(suffix.len(), 12);
+        assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+
+        project.idea = "Make a counter".into();
+        finish_idea(&mut project);
+        assert_eq!(project.id, id);
+        assert_eq!(project.app_id, app_id);
+        assert_eq!(project.title, "Counter");
+    }
+
+    #[test]
+    fn multiline_idea_stays_intact_with_a_single_line_splash_title() {
+        let mut project = build_from_idea("", StylePreset::LiquidOrb);
+        let prompt = "喝水\n每天提醒\\";
+        project.idea = prompt.into();
+        finish_idea(&mut project);
+        assert_eq!(project.idea, prompt);
+        assert_eq!(project.title, "喝水 每天提醒");
+    }
 
     #[test]
     fn build_requires_tools_grant_and_model_and_never_answers_another_question() {

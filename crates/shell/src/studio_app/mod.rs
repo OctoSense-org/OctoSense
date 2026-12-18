@@ -606,6 +606,7 @@ enum HitAction {
     SelectStyle(StylePreset),
     SelectVariant(&'static str),
     FocusIdeaInput,
+    ClearIdea,
     FinishIdeaEdit,
     IdeaSpeak,
     IdeaStopVoice,
@@ -754,8 +755,6 @@ pub struct StudioAppView {
     projects: Vec<StudioProject>,
     #[rust]
     builds: BuildRequests,
-    #[rust]
-    idea_draft: String,
     #[rust]
     idea_style: StylePreset,
     #[rust]
@@ -1266,23 +1265,24 @@ impl StudioAppView {
                             canvas,
                         );
                         let cta_r = rect(left, cta_y, content_w, 54.0);
-                        self.draw_grad_pill(
-                            cx,
-                            cta_r,
-                            27.0,
-                            rgb(0x0E, 0xA5, 0xE9),
-                            rgb(0x25, 0x63, 0xEB),
-                        );
+                        let ready = !project.idea.trim().is_empty();
+                        if ready {
+                            self.draw_grad_pill(cx, cta_r, 27.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
+                        } else {
+                            self.d.rounded(cx, cta_r, 27.0, rgb(0xE2, 0xE8, 0xF0));
+                        }
+                        // Consume taps over scrolled style cards even while disabled.
+                        // The action guard focuses the empty field without dispatching.
+                        self.push_hit(cta_r, HitAction::BuildFromIdea);
                         self.d.label(
                             cx,
                             cta_r,
                             true,
                             16.0,
-                            rgb(0xFF, 0xFF, 0xFF),
+                            if ready { rgb(0xFF, 0xFF, 0xFF) } else { rgb(0x47, 0x55, 0x69) },
                             HAlign::Center,
                             if store::has_generated(&project) { "Build changes  ›" } else { "Build This App  \u{2192}" },
                         );
-                        self.push_hit(cta_r, HitAction::BuildFromIdea);
                     }
                     ProjectStage::Idea => {}
                     ProjectStage::Develop => {
@@ -2072,13 +2072,20 @@ impl StudioAppView {
         t: f32,
         tok: &ShellTokens,
     ) -> f64 {
-        if let Some(first) = self.projects.first().cloned() {
-            return self.draw_publishing_screen(cx, &first, x, y, w, t, tok);
+        if let Some(idx) = self.publish_index() {
+            let project = self.projects[idx].clone();
+            return self.draw_publishing_screen(cx, &project, x, y, w, t, tok);
         }
         let ink = rgb(0x0F, 0x17, 0x2A);
         self.d.label(cx, rect(x, y, w, 36.0), true, 24.0, ink, HAlign::Left, "Publish to App Hub");
         y += 50.0;
-        self.d.label(cx, rect(x, y, w, 24.0), false, 14.0, rgb(0x64, 0x74, 0x8B), HAlign::Left, "Create an app first to run Pre-Flight checks and publish.");
+        if let Some(draft) = self.projects.first() {
+            let edit = rect(x, y, w, 44.0);
+            self.d.label(cx, edit, true, 14.0, rgb(0x02, 0x84, 0xC7), HAlign::Left, "Enter an idea to continue  ›");
+            self.push_hit(edit, HitAction::OpenProject(draft.id.clone()));
+        } else {
+            self.d.label(cx, rect(x, y, w, 24.0), false, 14.0, rgb(0x64, 0x74, 0x8B), HAlign::Left, "Create an app first to run Pre-Flight checks and publish.");
+        }
         y + 40.0
     }
 
@@ -2169,28 +2176,35 @@ impl StudioAppView {
                 | VoiceSnapshot::Transcribing { target: VoiceTarget::StudioIdea }
         );
 
-        // Left animated voice badge
-        let orb_r = rect(x + 14.0, y + 26.0, 56.0, 56.0);
-        let ring_bg = if idea_voice_recording {
-            rgb(0xFE, 0xE2, 0xE2)
+        if self.editing_idea && !project.idea.is_empty() {
+            let clear_r = rect(x + 12.0, y + 34.0, 58.0, 40.0);
+            self.d.rounded(cx, clear_r, 20.0, rgb(0xE0, 0xF2, 0xFE));
+            self.d.label(cx, clear_r, true, 12.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, "Clear");
+            self.push_hit(clear_r, HitAction::ClearIdea);
         } else {
-            rgb(0xE0, 0xF2, 0xFE)
-        };
-        self.d.rounded(cx, orb_r, 28.0, ring_bg);
-        let wave_level = match &snap {
-            VoiceSnapshot::Recording { level, .. } => (*level).max(0.25),
-            _ => 0.35 + (t * 2.5).sin().abs() * 0.25,
-        };
-        let bar_color = if idea_voice_recording {
-            rgb(0xEF, 0x44, 0x44)
-        } else {
-            rgb(0x02, 0x84, 0xC7)
-        };
-        let weights = [0.45f32, 0.85, 1.0, 0.78, 0.45];
-        for (i, w_s) in weights.iter().enumerate() {
-            let bh = (8.0 + wave_level * *w_s * 24.0) as f64;
-            let bx = orb_r.pos.x + 12.0 + (i as f64) * 7.0;
-            self.d.rounded(cx, rect(bx, orb_r.pos.y + (56.0 - bh) * 0.5, 4.0, bh), 2.0, bar_color);
+            // Left animated voice badge
+            let orb_r = rect(x + 14.0, y + 26.0, 56.0, 56.0);
+            let ring_bg = if idea_voice_recording {
+                rgb(0xFE, 0xE2, 0xE2)
+            } else {
+                rgb(0xE0, 0xF2, 0xFE)
+            };
+            self.d.rounded(cx, orb_r, 28.0, ring_bg);
+            let wave_level = match &snap {
+                VoiceSnapshot::Recording { level, .. } => (*level).max(0.25),
+                _ => 0.35 + (t * 2.5).sin().abs() * 0.25,
+            };
+            let bar_color = if idea_voice_recording {
+                rgb(0xEF, 0x44, 0x44)
+            } else {
+                rgb(0x02, 0x84, 0xC7)
+            };
+            let weights = [0.45f32, 0.85, 1.0, 0.78, 0.45];
+            for (i, w_s) in weights.iter().enumerate() {
+                let bh = (8.0 + wave_level * *w_s * 24.0) as f64;
+                let bx = orb_r.pos.x + 12.0 + (i as f64) * 7.0;
+                self.d.rounded(cx, rect(bx, orb_r.pos.y + (56.0 - bh) * 0.5, 4.0, bh), 2.0, bar_color);
+            }
         }
 
         // Mic re-record / Done button on right
@@ -2233,27 +2247,23 @@ impl StudioAppView {
         };
         self.d.label(cx, rect(tx, y + 14.0, tw, 16.0), true, 10.5, muted, HAlign::Left, eyebrow);
 
-        let display_idea = if !self.idea_draft.is_empty() {
-            if self.editing_idea {
-                format!("{}|", self.idea_draft)
-            } else {
-                self.idea_draft.clone()
-            }
+        let font_px = 13.5;
+        let scaled = font_px * self.d.text_scale();
+        let line_rect = |row: usize| rect(tx, y + 36.0 + (row as f64) * 20.0, tw, 20.0);
+        if project.idea.is_empty() && !self.editing_idea {
+            self.d.label_elided(cx, line_rect(0), false, font_px, muted, HAlign::Left, "Describe your app…");
         } else {
-            project.idea.clone()
-        };
-        // Split cleanly into 3 readable lines inside the card.
-        let lines = wrap_lines(&display_idea, 30, 3);
-        for (li, line) in lines.iter().enumerate() {
-            self.d.label_elided(
-                cx,
-                rect(tx, y + 36.0 + (li as f64) * 20.0, tw, 20.0),
-                false,
-                13.5,
-                ink,
-                HAlign::Left,
-                line,
-            );
+            let lines = self.d.wrap_input(cx, scaled, &project.idea, tw - 4.0);
+            let visible = visible_idea_lines(&lines, self.editing_idea);
+            for (row, line) in visible.iter().enumerate() {
+                self.d.label_elided(cx, line_rect(row), false, font_px, ink, HAlign::Left, line.trim_end());
+            }
+            if self.editing_idea {
+                let last = visible.last().map(String::as_str).unwrap_or("");
+                let dx = self.d.measure(cx, false, scaled, last).min(tw - 2.0);
+                let last_r = line_rect(visible.len().saturating_sub(1));
+                self.d.solid(cx, rect(tx + dx, last_r.pos.y + 2.0, 1.5, 16.0), blue);
+            }
         }
         self.push_hit(rect(tx, y + 10.0, tw, idea_h - 20.0), HitAction::FocusIdeaInput);
 
@@ -4771,7 +4781,48 @@ impl StudioAppView {
         }
     }
 
+    fn focus_idea(&mut self, cx: &mut Cx) {
+        self.editing_idea = true;
+        // A new tap must reclaim focus after a system keyboard dismissal.
+        cx.set_key_focus(self.area);
+        cx.show_text_ime(self.area, dvec2(40.0, 200.0));
+        cx.redraw_area(self.area);
+    }
+
+    fn publish_index(&self) -> Option<usize> {
+        let idx = match &self.screen {
+            Screen::Workspace { project_id } => self.projects.iter().position(|p| p.id == *project_id),
+            Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
+            _ => None,
+        }?;
+        (!self.projects[idx].is_blank_draft()).then_some(idx)
+    }
+
+    fn needs_idea(&self, action: &HitAction) -> bool {
+        match action {
+            HitAction::BuildFromIdea => self.current_project().is_some_and(|p| p.idea.trim().is_empty()),
+            HitAction::SetStage(ProjectStage::Develop | ProjectStage::Publish | ProjectStage::Live) => {
+                self.current_project().is_some_and(StudioProject::is_blank_draft)
+            }
+            _ => false,
+        }
+    }
+
+    fn guard_empty_idea(&mut self, cx: &mut Cx, action: &HitAction, voice_busy: bool) -> bool {
+        if !self.needs_idea(action) {
+            return false;
+        }
+        // Entering edit mode would replace the recording or transcription controls.
+        if !voice_busy {
+            self.focus_idea(cx);
+        }
+        true
+    }
+
     fn execute_action(&mut self, cx: &mut Cx, action: HitAction) {
+        if self.guard_empty_idea(cx, &action, voice_input::is_busy_for(&VoiceTarget::StudioIdea)) {
+            return;
+        }
         match action {
             HitAction::Tab(tab) => {
                 self.editing_idea = false;
@@ -4789,7 +4840,6 @@ impl StudioAppView {
                 self.reset_scroll();
             }
             HitAction::HeroSpeak => {
-                self.idea_draft.clear();
                 self.idea_style = StylePreset::LiquidOrb;
                 let proj = store::create_from_idea_fast("", StylePreset::LiquidOrb);
                 let id = proj.id.clone();
@@ -4801,7 +4851,6 @@ impl StudioAppView {
                 self.ensure_motion_frame(cx);
             }
             HitAction::HeroTypeIdea => {
-                self.idea_draft.clear();
                 self.idea_style = StylePreset::LiquidOrb;
                 let proj = store::create_from_idea_fast("", StylePreset::LiquidOrb);
                 let id = proj.id.clone();
@@ -4836,7 +4885,6 @@ impl StudioAppView {
                         store::create_from_template_custom_fast(template_id, style_variant, None);
                     let id = proj.id.clone();
                     let title = proj.title.clone();
-                    self.idea_draft = proj.idea.clone();
                     self.idea_style = proj.style;
                     self.projects.insert(0, proj);
                     self.screen = Screen::Workspace { project_id: id };
@@ -4875,7 +4923,6 @@ impl StudioAppView {
                     if store::has_generated(p) || store::pending_generated(p).is_some() {
                         p.stage = ProjectStage::Develop;
                     }
-                    self.idea_draft = p.idea.clone();
                     self.idea_style = p.style;
                     self.preview_step = 0;
                     self.preview_tab = 0;
@@ -4949,28 +4996,22 @@ impl StudioAppView {
                     self.show_toast(cx, format!("Switched UX style: {msg}"), false);
                 }
             }
-            HitAction::FocusIdeaInput => {
-                if self.idea_draft.is_empty() {
-                    if let Some(p) = self.current_project() {
-                        self.idea_draft = p.idea.clone();
-                    }
+            HitAction::ClearIdea => {
+                self.invalidate_build();
+                if let Some(project) = self.current_project_mut() {
+                    project.idea.clear();
                 }
-                self.editing_idea = true;
-                // A new tap must reclaim focus after a system keyboard dismissal.
-                cx.set_key_focus(self.area);
-                cx.show_text_ime(self.area, dvec2(40.0, 200.0));
+                self.focus_idea(cx);
             }
+            HitAction::FocusIdeaInput => self.focus_idea(cx),
             HitAction::FinishIdeaEdit => {
                 self.editing_idea = false;
                 cx.hide_text_ime();
-                let draft = self.idea_draft.trim().to_string();
-                if !draft.is_empty() {
-                    self.set_idea(&draft);
-                    if let Some(p) = self.current_project_mut() {
-                        store::write_project_files_async(p.clone());
-                    }
-                    self.invalidate_caches();
+                if let Some(project) = self.current_project_mut() {
+                    store::finish_idea(project);
+                    store::write_project_files_async(project.clone());
                 }
+                self.invalidate_caches();
             }
             HitAction::IdeaSpeak => {
                 self.editing_idea = false;
@@ -4988,16 +5029,13 @@ impl StudioAppView {
             HitAction::BuildFromIdea => {
                 self.editing_idea = false;
                 cx.hide_text_ime();
-                let draft = self.idea_draft.trim().to_string();
                 let style = self.idea_style;
                 let mut request = None;
-                if !draft.is_empty() {
-                    self.set_idea(&draft);
-                }
                 if self.current_project().is_some_and(|p| p.style != style) {
                     self.invalidate_build();
                 }
                 if let Some(p) = self.current_project_mut() {
+                    store::finish_idea(p);
                     p.style = style;
                     p.stage = ProjectStage::Develop;
                     store::write_project_files_async(p.clone());
@@ -5035,9 +5073,8 @@ impl StudioAppView {
                 };
                 match result {
                     Ok(message) => {
-                        let (id, draft, style) = (p.id.clone(), p.idea.clone(), p.style);
+                        let (id, style) = (p.id.clone(), p.style);
                         self.builds.remove(&id);
-                        self.idea_draft = draft;
                         self.idea_style = style;
                         self.invalidate_caches();
                         self.reset_scroll();
@@ -5227,14 +5264,7 @@ impl StudioAppView {
                 store::request_shell_action(ShellAction::ShowPreview(instance));
             }
             HitAction::InstallToHome => {
-                let target_idx = match &self.screen {
-                    Screen::Workspace { project_id } => {
-                        self.projects.iter().position(|p| p.id == *project_id)
-                    }
-                    Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
-                    _ => None,
-                };
-                if let Some(idx) = target_idx {
+                if let Some(idx) = self.publish_index() {
                     match store::install_to_home(&mut self.projects[idx]) {
                         Ok(app_id) => {
                             let name = self.projects[idx].title.clone();
@@ -5246,14 +5276,7 @@ impl StudioAppView {
                 }
             }
             HitAction::ShareQrPack => {
-                let target_idx = match &self.screen {
-                    Screen::Workspace { project_id } => {
-                        self.projects.iter().position(|p| p.id == *project_id)
-                    }
-                    Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
-                    _ => None,
-                };
-                if let Some(idx) = target_idx {
+                if let Some(idx) = self.publish_index() {
                     match store::export_share_pack(&mut self.projects[idx]) {
                         Ok(path) => {
                             let name = path
@@ -5267,14 +5290,7 @@ impl StudioAppView {
                 }
             }
             HitAction::PublishToAppHub => {
-                let target_idx = match &self.screen {
-                    Screen::Workspace { project_id } => {
-                        self.projects.iter().position(|p| p.id == *project_id)
-                    }
-                    Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
-                    _ => None,
-                };
-                if let Some(idx) = target_idx {
+                if let Some(idx) = self.publish_index() {
                     match store::prepare_apphub_submission(&mut self.projects[idx]) {
                         Ok(_) => {
                             let title = self.projects[idx].title.clone();
@@ -5343,6 +5359,15 @@ impl StudioAppView {
     }
 }
 
+// The idea card fits three rows. While typing, keep the caret and latest edits visible.
+fn visible_idea_lines(lines: &[String], editing: bool) -> &[String] {
+    if editing {
+        &lines[lines.len().saturating_sub(3)..]
+    } else {
+        &lines[..lines.len().min(3)]
+    }
+}
+
 fn wrap_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
@@ -5399,7 +5424,6 @@ impl Widget for StudioAppView {
         if let Some((target, text)) = voice_input::take_studio_transcript() {
             match target {
                 VoiceTarget::StudioIdea => {
-                    self.idea_draft = text.clone();
                     self.set_idea(&text);
                     if let Some(p) = self.current_project_mut() {
                         if !store::has_generated(p) {
@@ -5422,7 +5446,6 @@ impl Widget for StudioAppView {
                         Some(&text),
                     );
                     let id = proj.id.clone();
-                    self.idea_draft = proj.idea.clone();
                     self.idea_style = proj.style;
                     let prompt = format!(
                         "Build a new app \"{}\" from the {} template based on user request: {}",
@@ -5625,30 +5648,22 @@ impl Widget for StudioAppView {
             }
             Event::TextInput(ti) if self.editing_idea => {
                 if !ti.input.is_empty() {
-                    self.idea_draft.push_str(&ti.input);
-                    let draft = self.idea_draft.clone();
-                    self.set_idea(&draft);
+                    self.invalidate_build();
+                    if let Some(p) = self.current_project_mut() {
+                        p.idea.push_str(&ti.input);
+                    }
                     cx.redraw_area(self.area);
                 }
             }
             Event::KeyDown(ke) if self.editing_idea => match ke.key_code {
                 KeyCode::Backspace => {
-                    self.idea_draft.pop();
-                    let draft = self.idea_draft.clone();
-                    self.set_idea(&draft);
-                    cx.redraw_area(self.area);
-                }
-                KeyCode::ReturnKey => {
-                    self.editing_idea = false;
-                    cx.hide_text_ime();
-                    let draft = self.idea_draft.clone();
-                    self.set_idea(&draft);
+                    self.invalidate_build();
                     if let Some(p) = self.current_project_mut() {
-                        store::write_project_files_async(p.clone());
+                        p.idea.pop();
                     }
-                    self.invalidate_caches();
                     cx.redraw_area(self.area);
                 }
+                KeyCode::ReturnKey => self.execute_action(cx, HitAction::FinishIdeaEdit),
                 KeyCode::Escape => {
                     self.editing_idea = false;
                     cx.hide_text_ime();
@@ -5861,6 +5876,96 @@ mod tests {
             view.motion_frame.is_none() && view.toast_timer.is_empty(),
             "StudioAppView must start completely idle (zero background timers/frames)"
         );
+    }
+
+    #[test]
+    fn cleared_idea_accepts_only_the_replacement_and_cannot_build_empty() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        view.initialized = true;
+        let project = store::build_from_idea(TEMPLATES[0].starter_idea, StylePreset::LiquidOrb);
+        let id = project.id.clone();
+        view.projects.push(project);
+        view.execute_action(&mut cx, HitAction::OpenProject(id));
+        view.execute_action(&mut cx, HitAction::FocusIdeaInput);
+        view.execute_action(&mut cx, HitAction::ClearIdea);
+        assert_eq!(view.current_project().unwrap().idea, "");
+        assert!(cx.hosted_ime_state().visible);
+        view.execute_action(&mut cx, HitAction::FocusIdeaInput);
+        let type_text = |text: &str| Event::TextInput(TextInputEvent {
+            input: text.to_string(),
+            ..Default::default()
+        });
+        view.handle_event(&mut cx, &type_text("水"), &mut Scope::empty());
+        assert_eq!(view.current_project().unwrap().idea, "水");
+        let back = Event::KeyDown(KeyEvent { key_code: KeyCode::Backspace, ..Default::default() });
+        view.handle_event(&mut cx, &back, &mut Scope::empty());
+        assert_eq!(view.current_project().unwrap().idea, "");
+        view.handle_event(&mut cx, &type_text("  "), &mut Scope::empty());
+        view.execute_action(&mut cx, HitAction::BuildFromIdea);
+        view.execute_action(&mut cx, HitAction::SetStage(ProjectStage::Develop));
+        assert_eq!(view.current_project().unwrap().stage, ProjectStage::Idea);
+    }
+
+    #[test]
+    fn empty_build_and_stepper_preserve_the_voice_controls() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        let project = store::build_from_idea("", StylePreset::LiquidOrb);
+        view.screen = Screen::Workspace { project_id: project.id.clone() };
+        view.projects.push(project);
+        // is_busy_for(StudioIdea) covers preparation, recording and transcription.
+        for action in [HitAction::BuildFromIdea, HitAction::SetStage(ProjectStage::Develop)] {
+            assert!(view.guard_empty_idea(&mut cx, &action, true));
+            assert!(!view.editing_idea);
+            assert!(!cx.hosted_ime_state().visible);
+        }
+        assert!(!view.guard_empty_idea(&mut cx, &HitAction::IdeaStopVoice, true));
+        assert!(!view.guard_empty_idea(&mut cx, &HitAction::IdeaCancelVoice, true));
+        assert!(view.guard_empty_idea(&mut cx, &HitAction::BuildFromIdea, false));
+        assert!(cx.hosted_ime_state().visible);
+    }
+
+    #[test]
+    fn long_idea_shows_the_latest_edit_then_previews_the_start() {
+        let lines = ["first", "second", "third", "last"].map(String::from);
+        assert_eq!(visible_idea_lines(&lines, true), &lines[1..]);
+        assert_eq!(visible_idea_lines(&lines, false), &lines[..3]);
+        assert!(visible_idea_lines(&[], true).is_empty());
+    }
+
+    #[test]
+    fn publish_overview_cannot_install_or_export_a_new_blank_draft() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        view.projects.push(store::build_from_idea("", StylePreset::LiquidOrb));
+        view.projects.push(store::build_from_template("habit_grid"));
+        view.screen = Screen::PublishOverview;
+        assert_eq!(view.publish_index(), None);
+        let id = view.projects[1].id.clone();
+        view.execute_action(&mut cx, HitAction::OpenProject(id));
+        assert_eq!(view.publish_index(), Some(1));
+    }
+
+    #[test]
+    fn clearing_a_refinement_blocks_dispatch_but_keeps_the_saved_app_accessible() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        let mut project = store::build_from_idea("Counter", StylePreset::LiquidOrb);
+        project.generated = Some("b".repeat(64));
+        project.version = 2;
+        view.screen = Screen::Workspace { project_id: project.id.clone() };
+        view.projects.push(project);
+        view.execute_action(&mut cx, HitAction::ClearIdea);
+        assert!(view.needs_idea(&HitAction::BuildFromIdea));
+        assert!(!view.needs_idea(&HitAction::SetStage(ProjectStage::Develop)));
+        assert!(!view.needs_idea(&HitAction::SetStage(ProjectStage::Publish)));
+        assert_eq!(view.publish_index(), Some(0));
+        assert!(store::has_generated(view.current_project().unwrap()));
     }
 
     #[test]
