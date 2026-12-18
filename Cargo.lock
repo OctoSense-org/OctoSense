@@ -12505,7 +12505,7 @@ dependencies = [
  "dirs",
  "eyre",
  "image",
- "octos-core 2.1.0",
+ "octos-core",
  "octos-runtime-support",
  "quick-xml 0.37.5",
  "regex",

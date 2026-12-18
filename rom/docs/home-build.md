@@ -244,6 +244,48 @@ the desktop catalog's Cargo binaries. This does not grant Android's Home role,
 replace the HarmonyOS system launcher, or make an Android ROM flashable on a
 Huawei device.
 
+### Unsigned OpenHarmony 7 build
+
+Build the ARM64 Home HAP with Studio before a device or signing profile is
+available. On Apple Silicon, extract the five component archives from the
+[OpenHarmony 7 public SDK](https://repo.huaweicloud.com/harmonyos/os/7.0-Release/)
+into one directory named `26.0.0`. It should contain `native/`, `ets/`,
+`js/`, `previewer/` and `toolchains/`. The following commands use SDK
+26.0.0.38, Node.js 22, npm and a JDK 21 selected by `JAVA_HOME`. Run them
+from the repository root with a fresh tools directory outside the checkout.
+
+```sh
+python3 tools/setup.py
+rustup target add aarch64-unknown-linux-ohos --toolchain nightly
+cargo build --release --manifest-path .sources/makepad/tools/cargo_makepad/Cargo.toml
+tools="$HOME/.local/share/octosense-ohos"
+mkdir -p "$tools"
+printf '%s\n' '@ohos:registry=https://repo.harmonyos.com/npm/' > "$tools/.npmrc"
+npm install --prefix "$tools" --userconfig "$tools/.npmrc" --ignore-scripts \
+  --no-audit --no-fund @ohos/hvigor@6.26.22 @ohos/hvigor-ohos-plugin@6.26.22
+python3 rom/scripts/build-home-ohos.py \
+  --unsigned-sdk /path/to/sdk/26.0.0 \
+  --hvigor-modules "$tools/node_modules" \
+  --packager .sources/makepad/target/release/cargo-makepad \
+  --bundle-id dev.makepad.octosense.studio
+```
+
+This selects the portable layout, targets API 26 with a minimum of API 23
+and isolates native build caches by SDK path. The builder checks the native
+library, compiled ArkTS, Settings and Studio resources, bundle ID and entry point. It writes
+`OctoSenseHome-unsigned.hap` and `build.json` under
+`rom/out/home/ohos-portable-unsigned/`. The package needs a signature
+accepted by the target device before installation. Keep the test bundle ID
+separate from any existing Home installation.
+
+For the AI authoring tools, add `--studio-tools` to the public SDK command.
+The unsigned output then goes to `rom/out/home/ohos-studio-tools-portable-unsigned/`.
+This enables the developer options and keeps external launch parameters disabled.
+After signing and installing the test package, follow the temporary access
+steps below. The local template workflow does not require these tools.
+
+### Signed DevEco build
+
 Use an existing DevEco installation, compatible `cargo-makepad`, and an existing
 device-authorized signing profile. Export the existing DevEco `signingConfigs`
 array into a private JSON file outside the repository:
@@ -307,5 +349,18 @@ Any app can pass parameters to the exported entry ability. Only
 parameters to environment variables for test hooks. This development
 build (`--features dev-mode`) writes its standard signed HAP
 to a directory ending in `-dev`; it needs a `--bundle-id` other than
-`dev.makepad.octosense` (**unverified**: no HAP was built). Existing warnings
-remain. Android device acceptance still requires an ordinary Android phone.
+`dev.makepad.octosense`. The development HAP and the signed device run for
+this Studio build remain **unverified**.
+
+### Studio device check
+
+With the signed test build on the assigned device, open **Studio** in Home.
+Focus a text field, dismiss the system keyboard and tap the field again to
+check that it reopens. Choose **WanderAtlas → Make App with Template →
+Publish → Install to Home**. Check off the first itinerary stop, return to
+Home using the floating ball and reopen the app from **All Apps**. Then
+terminate Home without clearing its data, launch Home again and reopen
+WanderAtlas. The stop should still be checked. This is a local install and
+requires no developer options or App Hub submission.
+Record the device model, OS build, HAP hash and results separately from
+desktop preview evidence.
