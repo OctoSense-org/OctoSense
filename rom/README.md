@@ -117,6 +117,14 @@ phone flashed with one must be reflashed once to receive updates.
 The apps, the octos kernel service and App Hub are Home's, identical in the
 standalone APK and in the image ([phone/README.md](../phone/README.md)).
 
+## OpenHarmony 7
+
+See the [Home build and Studio device check](docs/home-build.md#openharmony-home).
+`build-home-ohos.py --unsigned-sdk ... --hvigor-modules ... --packager ...`
+produces a portable ARM64 HAP under `rom/out/home/ohos-portable-unsigned/`.
+Device installation requires signing. The local Studio template flow works
+in release Home without `--dev-mode`.
+
 ## Testing and validation
 
 CI (`.github/workflows/rom.yml` at the repository root) runs for `rom/` and

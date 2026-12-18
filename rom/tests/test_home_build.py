@@ -52,6 +52,22 @@ class OpenHarmonyIconTests(unittest.TestCase):
             self.assertEqual((entry_media / "unrelated.png").read_bytes(), b"keep")
 
 
+class OpenHarmonyResourceTests(unittest.TestCase):
+    def test_staged_home_drops_other_platforms_and_keeps_shared_resources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            raw = project / 'entry/src/main/resources/rawfile/makepad'
+            home = raw / 'octosense_home/resources'
+            for name in ('android/java/Client.java', 'apple/Info.plist', 'settings/icon.svg'):
+                path = home / name
+                path.parent.mkdir(parents=True)
+                path.touch()
+            ohos.stage_home_resources(project)
+            self.assertFalse((home / 'android').exists())
+            self.assertFalse((home / 'apple').exists())
+            self.assertTrue((home / 'settings/icon.svg').is_file())
+
+
 class OpenHarmonyKeyboardTests(unittest.TestCase):
     def test_system_hide_allows_the_next_keyboard_request(self):
         bridge = Path("entry/src/main/ets/makepad/makepad.ets")
@@ -179,6 +195,162 @@ class OpenHarmonyLaunchParameterTests(unittest.TestCase):
                 self.assertRaises(SystemExit):
             ohos.main()
         self.assertIn("separate --bundle-id", err.getvalue())
+
+
+class OpenHarmonyUnsignedTests(unittest.TestCase):
+    def test_portable_studio_build_is_unsigned_without_launch_hooks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            repo = base / 'repo'
+            sdk = base / '26.0.0'
+            modules = base / 'node_modules'
+            project = repo / 'phone/target/makepad-open-harmony/octosense_home'
+            for component in ('native', 'ets', 'js', 'toolchains'):
+                (sdk / component).mkdir(parents=True)
+            for path in (base / 'bin/java', base / 'cargo-makepad', sdk / 'native/build-tools/cmake/bin/cmake',
+                         modules / '@ohos/hvigor/bin/hvigor.js', modules / '@ohos/hvigor-ohos-plugin/package.json'):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            for path, contents in {
+                repo / 'phone/ohos/EntryAbility.ets': (ROOT.parent / 'phone/ohos/EntryAbility.ets').read_text(),
+                repo / 'native-runtime.lock.json': '{}', repo / 'runtime-patches.lock.json': '{}',
+                project / 'AppScope/app.json5': '{"app":{}}',
+                project / 'AppScope/resources/base/element/string.json': '{"string":[]}',
+                project / 'entry/src/main/module.json5': '{"module":{"requestPermissions":[]}}',
+                project / 'build-profile.json5': '{"app":{"products":[{}]}}',
+                project / 'hvigor/hvigor-config.json5': '{}', project / 'oh-package.json5': '{}',
+            }.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents)
+            bundle = 'dev.test.studio'
+            output = project / 'entry/build/default/outputs/default/makepad-default-unsigned.hap'
+            output.parent.mkdir(parents=True)
+            output.write_bytes(b'unsigned')
+            argv = ['build-home-ohos.py', '--unsigned-sdk', str(sdk), '--hvigor-modules', str(modules),
+                    '--packager', str(base / 'cargo-makepad'), '--bundle-id', bundle, '--studio-tools', '--offline']
+            with mock.patch.object(sys, 'argv', argv), mock.patch.object(ohos, 'REPO', repo), \
+                    mock.patch.object(ohos, 'ROOT', repo / 'rom'), mock.patch.object(ohos, 'stage_app_icons'), \
+                    mock.patch.dict(ohos.os.environ, JAVA_HOME=str(base), MAKEPAD_REMOTE='1234'), \
+                    mock.patch.object(ohos.shutil, 'which', return_value='node'), mock.patch.object(ohos.shutil, 'copytree'), \
+                    mock.patch.object(ohos.subprocess, 'run') as run, mock.patch.object(ohos, 'verify_unsigned_hap') as verify, \
+                    mock.patch.object(ohos.subprocess, 'check_output', return_value=''), contextlib.redirect_stdout(io.StringIO()):
+                ohos.main()
+            verify.assert_called_once_with(output, bundle)
+            makepad, = [c for c in run.call_args_list if 'makepad' in c.args[0]]
+            self.assertIn('dev-mode', makepad.args[0])
+            self.assertNotIn('MAKEPAD_REMOTE', makepad.kwargs['env'])
+            self.assertEqual(makepad.kwargs['env']['CARGO_NET_OFFLINE'], 'true')
+            self.assertIn('assembleHap', run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs['env']['OHOS_BASE_SDK_HOME'], str(sdk.parent))
+            dest = repo / 'rom/out/home/ohos-studio-tools-portable-unsigned'
+            self.assertEqual((dest / 'OctoSenseHome-unsigned.hap').read_bytes(), b'unsigned')
+            receipt = json.loads((dest / 'build.json').read_text())
+            self.assertTrue(receipt['dev_mode'])
+            self.assertFalse(receipt['forward_launch_parameters'])
+            self.assertFalse(receipt['signed'])
+            self.assertIsNone(receipt['profile_sha256'])
+
+    def test_public_sdk_uses_openharmony_and_an_unsigned_entry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            files = {
+                'entry/src/main/module.json5': {'module': {'deviceTypes': ['phone'], 'compressNativeLibs': True}},
+                'build-profile.json5': {'app': {'products': [{'name': 'default', 'signingConfig': 'default',
+                                                             'runtimeOS': 'HarmonyOS'}], 'signingConfigs': []}},
+                'hvigor/hvigor-config.json5': {'modelVersion': '5.0.0'},
+                'oh-package.json5': {'modelVersion': '5.0.0'},
+            }
+            for name, data in files.items():
+                path = project / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(data))
+            (project / 'entry/src/main/cpp/types/libentry').mkdir(parents=True)
+            ohos.stage_unsigned_project(project)
+            ohos.stage_unsigned_project(project)  # Reuse a generated project on a second build.
+            app = ohos.read_json5(project / 'build-profile.json5')['app']
+            self.assertEqual(app['signingConfigs'], [])
+            self.assertEqual(app['products'], [{'name': 'default', 'runtimeOS': 'OpenHarmony',
+                                               'compileSdkVersion': '26.0.0', 'targetSdkVersion': '26.0.0',
+                                               'compatibleSdkVersion': 23}])
+            module = ohos.read_json5(project / 'entry/src/main/module.json5')['module']
+            self.assertEqual(module['deviceTypes'], ['default'])
+            self.assertTrue(module['compressNativeLibs'])
+            self.assertTrue((project / 'entry/oh_modules/libmakepad.so').is_dir())
+
+    def test_unsigned_requires_the_native_library_arkts_and_app_resources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            hap = Path(temp) / 'probe.hap'
+            with zipfile.ZipFile(hap, 'w') as archive:
+                archive.writestr('ets/modules.abc', b'compiled')
+            with self.assertRaisesRegex(ValueError, 'libmakepad'):
+                ohos.verify_unsigned_hap(hap, 'dev.makepad.octosense.studio')
+            with zipfile.ZipFile(hap, 'a') as archive:
+                archive.writestr('libs/arm64-v8a/libmakepad.so', b'native')
+                archive.writestr('module.json', json.dumps({
+                    'app': {'bundleName': 'dev.makepad.octosense.studio'},
+                    'module': {'mainElement': 'EntryAbility'},
+                }))
+            with self.assertRaisesRegex(ValueError, 'settings.splash'):
+                ohos.verify_unsigned_hap(hap, 'dev.makepad.octosense.studio')
+            with zipfile.ZipFile(hap, 'a') as archive:
+                archive.writestr('resources/rawfile/makepad/octosense_home/resources/settings/settings.splash', b'app')
+            with self.assertRaisesRegex(ValueError, 'studio.svg'):
+                ohos.verify_unsigned_hap(hap, 'dev.makepad.octosense.studio')
+            with zipfile.ZipFile(hap, 'a') as archive:
+                archive.writestr('resources/rawfile/makepad/octosense_shell/resources/icons/apps/studio.svg', b'icon')
+            ohos.verify_unsigned_hap(hap, 'dev.makepad.octosense.studio')
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                ohos.verify_unsigned_hap(hap, 'dev.makepad.octosense')
+
+    def test_unsigned_rejects_missing_plugin_before_compilation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sdk = Path(temp) / '26.0.0'
+            for component in ('native', 'ets', 'js', 'toolchains'):
+                (sdk / component).mkdir(parents=True)
+            cli = Path(temp) / '@ohos/hvigor/bin/hvigor.js'
+            cli.parent.mkdir(parents=True)
+            cli.touch()
+            argv = ['build-home-ohos.py', '--unsigned-sdk', str(sdk), '--packager', '/tool',
+                    '--hvigor-modules', temp]
+            with mock.patch.object(sys, 'argv', argv), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit):
+                ohos.arguments()
+            self.assertIn('hvigor-ohos-plugin', err.getvalue())
+
+    def test_unsigned_and_signing_inputs_cannot_mix(self):
+        argv = ['build-home-ohos.py', '--unsigned-sdk', '/sdk', '--packager', '/tool',
+                '--signing-config', '/private/profile.json']
+        with mock.patch.object(sys, 'argv', argv), contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit):
+            ohos.main()
+        self.assertIn('cannot use --signing-config', err.getvalue())
+
+
+class OpenHarmonySigningTests(unittest.TestCase):
+    def test_deveco_still_requires_an_explicit_profile(self):
+        argv = ['build-home-ohos.py', '--deveco-home', '/deveco', '--packager', '/tool']
+        with mock.patch.object(sys, 'argv', argv), contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit):
+            ohos.arguments()
+        self.assertIn('requires --signing-config', err.getvalue())
+
+    def test_deveco_clears_the_signing_config_on_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            path = project / 'build-profile.json5'
+            path.write_text('{"app":{"products":[{}]}}')
+            configs = [{'name': 'default', 'material': {'storePassword': 'fixture'}}]
+
+            def fail(*args, **kwargs):
+                self.assertEqual(ohos.read_json5(path)['app']['signingConfigs'], configs)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                raise RuntimeError('test failure')
+
+            with mock.patch.object(ohos.subprocess, 'run', side_effect=fail), \
+                    self.assertRaisesRegex(RuntimeError, 'test failure'):
+                ohos.sign_project(project, configs, '6.0.1(21)', ['packager'], {})
+            self.assertEqual(ohos.read_json5(path)['app']['signingConfigs'], [])
+            self.assertNotIn('fixture', path.read_text())
 
 
 class BuildTests(unittest.TestCase):

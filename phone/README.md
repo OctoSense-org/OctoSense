@@ -101,14 +101,17 @@ Home does not receive privileged ROM services without satisfying their existing
 package/signature checks.
 
 The new build-plan and receipt paths are unit tested and dry-run checked.
-APK and device validation remain separate. [App Studio milestone 1](../docs/adr/0006-app-studio-on-the-phone.md)
-is merged: a development build gives the `studio.*` tools to the system
-agent, and to an app's own agent for that app alone; the full phone authoring
-loop is not yet available.
+APK and device validation remain separate.
 
-**Using App Studio today.** It exists in development builds only (a release
-Home compiles it out), so it takes a developer Home on the phone: build one as
-above, install its Home APK beside the store Home with `adb install`, then turn
+**Studio in release Home** lets you create an offline app from a template
+and choose **Publish → Install to Home**. You can reopen it from **All Apps**
+without enabling developer mode.
+
+**Studio agent tools** require a development build and a grant. [App Studio
+milestone 1](../docs/adr/0006-app-studio-on-the-phone.md) gives the `studio.*`
+tools to the system agent and to an app's own agent for that app alone.
+On Android, build a developer Home as above, install its Home APK beside
+the store Home with `adb install`, then turn
 developer mode on in that build (Settings → About phone, tap Build number seven
 times, open Developer options, type `turn on developer mode` and choose Turn
 on). From then on everything happens on the phone. In the system agent's chat,
@@ -121,10 +124,8 @@ launcher tile whose state survives a restart, and uninstalls it on request
 and install that developer Home and, if you want device evidence, to run the
 two device harnesses in `tools/` (the studio device probe below and
 `studio-flow-device-test.py`). A developer-mode Home APK published with a Home
-release would remove the build step; it would still be a download and an
-install, since the updater refuses test packages. What no build offers yet is
-the experience for someone who is not a developer: describing an app and
-getting one made on the phone. That is what ADR 0006's remaining slices cover.
+release would remove the build step. It would still be a download and an
+install, since the updater refuses test packages.
 
 The [studio device probe](../tools/studio-device-probe.py) checks denial, light/dark PNG output and background cancellation in that separate package. It needs a `--dev-mode` APK built with `MAKEPAD_FORCE_DEBUGGABLE=1` so `run-as` can provision test fixtures. The probe restores developer settings and returns to Home; it neither installs APKs nor tests model image delivery. Resolve startup permission prompts before running the probe; rendering does not need location access, which can remain denied. Launch fixtures (the `studio-render:` and `studio-flow:` test actions) are accepted only from the package's private `files/studio-fixture/` folder, where the probe writes them. Device execution was verified on a stock Xiaomi in October 2026 ([evidence](../docs/studio/xiaomi-revalidation.md)).
 
@@ -164,8 +165,9 @@ arguments, which only the local user can pass, and work in every build.
 
 **OpenHarmony:** `python3 rom/scripts/build-home-ohos.py --deveco-home ...
 --packager ... --signing-config ...` builds a normal OpenHarmony app with an
-existing DevEco signing profile
-([rom/docs/home-build.md](../rom/docs/home-build.md#openharmony-home)).
+existing DevEco signing profile. For an unsigned portable build with the
+public OpenHarmony 7 SDK, use `--unsigned-sdk` and `--hvigor-modules` with
+`--packager`. See the [build and Studio device checks](../rom/docs/home-build.md#openharmony-home).
 **iOS simulator:** from `phone/`,
 `../.sources/makepad/target/release/cargo-makepad makepad apple ios --org=dev.makepad --app=octosense run-sim -p octosense-home --features mobile-only`.
 Neither is built in CI.
@@ -194,8 +196,8 @@ OpenHarmony template replacement has a packaging regression test. Home was
 freshly installed as `OctoSense Icons` (`dev.makepad.octosense.icontest`) on a
 Pixel 7 Pro running Android 17: App info displays the branded adaptive icon
 and the Home screen renders after launch. The original installation and
-default Pixel Launcher were preserved. Android themed-icon mode, installed
-iOS/OpenHarmony appearance and a complete OpenHarmony HAP build remain
+default Pixel Launcher were preserved. Android themed-icon mode and installed
+iOS/OpenHarmony appearance remain
 **unverified**.
 
 `OctoSense Icons` was a command-line label override for that separate test

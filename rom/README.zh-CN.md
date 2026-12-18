@@ -72,6 +72,13 @@ rom/scripts/stage-forks.sh /path/to/lineage-tree  # apply vendor/octosense and s
 
 应用、octos 内核服务和 App Hub 都属于 Home，在独立 APK 和镜像中完全相同（[phone/README.zh-CN.md](../phone/README.zh-CN.md)）。
 
+## OpenHarmony 7
+
+参见 [Home 构建与 Studio 真机验证说明（英文）](docs/home-build.md#openharmony-home)。
+`build-home-ohos.py --unsigned-sdk ... --hvigor-modules ... --packager ...`
+在 `rom/out/home/ohos-portable-unsigned/` 中生成便携版 ARM64 HAP。
+安装到设备前需要签名。发布版 Home 支持使用 Studio 模板在本地创建应用，无需 `--dev-mode`。
+
 ## 测试与验证
 
 CI（仓库根目录的 `.github/workflows/rom.yml`）在 `rom/` 和手机的 Android 源码变更时运行，工作目录为本目录：
