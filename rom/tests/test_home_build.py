@@ -90,18 +90,16 @@ class OpenHarmonyKeyboardTests(unittest.TestCase):
 
 
 class OpenHarmonyWindowTests(unittest.TestCase):
-    def test_full_screen_decor_is_hidden_after_loading_before_reporting_insets(self):
+    def test_home_sets_immersive_layout_before_loading_with_system_bars(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp)
             ohos.stage_entry_ability(project, ROOT.parent / "phone", False)
             source = (project / "entry/src/main/ets/entryability/EntryAbility.ets").read_text()
-            # The window API only accepts decoration changes once content has loaded.
-            load = source.index("windowStage.loadContent(")
-            success = source.index("return;", load)  # Past the load error branch.
-            report = source.index("this.reportAvoidArea?.();", success)
-            self.assertRegex(source[success:report],
-                             r"if \(mainWindow\.getWindowStatus\(\) === window\.WindowStatusType\.FULL_SCREEN\) \{\s*"
-                             r"mainWindow\.setWindowDecorVisible\(false\);")
+            before_load, load, _ = source.partition("windowStage.loadContent(")
+            self.assertTrue(load)
+            self.assertIn("windowStage.getMainWindowSync().setImmersiveModeEnabledState(true);", before_load)
+            self.assertNotIn("setWindowDecorVisible", source)
+            self.assertNotIn("setWindowTitleButtonVisible", source)
             self.assertIn("setSpecificSystemBarEnabled('status', true)", source)
             self.assertIn("setSpecificSystemBarEnabled('navigationIndicator', true)", source)
 

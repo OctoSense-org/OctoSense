@@ -94,22 +94,21 @@ export default class EntryAbility extends UIAbility {
       });
     }
 
+    // ArkUI chooses its initial window frame while loading the page. Apply
+    // edge-to-edge layout synchronously before that first frame. The system
+    // still owns window controls in split-screen and floating windows.
+    try {
+      windowStage.getMainWindowSync().setImmersiveModeEnabledState(true);
+    } catch (e) {
+      hilog.warn(0x0000, 'testTag', 'immersive layout unavailable: %{public}s', JSON.stringify(e));
+    }
+
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(0x0000, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err) ?? '');
         return;
       }
       hilog.info(0x0000, 'testTag', 'Succeeded in loading the content.');
-      // A cold launch can leave a desktop title bar under the system status
-      // bar even in full screen. ArkUI accepts this change only after load.
-      try {
-        const mainWindow = windowStage.getMainWindowSync();
-        if (mainWindow.getWindowStatus() === window.WindowStatusType.FULL_SCREEN) {
-          mainWindow.setWindowDecorVisible(false);
-        }
-      } catch (e) {
-        hilog.warn(0x0000, 'testTag', 'window decoration unavailable: %{public}s', JSON.stringify(e));
-      }
       this.reportAvoidArea?.();
     });
 
@@ -118,9 +117,6 @@ export default class EntryAbility extends UIAbility {
     // transparent status bar and navigation indicator, while real system avoid
     // areas reach the shell as safe-area insets.
     windowStage.getMainWindow().then((mainWindow) => {
-      mainWindow.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
-        hilog.warn(0x0000, 'testTag', 'layout full screen failed: %{public}d', e.code);
-      });
       mainWindow.setSpecificSystemBarEnabled('status', true).catch((e: BusinessError) => {
         hilog.warn(0x0000, 'testTag', 'show status bar failed: %{public}d', e.code);
       });

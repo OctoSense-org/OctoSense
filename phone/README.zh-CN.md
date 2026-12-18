@@ -83,7 +83,7 @@ adb shell am start -n dev.makepad.octosense.devtest/.MakepadApp \
 
 在 OpenHarmony 上，`rom/scripts/build-home-ohos.py --dev-mode` 以另一个 `--bundle-id` 做同样的事；发布版 Home 的入口 ability 不转发任何启动参数。桌面上的 `--test-action` 是命令行参数，只有本机用户能传入，所有构建都支持。
 
-**OpenHarmony：** `python3 rom/scripts/build-home-ohos.py --deveco-home ... --packager ... --signing-config ...` 使用现有的 DevEco 签名配置构建普通的 OpenHarmony 应用。使用 OpenHarmony 7 公共 SDK 构建未签名的便携包时，可指定 `--unsigned-sdk`、`--hvigor-modules` 和 `--packager`（[构建与 Studio 真机验证说明（英文）](../rom/docs/home-build.md#openharmony-home)）。全屏启动时，Home 会在页面加载后请求系统隐藏窗口标题栏，保留系统状态栏和导航指示条。**iOS 模拟器：** 在 `phone/` 中运行 `../.sources/makepad/target/release/cargo-makepad makepad apple ios --org=dev.makepad --app=octosense run-sim -p octosense-home --features mobile-only`。两者都不在 CI 中构建。
+**OpenHarmony：** `python3 rom/scripts/build-home-ohos.py --deveco-home ... --packager ... --signing-config ...` 使用现有的 DevEco 签名配置构建普通的 OpenHarmony 应用。使用 OpenHarmony 7 公共 SDK 构建未签名的便携包时，可指定 `--unsigned-sdk`、`--hvigor-modules` 和 `--packager`（[构建与 Studio 真机验证说明（英文）](../rom/docs/home-build.md#openharmony-home)）。Home 在加载首页前请求沉浸式布局，让系统在启动时选择合适的窗口边框。系统状态栏和导航指示条保持可见。**iOS 模拟器：** 在 `phone/` 中运行 `../.sources/makepad/target/release/cargo-makepad makepad apple ios --org=dev.makepad --app=octosense run-sim -p octosense-home --features mobile-only`。两者都不在 CI 中构建。
 
 ## 应用图标
 

@@ -355,9 +355,10 @@ this Studio build remain **unverified**.
 ### Studio device check
 
 On a cold launch, check that the full-screen Home window has no title bar
-behind the system status icons. Bring the same ability to the foreground
-again and check that the layout stays the same. Both launches should show
-the native status bar and navigation indicator.
+or window buttons behind the system status icons. Bring the same ability to
+the foreground again and check that the layout stays the same. Both launches should show
+the native status bar and navigation indicator. On devices that support
+floating windows, leave full screen and check that window controls return.
 
 With the signed test build on the assigned device, open **Studio** in Home.
 Focus a text field, dismiss the system keyboard and tap the field again to
