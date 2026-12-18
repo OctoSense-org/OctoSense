@@ -332,8 +332,15 @@ disabled. The standard signed output goes to `out/home/ohos-studio-tools/`
 or `out/home/ohos-studio-tools-portable/` with `--portable-hap`. Check the
 receipt for `dev_mode: true` and `forward_launch_parameters: false`.
 
-Developer Mode starts off in a fresh profile. The Studio tools HAP and
-this device procedure are **unverified**.
+Leave Developer Mode off for a Studio project preview. The build flag
+includes the tools. Tapping **Build This App** lets Assistant check and
+exercise that one preview until the turn ends. With a primary model set,
+open **Studio → Type Idea**, enter an offline app idea and tap **Build This
+App**. After the preview opens, return to **Studio → Build** to review
+and apply it. **Refine with text** starts another scoped build.
+
+The following optional procedure is for testing standalone developer
+tools from ordinary Assistant chat. It grants broader access.
 
 1. In Home's own **Settings → About phone**, tap **Build number** seven
    times to reveal **Developer options**.
