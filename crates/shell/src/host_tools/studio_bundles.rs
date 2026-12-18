@@ -759,7 +759,7 @@ fn creator_owner() -> Owner {
     }
 }
 
-fn creator_tag() -> DevTag {
+pub(super) fn creator_tag() -> DevTag {
     DevTag {
         profile_id: CREATOR_TAG_PROFILE.to_string(),
         since: 0,
@@ -805,22 +805,13 @@ pub fn install_creator_dir(src_dir: &Path) -> Result<Value, String> {
     Ok(out)
 }
 
-/// A reopened project is a disposable Assistant preview. Its access ends
-/// with the current grant, even when an earlier grant admitted the source.
+/// A user-initiated review runs verified source with fresh disposable data
+/// and has no automation grant or installed-app identity.
 pub(crate) fn open_project_preview(src_dir: &Path, app_id: &str) -> Result<String, String> {
     if !super::studio::is_tool("studio.open") {
         return Err("Studio previews require a development build.".into());
     }
-    let tag = crate::dev_mode::tag()
-        .filter(|tag| super::studio::authorized(SYSTEM, tag))
-        .ok_or("Assistant needs Studio access in Developer options.")?;
-    let owner = Owner {
-        app: SYSTEM.into(),
-        account: None,
-        session: SYSTEM_SESSION.into(),
-        context: None,
-    };
-    let bundle = stage_project(src_dir, owner, tag)?;
+    let bundle = stage_project(src_dir, creator_owner(), creator_tag())?;
     if bundle.id != app_id {
         return Err("Preview belongs to a different project.".into());
     }
@@ -914,8 +905,31 @@ pub fn execute(
 ) -> crate::ai_host::app_peers::host_tools::ToolOutcome {
     use crate::ai_host::app_peers::host_tools::ToolOutcome;
     let run = || -> Result<Value, String> {
+        // The Creator tag keeps a disposable preview visible to the person.
+        // It grants no automation by itself. Bind every tool to the live
+        // Studio turn and give it a distinct owner from manual local apps.
+        let preview_id = if tag == &creator_tag() {
+            Some(crate::system_chat::preview_target(call).ok_or("Studio preview expired")?)
+        } else {
+            None
+        };
+        let authorized = || match &preview_id {
+            Some(id) => crate::system_chat::preview_target(call).as_ref() == Some(id),
+            None => super::studio::authorized(super::app_of_peer(&call.calling_app), tag),
+        };
+        let check_id = |bundle: &Bundle| -> Result<(), String> {
+            if preview_id.as_ref().is_some_and(|id| id != &bundle.id) {
+                return Err("Use the assigned Studio project ID in manifest.json.".into());
+            }
+            if !authorized() { return Err("studio_grant_expired".into()); }
+            Ok(())
+        };
         let scope = Workspace::open(root, call.context_id.as_deref())?;
-        let owner = Owner::of(call);
+        let owner = if preview_id.is_some() {
+            Owner { session: format!("creator-preview-{}", call.turn_id), ..creator_owner() }
+        } else {
+            Owner::of(call)
+        };
         let mut project_preview = None;
         let mut guard = OpenGuard {
             instance: None,
@@ -932,6 +946,7 @@ pub fn execute(
                     owner,
                     tag.clone(),
                 )?;
+                check_id(&bundle)?;
                 if cancel.load(std::sync::atomic::Ordering::Acquire) || !reply.is_open() {
                     return Err("studio_cancelled".into());
                 }
@@ -962,6 +977,7 @@ pub fn execute(
                 } else {
                     stage(&scope, path.unwrap(), owner.clone(), tag.clone())?
                 };
+                check_id(&bundle)?;
                 // Keep the admitted bytes alive through layout. The Assistant
                 // can edit the workspace again before Ready arrives.
                 if let Some(path) = path.filter(|_| project_preview_call(call)) {
@@ -1018,6 +1034,11 @@ pub fn execute(
         let (tx, rx) = std::sync::mpsc::channel();
         crate::studio::apps::submit(crate::studio::apps::Request {
             id: call.call_id.clone(),
+            preview_live: if preview_id.is_some() {
+                Some(crate::system_chat::preview_lifetime(&call.turn_id).ok_or("Studio preview expired")?)
+            } else {
+                None
+            },
             owner: owner_key(&owner),
             dev_tag: tag.clone(),
             instance_id: instance_id.clone(),
@@ -1031,8 +1052,7 @@ pub fn execute(
         let mut result = loop {
             if cancel.load(std::sync::atomic::Ordering::Acquire)
                 || !reply.is_open()
-                || !crate::dev_mode::tag_valid(tag)
-                || !crate::dev_mode::grants_all(super::app_of_peer(&owner.app))
+                || !authorized()
                 || std::time::Instant::now() >= deadline
             {
                 crate::studio::apps::cancel(&call.call_id);
@@ -1046,7 +1066,7 @@ pub fn execute(
         };
         let verify = || -> Result<(), String> {
             scope.verify(root, call.context_id.as_deref())?;
-            if !super::studio::authorized(super::app_of_peer(&owner.app), tag)
+            if !authorized()
                 || !reply.is_open()
                 || cancel.load(std::sync::atomic::Ordering::Acquire)
             {

@@ -21,6 +21,7 @@
 //!   rows keep the names the transcript showed ([`ToolNames`]).
 
 use std::collections::HashMap;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use serde_json::Value;
 
@@ -171,6 +172,9 @@ struct StudioPreview {
     folder: String,
     app_id: String,
     instance: Option<String>,
+    // Keep the instance for the progress card after automation ends.
+    // A later turn/started frame cannot renew a completed local build.
+    live: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -244,7 +248,25 @@ impl ChatModel {
     }
 
     pub(super) fn begin_preview(&mut self, turn: &str, folder: String, app_id: String) {
-        self.previews.insert(turn.to_string(), StudioPreview { folder, app_id, instance: None });
+        self.previews.insert(turn.to_string(), StudioPreview {
+            folder, app_id, instance: None, live: Arc::new(AtomicBool::new(true)),
+        });
+    }
+
+    pub(super) fn active_preview(&self) -> Option<&str> {
+        let turn = self.phase.running_turn()?;
+        (self.is_own_turn(turn) && self.previews.get(turn)?.live.load(Ordering::Acquire)).then_some(turn)
+    }
+
+    pub(super) fn preview_lifetime(&self, turn: &str) -> Option<Arc<AtomicBool>> {
+        (self.active_preview()? == turn).then(|| self.previews[turn].live.clone())
+    }
+
+    pub(super) fn preview_target(&self, turn: &str, name: &str, args: &Value) -> Option<&str> {
+        if self.active_preview()? != turn || self.preview_refusal(turn, name, args).is_some() {
+            return None;
+        }
+        Some(&self.previews.get(turn)?.app_id)
     }
 
     pub(super) fn preview_instance(&self, turn: &str) -> Option<&str> {
@@ -255,6 +277,9 @@ impl ChatModel {
     /// chat and kernel workspace tools still use their existing permissions.
     pub(super) fn preview_refusal(&self, turn: &str, name: &str, args: &Value) -> Option<String> {
         let preview = self.previews.get(turn)?;
+        if self.active_preview() != Some(turn) {
+            return Some("This Studio preview request has ended.".into());
+        }
         let allowed = match name {
             "studio.bundle_check" | "studio.open" => {
                 args.get("app_id").is_none()
@@ -274,6 +299,7 @@ impl ChatModel {
     }
 
     pub(super) fn preview_result(&mut self, turn: &str, fields: &Value) {
+        if self.active_preview() != Some(turn) { return; }
         let Some(preview) = self.previews.get_mut(turn) else { return };
         let data = &fields["data"];
         if fields["ok"] == true && data["ready"] == true && data["bundle"]["app_id"] == preview.app_id {
@@ -336,6 +362,9 @@ impl ChatModel {
     /// The turn ended (completed, failed, interrupted or lost): back to
     /// ready, and any tool still running is marked failed.
     pub fn end_turn(&mut self, turn: &str, error: Option<&str>) {
+        if let Some(preview) = self.previews.get_mut(turn) {
+            preview.live.store(false, Ordering::Release);
+        }
         // A local stop may get a second terminal frame. A late failure from
         // before /new still has an owned id, but its prompt has been cleared.
         let own = self.is_own_turn(turn);
@@ -361,7 +390,7 @@ impl ChatModel {
             }
             self.items.push(Item::Notice(message));
         }
-        if self.phase.running_turn() == Some(turn) || matches!(self.phase, Phase::Running { .. }) {
+        if self.phase.running_turn() == Some(turn) {
             self.phase = Phase::Ready;
         }
         self.changed();
@@ -403,6 +432,12 @@ impl ChatModel {
             "turn/started" => {
                 // Another client's turn on the same conversation (Talk to
                 // Octos), or the kernel confirming ours.
+                if self.previews.get(&turn).is_some_and(|p| !p.live.load(Ordering::Acquire)) {
+                    return effects;
+                }
+                if let Some(previous) = self.active_preview().filter(|t| *t != turn).map(str::to_owned) {
+                    self.end_turn(&previous, Some("Another conversation interrupted the Studio build."));
+                }
                 self.phase = Phase::Running { turn };
                 self.changed();
             }

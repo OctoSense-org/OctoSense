@@ -107,7 +107,12 @@ APK and device validation remain separate.
 and choose **Publish → Install to Home**. You can reopen it from **All Apps**
 without enabling developer mode.
 
-**Studio agent tools** require a development build and a grant. [App Studio
+**Studio project previews** require a build with Studio AI tools and a configured
+model. Use **Build This App** or **Refine with text** with Developer Mode off.
+The build can check and interact with its own disposable preview. Choose **Apply**
+to save it. **Install to Home** is a separate action.
+
+**Standalone Studio agent tools** require a development build and a grant. [App Studio
 milestone 1](../docs/adr/0006-app-studio-on-the-phone.md) gives the `studio.*`
 tools to the system agent and to an app's own agent for that app alone.
 On Android, build a developer Home as above, install its Home APK beside

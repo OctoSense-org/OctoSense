@@ -1074,14 +1074,13 @@ pub fn prepare_apphub_submission_at(
 /// Check the same tools and primary model as the system session. A text
 /// build can use a model that does not provide speech transcription.
 pub(super) fn check_ai_build() -> Result<(), String> {
-    use crate::{dev_mode, host_tools, system_chat};
+    use crate::{host_tools, system_chat};
     #[cfg(kernel)]
     let provider = || system_chat::provider_configured(crate::ai_host::kernel::profile().as_deref());
     #[cfg(not(kernel))]
     let provider = || false;
     check_requirements(
         cfg!(kernel) && host_tools::studio::skill::OFFERED,
-        dev_mode::grants_all(host_tools::SYSTEM),
         provider,
         system_chat::is_turn_active(),
         system_chat::snapshot().open_question().is_some(),
@@ -1089,12 +1088,10 @@ pub(super) fn check_ai_build() -> Result<(), String> {
 }
 
 fn check_requirements(
-    tools: bool, granted: bool, provider: impl FnOnce() -> bool, busy: bool, question: bool,
+    tools: bool, provider: impl FnOnce() -> bool, busy: bool, question: bool,
 ) -> Result<(), String> {
     if !tools {
         Err("This build lacks Studio AI tools.".into())
-    } else if !granted {
-        Err("Assistant needs Studio access in Developer options.".into())
     } else if question {
         Err("Answer the open question in Assistant first.".into())
     } else if busy {
@@ -1238,14 +1235,13 @@ mod tests {
     }
 
     #[test]
-    fn build_requires_tools_grant_and_model_and_never_answers_another_question() {
+    fn build_requires_tools_and_model_and_never_answers_another_question() {
         let skip = || panic!("blocked builds must not read the provider profile");
-        assert!(check_requirements(false, true, skip, false, false).unwrap_err().contains("tools"));
-        assert!(check_requirements(true, false, skip, false, false).unwrap_err().contains("access"));
-        assert!(check_requirements(true, true, skip, true, false).unwrap_err().contains("busy"));
-        assert!(check_requirements(true, true, skip, true, true).unwrap_err().contains("question"));
-        assert!(check_requirements(true, true, || false, false, false).unwrap_err().contains("Providers"));
-        assert!(check_requirements(true, true, || true, false, false).is_ok());
+        assert!(check_requirements(false, skip, false, false).unwrap_err().contains("tools"));
+        assert!(check_requirements(true, skip, true, false).unwrap_err().contains("busy"));
+        assert!(check_requirements(true, skip, true, true).unwrap_err().contains("question"));
+        assert!(check_requirements(true, || false, false, false).unwrap_err().contains("Providers"));
+        assert!(check_requirements(true, || true, false, false).is_ok());
     }
 
     #[test]

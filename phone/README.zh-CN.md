@@ -56,7 +56,9 @@ Home 默认使用 `dev.makepad.octosense`。要在已安装的应用旁构建测
 
 **发布版 Home 中的 Studio** 支持用模板创建离线应用。选择 **Publish → Install to Home** 后，可从 **All Apps** 再次打开应用，无需开启开发者模式。
 
-**Studio 的 Agent 工具** 需要开发版和授权。[App Studio 里程碑 1](../docs/adr/0006-app-studio-on-the-phone.md) 让系统 Agent 和应用自己的 Agent（仅限该应用）使用 `studio.*` 工具。在 Android 上，按上文构建，用 `adb install` 把它的 Home APK 装在商店版 Home 旁边，然后在这个开发版 Home 里开启开发者模式（设置 → 关于手机，连点七次版本号，进入开发者选项，输入 `turn on developer mode` 并选择 Turn on）。此后一切都在手机上进行。在系统 Agent 的聊天中让它处理其工作区里的某个应用包：借助 studio 工具，它生成一张可据以构建的设计图（需已配置图像提供方）、检查应用包、打开实时预览、在其中点按和输入、读取截图和控件树、修正脚本、把应用安装为重启后状态仍在的启动器磁贴，并按要求卸载（[代码导读](../docs/architecture-walkthrough.zh-CN.md#从-agent-调用跟到-app-studio-中可运行的应用)列出了这些工具）。只有两件事需要电脑：构建并安装那个开发版 Home，以及需要设备证据时运行 `tools/` 中的两个设备测试工具（下文的 Studio 设备探针和 `studio-flow-device-test.py`）。如果某次 Home 发布附带开发者模式的 Home APK，就可以省去构建这一步；但仍需下载后安装，因为更新器拒绝测试包。
+**Studio 项目预览** 需要包含 Studio AI 工具的版本和已配置的模型。无需开启开发者模式，点击 **Build This App** 或 **Refine with text** 即可构建并测试本轮的临时预览。点击 **Apply** 保存，再单独选择 **Install to Home** 安装。
+
+**独立调用 Studio 的 Agent 工具** 需要开发版和授权。[App Studio 里程碑 1](../docs/adr/0006-app-studio-on-the-phone.md) 让系统 Agent 和应用自己的 Agent（仅限该应用）使用 `studio.*` 工具。在 Android 上，按上文构建，用 `adb install` 把它的 Home APK 装在商店版 Home 旁边，然后在这个开发版 Home 里开启开发者模式（设置 → 关于手机，连点七次版本号，进入开发者选项，输入 `turn on developer mode` 并选择 Turn on）。此后一切都在手机上进行。在系统 Agent 的聊天中让它处理其工作区里的某个应用包：借助 studio 工具，它生成一张可据以构建的设计图（需已配置图像提供方）、检查应用包、打开实时预览、在其中点按和输入、读取截图和控件树、修正脚本、把应用安装为重启后状态仍在的启动器磁贴，并按要求卸载（[代码导读](../docs/architecture-walkthrough.zh-CN.md#从-agent-调用跟到-app-studio-中可运行的应用)列出了这些工具）。只有两件事需要电脑：构建并安装那个开发版 Home，以及需要设备证据时运行 `tools/` 中的两个设备测试工具（下文的 Studio 设备探针和 `studio-flow-device-test.py`）。如果某次 Home 发布附带开发者模式的 Home APK，就可以省去构建这一步；但仍需下载后安装，因为更新器拒绝测试包。
 
 [Studio 设备探针](../tools/studio-device-probe.py) 在该独立测试包中检查权限拒绝、浅色/深色 PNG 输出和切入后台后的取消。它需要使用 `MAKEPAD_FORCE_DEBUGGABLE=1` 构建的 `--dev-mode` APK，让 `run-as` 能写入测试夹具。探针会恢复开发者设置并返回主屏；它不安装 APK，也不测试模型能否收到图片。运行前须先处理首次启动的权限提示；渲染不需要定位权限，可以保持拒绝。启动夹具（`studio-render:` 与 `studio-flow:` 测试动作）只接受位于该包私有目录 `files/studio-fixture/` 下的文件，探针也把夹具写在那里。这些设备检查已于 2026 年 10 月在一部普通小米手机上通过（见[证据](../docs/studio/xiaomi-revalidation.md)）。
 

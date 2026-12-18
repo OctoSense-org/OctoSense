@@ -587,6 +587,30 @@ fn progress_for(model: &ChatModel, turn: &str, pending: bool) -> TurnProgress {
     TurnProgress::Unavailable
 }
 
+/// Recheck the exact host-stamped request against the same model published
+/// with its tool effect. A transcript or a follow-up chat grants nothing.
+pub(crate) fn preview_target(call: &crate::ai_host::app_peers::host_tools::HostToolCall) -> Option<String> {
+    use crate::ai_host::app_peers::{host_tools::CallerKind, TurnTrigger};
+    use crate::host_tools::SYSTEM;
+    if call.app != SYSTEM || call.calling_app != SYSTEM
+        || call.caller_kind != CallerKind::System || call.trigger != TurnTrigger::Person
+        || call.session_id != session::SYSTEM_SESSION || call.peer.is_some()
+        || call.account.is_some() || call.context_id.is_some() || call.client.is_some()
+    {
+        return None;
+    }
+    with(|c| {
+        let shared = c.shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.model.preview_target(&call.turn_id, &call.name, &call.args).map(str::to_owned)
+    })
+}
+
+/// The UI rechecks this on each frame of queued input, even between model
+/// publications. The preview stays on screen for the person after the turn.
+pub(crate) fn preview_lifetime(turn: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+    with(|c| c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.preview_lifetime(turn))
+}
+
 /// Inspect just the request this project submitted, without cloning the conversation.
 pub(crate) fn turn_progress(turn: &str) -> TurnProgress {
     with(|c| {
