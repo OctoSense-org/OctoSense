@@ -89,6 +89,23 @@ class OpenHarmonyKeyboardTests(unittest.TestCase):
                                      r"this\.xComponentContext\?\.handleKeyboardStatus\(false, 0\);")
 
 
+class OpenHarmonyWindowTests(unittest.TestCase):
+    def test_full_screen_decor_is_hidden_after_loading_before_reporting_insets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            ohos.stage_entry_ability(project, ROOT.parent / "phone", False)
+            source = (project / "entry/src/main/ets/entryability/EntryAbility.ets").read_text()
+            # The window API only accepts decoration changes once content has loaded.
+            load = source.index("windowStage.loadContent(")
+            success = source.index("return;", load)  # Past the load error branch.
+            report = source.index("this.reportAvoidArea?.();", success)
+            self.assertRegex(source[success:report],
+                             r"if \(mainWindow\.getWindowStatus\(\) === window\.WindowStatusType\.FULL_SCREEN\) \{\s*"
+                             r"mainWindow\.setWindowDecorVisible\(false\);")
+            self.assertIn("setSpecificSystemBarEnabled('status', true)", source)
+            self.assertIn("setSpecificSystemBarEnabled('navigationIndicator', true)", source)
+
+
 class OpenHarmonyLaunchParameterTests(unittest.TestCase):
     """Any app can start Home's exported ability with parameters, and Makepad
     turns each `makepad.*` one into environment variables. Only --dev-mode

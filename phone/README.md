@@ -167,7 +167,9 @@ arguments, which only the local user can pass, and work in every build.
 --packager ... --signing-config ...` builds a normal OpenHarmony app with an
 existing DevEco signing profile. For an unsigned portable build with the
 public OpenHarmony 7 SDK, use `--unsigned-sdk` and `--hvigor-modules` with
-`--packager`. See the [build and Studio device checks](../rom/docs/home-build.md#openharmony-home).
+`--packager`. On a full-screen launch, Home asks the system to hide the window
+title bar after loading the page. The system status bar and navigation
+indicator stay visible. See the [build and Studio device checks](../rom/docs/home-build.md#openharmony-home).
 **iOS simulator:** from `phone/`,
 `../.sources/makepad/target/release/cargo-makepad makepad apple ios --org=dev.makepad --app=octosense run-sim -p octosense-home --features mobile-only`.
 Neither is built in CI.

@@ -100,6 +100,16 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(0x0000, 'testTag', 'Succeeded in loading the content.');
+      // A cold launch can leave a desktop title bar under the system status
+      // bar even in full screen. ArkUI accepts this change only after load.
+      try {
+        const mainWindow = windowStage.getMainWindowSync();
+        if (mainWindow.getWindowStatus() === window.WindowStatusType.FULL_SCREEN) {
+          mainWindow.setWindowDecorVisible(false);
+        }
+      } catch (e) {
+        hilog.warn(0x0000, 'testTag', 'window decoration unavailable: %{public}s', JSON.stringify(e));
+      }
       this.reportAvoidArea?.();
     });
 
