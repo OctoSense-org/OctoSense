@@ -4808,9 +4808,19 @@ impl StudioAppView {
         }
     }
 
-    fn execute_action(&mut self, cx: &mut Cx, action: HitAction) {
-        if self.needs_idea(&action) {
+    fn guard_empty_idea(&mut self, cx: &mut Cx, action: &HitAction, voice_busy: bool) -> bool {
+        if !self.needs_idea(action) {
+            return false;
+        }
+        // Entering edit mode would replace the recording or transcription controls.
+        if !voice_busy {
             self.focus_idea(cx);
+        }
+        true
+    }
+
+    fn execute_action(&mut self, cx: &mut Cx, action: HitAction) {
+        if self.guard_empty_idea(cx, &action, voice_input::is_busy_for(&VoiceTarget::StudioIdea)) {
             return;
         }
         match action {
@@ -5896,6 +5906,26 @@ mod tests {
         view.execute_action(&mut cx, HitAction::BuildFromIdea);
         view.execute_action(&mut cx, HitAction::SetStage(ProjectStage::Develop));
         assert_eq!(view.current_project().unwrap().stage, ProjectStage::Idea);
+    }
+
+    #[test]
+    fn empty_build_and_stepper_preserve_the_voice_controls() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        let project = store::build_from_idea("", StylePreset::LiquidOrb);
+        view.screen = Screen::Workspace { project_id: project.id.clone() };
+        view.projects.push(project);
+        // is_busy_for(StudioIdea) covers preparation, recording and transcription.
+        for action in [HitAction::BuildFromIdea, HitAction::SetStage(ProjectStage::Develop)] {
+            assert!(view.guard_empty_idea(&mut cx, &action, true));
+            assert!(!view.editing_idea);
+            assert!(!cx.hosted_ime_state().visible);
+        }
+        assert!(!view.guard_empty_idea(&mut cx, &HitAction::IdeaStopVoice, true));
+        assert!(!view.guard_empty_idea(&mut cx, &HitAction::IdeaCancelVoice, true));
+        assert!(view.guard_empty_idea(&mut cx, &HitAction::BuildFromIdea, false));
+        assert!(cx.hosted_ime_state().visible);
     }
 
     #[test]
