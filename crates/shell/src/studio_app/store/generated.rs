@@ -200,19 +200,19 @@ impl Route {
         id: &str,
         src: &Path,
         still_authorized: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if self.applied
             || turn.is_empty()
             || turn != self.turn
             || Path::new(path) != Path::new(&self.folder)
             || id != self.app_id
         {
-            return Ok(());
+            return Ok(false);
         }
         let dir = project_dir(root, &self.project);
-        let Ok(p) = on_disk(&dir) else { return Ok(()) };
+        let Ok(p) = on_disk(&dir) else { return Ok(false) };
         if !matches(&p, &self.request) {
-            return Ok(());
+            return Ok(false);
         }
         let key = fingerprint(src)?;
         let generated = dir.join("generated");
@@ -235,7 +235,7 @@ impl Route {
         atomic_write(&marker(&dir, &self.request), key.as_bytes())?;
         *self.request.ready.lock().unwrap() = Some(key);
         self.can_continue = true;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -251,10 +251,13 @@ pub(crate) fn capture_generated(
     path: &str,
     id: &str,
     src: &Path,
+    instance: &str,
     still_authorized: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     if let Some(route) = CURRENT.lock().unwrap().as_mut() {
-        route.capture(&projects_root(), turn, path, id, src, still_authorized)?;
+        if route.capture(&projects_root(), turn, path, id, src, still_authorized)? {
+            crate::studio::apps::bind_review(instance, id, &route.request.id);
+        }
     }
     Ok(())
 }
@@ -336,7 +339,12 @@ pub fn review_generated(p: &StudioProject, token: &str) -> Result<String, String
     flush_pending_writes();
     let src = candidate_dir(&projects_root(), p, token)?;
     verify(&src, &p.app_id, token.split_once(':').ok_or(STALE)?.1)?;
-    open(&src, &p.app_id)
+    let instance = open(&src, &p.app_id)?;
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    if let Some(req) = &p.request {
+        crate::studio::apps::bind_review(&instance, &p.app_id, &req.id);
+    }
+    Ok(instance)
 }
 
 pub fn open_generated(p: &StudioProject) -> Result<String, String> {
@@ -345,6 +353,15 @@ pub fn open_generated(p: &StudioProject) -> Result<String, String> {
     let src = source_dir(&projects_root(), p);
     verify(&src, &p.app_id, key)?;
     open(&src, &p.app_id)
+}
+
+fn resolve_review(p: &mut StudioProject, next: StudioProject) -> Result<String, String> {
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    if let Some(req) = &p.request {
+        crate::studio::apps::close_reviews(&p.app_id, &req.id);
+    }
+    *p = next;
+    Ok(p.last_status.clone())
 }
 
 pub fn discard_generated(p: &mut StudioProject, token: &str) -> Result<String, String> {
@@ -356,8 +373,7 @@ pub fn discard_generated(p: &mut StudioProject, token: &str) -> Result<String, S
     invalidate_request(&mut next);
     next.last_status = "Preview discarded. Saved version unchanged.".into();
     save_project_at(&root, &next)?;
-    *p = next;
-    Ok(p.last_status.clone())
+    resolve_review(p, next)
 }
 
 pub fn apply_generated(p: &mut StudioProject, token: &str) -> Result<String, String> {
@@ -408,8 +424,8 @@ fn apply_at(root: &Path, p: &mut StudioProject, token: &str) -> Result<String, S
         r.request = request.clone();
         r.applied = true;
     }
-    *p = next;
-    Ok(p.last_status.clone())
+    drop(current);
+    resolve_review(p, next)
 }
 
 // The v1 fields already carry the primary text files. Preserve any other

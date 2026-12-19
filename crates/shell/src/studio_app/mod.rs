@@ -648,6 +648,14 @@ enum HitAction {
     DismissToast,
 }
 
+fn home_action(project: &StudioProject, current_install: bool) -> HitAction {
+    if project.installed && current_install {
+        HitAction::LaunchInstalled(project.app_id.clone())
+    } else {
+        HitAction::InstallToHome
+    }
+}
+
 fn refine_center(recording: bool, transcribing: bool) -> (&'static str, HitAction) {
     if recording {
         ("Cancel recording", HitAction::RefineCancelVoice)
@@ -808,7 +816,7 @@ pub struct StudioAppView {
     #[rust]
     mouse_down: Option<(Vec2d, f64, bool)>,
     #[rust]
-    cached_preflight: Option<(String, u32, Option<String>, PreflightReport)>,
+    cached_preflight: Option<(String, u32, Option<String>, u64, PreflightReport)>,
     #[rust]
     cached_code_lines: Option<(String, u32, Option<String>, Vec<String>)>,
 }
@@ -932,8 +940,11 @@ impl StudioAppView {
     }
 
     fn preflight_for(&mut self, project: &StudioProject) -> PreflightReport {
-        if let Some((ref id, ver, ref var, ref report)) = self.cached_preflight {
-            if *id == project.id && ver == project.version && *var == project.style_variant {
+        let generation = store::home_generation();
+        if let Some((ref id, ver, ref var, stamp, ref report)) = self.cached_preflight {
+            if *id == project.id && ver == project.version && *var == project.style_variant
+                && stamp == generation
+            {
                 return report.clone();
             }
         }
@@ -942,6 +953,7 @@ impl StudioAppView {
             project.id.clone(),
             project.version,
             project.style_variant.clone(),
+            generation,
             report.clone(),
         ));
         report
@@ -2386,8 +2398,8 @@ impl StudioAppView {
         };
         if let BuildSurface::Review(token) = &surface {
             self.d.label(cx, rect(x, y, w, 24.0), true, 17.0, ink, HAlign::Left, "Generated preview ready");
-            let detail = format!("Apply saves a version. You can restore v{}.", project.version);
-            self.d.label_elided(cx, rect(x, y + 26.0, w, 20.0), false, 12.0, muted, HAlign::Left, &detail);
+            let detail = "Apply or Discard closes this build’s previews.";
+            self.d.label_elided(cx, rect(x, y + 26.0, w, 20.0), false, 12.0, muted, HAlign::Left, detail);
             y += 58.0;
             let width = (w - 16.0) / 3.0;
             for (i, (label, action)) in [
@@ -4705,9 +4717,9 @@ impl StudioAppView {
         self.draw_card_box(cx, home_r, 20.0, white, border, false);
         self.draw_card_box(cx, rect(x + 12.0, y + 17.0, 40.0, 40.0), 12.0, rgb(0xE0, 0xF2, 0xFE), alpha(blue, 0.2), false);
         self.draw_icon_glyph(cx, rect(x + 18.0, y + 23.0, 28.0, 28.0), 8.0, blue, blue, t);
-        self.d.label_elided(cx, rect(x + 60.0, y + 18.0, sec_w - 68.0, 20.0), true, 13.5, ink, HAlign::Left, if project.installed { "Open on Home" } else { "Install to Home" });
+        self.d.label_elided(cx, rect(x + 60.0, y + 18.0, sec_w - 68.0, 20.0), true, 13.5, ink, HAlign::Left, if report.current_install { "Open on Home" } else { "Install to Home" });
         self.d.label_elided(cx, rect(x + 60.0, y + 40.0, sec_w - 68.0, 16.0), false, 11.0, muted, HAlign::Left, "Keep on my phone");
-        self.push_hit(home_r, HitAction::InstallToHome);
+        self.push_hit(home_r, home_action(project, report.current_install));
 
         let qr_x = x + sec_w + 10.0;
         let qr_r = rect(qr_x, y, sec_w, sec_h);
@@ -5061,7 +5073,12 @@ impl StudioAppView {
                     _ => store::open_generated(p),
                 };
                 if let Err(error) = result {
-                    self.show_toast(cx, error, true);
+                    let message = if error == "studio_busy" {
+                        "Close a Studio app, then retry.".to_string()
+                    } else {
+                        error
+                    };
+                    self.show_toast(cx, message, true);
                 }
             }
             HitAction::ApplyGenerated(_) | HitAction::DiscardGenerated(_) | HitAction::RollbackVersion => {
@@ -5268,6 +5285,7 @@ impl StudioAppView {
                     match store::install_to_home(&mut self.projects[idx]) {
                         Ok(app_id) => {
                             let name = self.projects[idx].title.clone();
+                            self.invalidate_caches();
                             self.show_toast(cx, format!("{name} installed on Home \u{2713}"), false);
                             store::request_shell_action(ShellAction::LaunchApp(app_id));
                         }
@@ -5926,6 +5944,24 @@ mod tests {
         assert!(!view.guard_empty_idea(&mut cx, &HitAction::IdeaCancelVoice, true));
         assert!(view.guard_empty_idea(&mut cx, &HitAction::BuildFromIdea, false));
         assert!(cx.hosted_ime_state().visible);
+    }
+
+    #[test]
+    fn installed_publish_action_opens_the_existing_receipt() {
+        let mut project = store::build_from_template("habit_grid");
+        assert!(matches!(home_action(&project, false), HitAction::InstallToHome));
+        project.installed = true;
+        assert!(matches!(home_action(&project, true), HitAction::LaunchInstalled(id) if id == project.app_id));
+        assert!(matches!(home_action(&project, false), HitAction::InstallToHome));
+    }
+
+    #[test]
+    fn missing_receipt_and_changed_template_allow_an_update() {
+        let mut project = store::build_from_template("habit_grid");
+        project.installed = true;
+        assert!(!store::matches_home_source(&project, "current", None));
+        assert!(!store::matches_home_source(&project, "current", Some("old")));
+        assert!(store::matches_home_source(&project, "current", Some("current")));
     }
 
     #[test]
