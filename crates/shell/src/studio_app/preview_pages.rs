@@ -360,7 +360,7 @@ impl StudioAppView {
             stage: ProjectStage::Develop,
             version: 1,
             semver: "1.0.0".to_string(),
-            ux_score: active_variant.map(|v| v.judge_score).unwrap_or(96),
+            ux_score: Some(active_variant.map(|v| v.judge_score).unwrap_or(96)),
             installed: false,
             published_to_hub: false,
             updated_at: 0,

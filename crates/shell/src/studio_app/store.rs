@@ -57,12 +57,21 @@ impl ProjectStage {
 }
 
 impl StudioProject {
+    /// An idea has a fallback source on disk, but it is not a chosen template.
+    pub(super) fn is_draft(&self) -> bool {
+        self.template_id.is_none() && !has_generated(self) && !self.installed && !self.published_to_hub
+    }
+
+    /// Legacy projects also assigned the template score to drafts and kept
+    /// it after applying a generated revision. Neither is a rated template.
+    pub(super) fn template_score(&self) -> Option<u8> {
+        self.template_id.as_ref()?;
+        if has_generated(self) { None } else { self.ux_score }
+    }
+
     /// An empty refinement still has a saved app behind it.
     pub(super) fn is_blank_draft(&self) -> bool {
-        self.idea.trim().is_empty()
-            && self.template_id.is_none()
-            && !has_generated(self)
-            && !self.is_published()
+        self.idea.trim().is_empty() && self.is_draft()
     }
 
     /// True when the app is published to App Hub, installed to Home, or in Live stage.
@@ -83,9 +92,16 @@ impl StudioProject {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckStatus {
+    Passed,
+    Failed,
+    Unmeasured,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreflightCheck {
     pub label: String,
-    pub passed: bool,
+    pub status: CheckStatus,
     pub detail: String,
 }
 
@@ -113,7 +129,8 @@ pub struct StudioProject {
     pub stage: ProjectStage,
     pub version: u32,
     pub semver: String,
-    pub ux_score: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ux_score: Option<u8>,
     pub installed: bool,
     pub published_to_hub: bool,
     pub updated_at: u64,
@@ -299,7 +316,7 @@ pub fn load_all_projects_at(root: &Path) -> Vec<StudioProject> {
                 stage: ProjectStage::Live,
                 version: 1,
                 semver: bundle.version.clone(),
-                ux_score: 96,
+                ux_score: None,
                 installed: true,
                 published_to_hub: false,
                 updated_at: now_secs(),
@@ -626,7 +643,7 @@ pub fn build_from_template_custom(
         stage: ProjectStage::Develop,
         version: 1,
         semver: "1.0.0".to_string(),
-        ux_score: chosen_variant.map(|v| v.judge_score).unwrap_or(96),
+        ux_score: Some(chosen_variant.map(|v| v.judge_score).unwrap_or(96)),
         installed: false,
         published_to_hub: false,
         updated_at: ts,
@@ -699,7 +716,7 @@ pub fn build_from_idea(idea: &str, style: StylePreset) -> StudioProject {
         stage: ProjectStage::Idea,
         version: 1,
         semver: "1.0.0".to_string(),
-        ux_score: 96,
+        ux_score: None,
         installed: false,
         published_to_hub: false,
         updated_at: ts,
@@ -887,24 +904,26 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
         bundle_valid = false;
         bundle_detail = err;
     }
-    let ux_ok = project.ux_score >= 95;
     checks.push(PreflightCheck {
         label: "Bundle Valid".to_string(),
-        passed: bundle_valid,
+        status: if bundle_valid { CheckStatus::Passed } else { CheckStatus::Failed },
         detail: bundle_detail,
     });
-    checks.push(PreflightCheck {
-        label: format!("UX Score {}/100", project.ux_score),
-        passed: ux_ok,
-        detail: if ux_ok {
-            "Meets >= 95/100 visual & layout gate".to_string()
-        } else {
-            "Polish in Build step until UX >= 95/100".to_string()
+    checks.push(match project.template_score() {
+        Some(score) => PreflightCheck {
+            label: format!("Template UX {score}/100"),
+            status: if score >= 95 { CheckStatus::Passed } else { CheckStatus::Failed },
+            detail: "App Hub requires at least 95/100.".into(),
+        },
+        None => PreflightCheck {
+            label: "UX not measured".into(),
+            status: CheckStatus::Unmeasured,
+            detail: "No UX review is available for this revision.".into(),
         },
     });
     checks.push(PreflightCheck {
         label: "100% Offline Safe".to_string(),
-        passed: offline_safe,
+        status: if offline_safe { CheckStatus::Passed } else { CheckStatus::Failed },
         detail: if offline_safe {
             "Zero external URLs or unpermitted assets".to_string()
         } else {
@@ -913,7 +932,7 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
     });
     checks.push(PreflightCheck {
         label: format!("Permissions: {permissions_summary}"),
-        passed: true,
+        status: CheckStatus::Passed,
         detail: "Derived deterministically from manifest.json".to_string(),
     });
 
@@ -923,7 +942,7 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
     hasher.update(splash_raw.as_bytes());
     let bundle_hash = format!("{:x}", hasher.finalize());
 
-    let all_passed = checks.iter().all(|c| c.passed);
+    let all_passed = checks.iter().all(|c| c.status == CheckStatus::Passed);
     PreflightReport {
         checks,
         all_passed,
@@ -968,7 +987,9 @@ pub fn export_share_pack(project: &mut StudioProject) -> Result<PathBuf, String>
 
 pub fn export_share_pack_at(root: &Path, project: &mut StudioProject) -> Result<PathBuf, String> {
     let report = run_preflight_at(root, project);
-    if !report.all_passed {
+    // A local preview pack may be unrated. Pending, invalid and unsafe
+    // bundles still fail, as do templates below the existing score threshold.
+    if report.checks.iter().any(|c| c.status == CheckStatus::Failed) {
         return Err("Fix pre-flight checks before exporting a share pack.".to_string());
     }
     let src = generated::source_dir(root, project);
@@ -992,7 +1013,7 @@ pub fn export_share_pack_at(root: &Path, project: &mut StudioProject) -> Result<
         "app_id": project.app_id,
         "title": project.title,
         "version": project.semver,
-        "ux_score": project.ux_score,
+        "ux_score": project.template_score(),
         "sha256": report.bundle_hash,
         "permissions": report.permissions_summary,
         "manifest": std::fs::read_to_string(src.join("manifest.json")).map_err(|e| e.to_string())?,
@@ -1051,7 +1072,7 @@ pub fn prepare_apphub_submission_at(
         "app_id": project.app_id,
         "version": project.semver,
         "sha256": report.bundle_hash,
-        "ux_score": project.ux_score,
+        "ux_score": project.template_score(),
         "permissions": report.permissions_summary,
         "status": "precheck_passed_ready_for_hub",
         "listing": listing,
@@ -1203,6 +1224,7 @@ mod tests {
         let first = build_from_idea("", StylePreset::LiquidOrb);
         let second = build_from_idea("  \n", StylePreset::LiquidOrb);
         assert_eq!(first.idea, "");
+        assert!(json!(first)["ux_score"].is_null());
         assert_eq!(second.idea, "");
         assert_ne!(first.id, second.id);
         assert_ne!(first.app_id, second.app_id);
@@ -1288,6 +1310,9 @@ mod tests {
 
         let pack = export_share_pack_at(&tmp, &mut proj).unwrap();
         assert!(pack.is_file());
+        let json: Value = serde_json::from_slice(&std::fs::read(&pack).unwrap()).unwrap();
+        assert_eq!(json["ux_score"], json!(proj.ux_score));
+        assert!(json["ux_score"].is_number());
         let sub = prepare_apphub_submission_at(&tmp, &mut proj).unwrap();
         assert!(sub.is_file());
         assert_eq!(proj.stage, ProjectStage::Live);
@@ -1309,7 +1334,7 @@ mod tests {
                 let mut proj = create_from_template_at(&tmp, tid).unwrap();
                 proj.id = format!("{}-{}", tid, v.id);
                 proj.style_variant = Some(v.id.to_string());
-                proj.ux_score = v.judge_score;
+                proj.ux_score = Some(v.judge_score);
                 write_project_files_at(&tmp, &proj).unwrap();
                 let report = run_preflight_at(&tmp, &proj);
                 assert!(

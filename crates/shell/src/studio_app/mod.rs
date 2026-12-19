@@ -28,7 +28,7 @@ use makepad_widgets::{
     *,
 };
 use std::time::Instant;
-use store::{PreflightReport, ProjectStage, ShellAction, StudioProject};
+use store::{CheckStatus, PreflightReport, ProjectStage, ShellAction, StudioProject};
 use templates::{StylePreset, TemplateCategory, TEMPLATES};
 
 pub struct StudioCreatorModule;
@@ -694,18 +694,20 @@ fn build_feedback(
 
 #[derive(Debug, PartialEq, Eq)]
 enum BuildSurface {
+    Idea,
     Template,
     Saved,
     Waiting,
     Review(String),
 }
 
-fn build_surface(saved: bool, pending: Option<String>, busy: bool) -> BuildSurface {
+fn build_surface(project: &StudioProject, pending: Option<String>, busy: bool) -> BuildSurface {
     match pending {
         Some(_) if busy => BuildSurface::Waiting,
         Some(token) => BuildSurface::Review(token),
-        None if saved => BuildSurface::Saved,
-        None => BuildSurface::Template,
+        None if store::has_generated(project) => BuildSurface::Saved,
+        None if project.template_id.is_some() => BuildSurface::Template,
+        None => BuildSurface::Idea,
     }
 }
 
@@ -855,7 +857,7 @@ impl StudioAppView {
             ] {
                 let mut proj = store::build_from_template(tpl_id);
                 proj.stage = ProjectStage::Develop;
-                proj.ux_score = score;
+                proj.ux_score = Some(score);
                 proj.last_status = status.to_string();
                 store::write_project_files_async(proj.clone());
                 self.projects.push(proj);
@@ -1495,7 +1497,7 @@ impl StudioAppView {
                 let title = self.projects[i].title.clone();
                 let installed = self.projects[i].installed;
                 let stage = self.projects[i].stage;
-                let ux_score = self.projects[i].ux_score;
+                let status = self.projects[i].status_label();
                 let version = self.projects[i].version;
                 let updated_at = self.projects[i].updated_at;
                 let proj_id = self.projects[i].id.clone();
@@ -1517,7 +1519,7 @@ impl StudioAppView {
                 self.d.label_elided(cx, rect(tx, y + 12.0, tw, 22.0), true, 15.0, ink, HAlign::Left, &title);
 
                 let (pill_bg, pill_fg, pill_txt) = if installed || stage == ProjectStage::Live {
-                    (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D), format!("Live \u{00b7} {ux_score}/100"))
+                    (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D), status.to_string())
                 } else {
                     (rgb(0xE0, 0xF2, 0xFE), rgb(0x03, 0x69, 0xA1), format!("{} \u{00b7} v{version}", stage.badge()))
                 };
@@ -1972,7 +1974,7 @@ impl StudioAppView {
                 let status_lbl = p.status_label();
                 let stage = p.stage;
                 let version = p.version;
-                let ux_score = p.ux_score;
+                let template_score = p.template_score();
                 let time_str = store::relative_time(p.updated_at);
                 let armed_delete = self.pending_delete_id.as_deref() == Some(proj_id.as_str());
 
@@ -2015,7 +2017,8 @@ impl StudioAppView {
                 } else if store::has_generated(&self.projects[idx]) {
                     "Generated app".into()
                 } else {
-                    format!("UX {ux_score}/100")
+                    template_score.map(|score| format!("Template UX {score}/100"))
+                        .unwrap_or_else(|| status_lbl.into())
                 };
                 let meta = format!("{time_str} \u{00b7} v{version} \u{00b7} {source}");
                 self.d.label_elided(cx, rect(tx, y + 58.0, (x + w - tx - 14.0).max(80.0), 16.0), false, 11.0, muted, HAlign::Left, &meta);
@@ -2081,7 +2084,7 @@ impl StudioAppView {
         y += 50.0;
         if let Some(draft) = self.projects.first() {
             let edit = rect(x, y, w, 44.0);
-            self.d.label(cx, edit, true, 14.0, rgb(0x02, 0x84, 0xC7), HAlign::Left, "Enter an idea to continue  ›");
+            self.d.label(cx, edit, true, 14.0, rgb(0x02, 0x84, 0xC7), HAlign::Left, "Open your draft to finish building  ›");
             self.push_hit(edit, HitAction::OpenProject(draft.id.clone()));
         } else {
             self.d.label(cx, rect(x, y, w, 24.0), false, 14.0, rgb(0x64, 0x74, 0x8B), HAlign::Left, "Create an app first to run Pre-Flight checks and publish.");
@@ -2354,23 +2357,36 @@ impl StudioAppView {
         let saved = store::has_generated(project);
         let pending = store::pending_generated(project);
         let busy = pending.is_some() && crate::system_chat::is_turn_active();
-        let surface = build_surface(saved, pending, busy);
-        let back_r = rect(x, y, (w - 176.0).max(44.0), 34.0);
+        let surface = build_surface(project, pending, busy);
+        let source = if saved {
+            "Saved app"
+        } else if project.template_id.is_some() {
+            "Template"
+        } else if project.is_draft() {
+            "Draft"
+        } else {
+            "Installed app"
+        };
+        let controls_w = if project.is_draft() { 112.0 } else { 176.0 };
+        let back_r = rect(x, y, (w - controls_w).max(44.0), 34.0);
         let title_lbl = format!("\u{2039}  {}", project.title);
         self.d.label_elided(cx, back_r, true, 19.0, ink, HAlign::Left, &title_lbl);
         self.push_hit(back_r, HitAction::BackToHome);
 
         let ver_w = 56.0;
         let ver_r = rect(x + w - ver_w, y + 3.0, ver_w, 28.0);
-        self.draw_card_box(cx, ver_r, 14.0, white, border, false);
-        let ver_txt = format!("v{} \u{21ba}", project.version);
-        self.d.label(cx, ver_r, true, 12.0, rgb(0x33, 0x41, 0x55), HAlign::Center, &ver_txt);
-        self.push_hit(ver_r, HitAction::RollbackVersion);
+        if !project.is_draft() {
+            self.draw_card_box(cx, ver_r, 14.0, white, border, false);
+            let ver_txt = format!("v{} \u{21ba}", project.version);
+            self.d.label(cx, ver_r, true, 12.0, rgb(0x33, 0x41, 0x55), HAlign::Center, &ver_txt);
+            self.push_hit(ver_r, HitAction::RollbackVersion);
+        }
 
         let ux_w = 104.0;
-        let ux_r = rect(ver_r.pos.x - ux_w - 8.0, y + 3.0, ux_w, 28.0);
+        let edge = if project.is_draft() { x + w } else { ver_r.pos.x - 8.0 };
+        let ux_r = rect(edge - ux_w, y + 3.0, ux_w, 28.0);
         self.d.rounded(cx, ux_r, 14.0, rgb(0xE0, 0xF2, 0xFE));
-        self.d.label(cx, ux_r, true, 12.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, if saved { "Saved app" } else { "Template" });
+        self.d.label(cx, ux_r, true, 12.0, rgb(0x03, 0x69, 0xA1), HAlign::Center, source);
         y += 42.0;
 
         // 4-Step Progress Bar
@@ -2431,6 +2447,19 @@ impl StudioAppView {
         }
         if surface == BuildSurface::Template {
             y = self.draw_template_canvas(cx, project, x, y, w, t);
+        } else if surface == BuildSurface::Idea {
+            self.d.label(cx, rect(x, y, w, 24.0), true, 14.0, ink, HAlign::Left, "Your idea");
+            y += 28.0;
+            for line in wrap_lines(&project.idea, (w / 7.0) as usize, 4) {
+                self.d.label_elided(cx, rect(x, y, w, 22.0), false, 14.0, muted, HAlign::Left, &line);
+                y += 22.0;
+            }
+            if !self.builds.contains_key(&project.id) {
+                let edit = rect(x, y, w, 44.0);
+                self.d.label(cx, edit, true, 14.0, rgb(0x02, 0x84, 0xC7), HAlign::Left, "Return to Idea to start building  ›");
+                self.push_hit(edit, HitAction::SetStage(ProjectStage::Idea));
+                y += 44.0;
+            }
         } else if surface == BuildSurface::Saved {
             let refine = rect(x, y, w, 44.0);
             self.d.label(cx, refine, true, 14.0, ink, HAlign::Center, "Refine with text  ›");
@@ -2439,12 +2468,11 @@ impl StudioAppView {
         }
 
         // Optional collapsible Code Inspector drawer (cached — zero disk I/O per frame!)
-        if self.code_drawer_open {
+        if self.code_drawer_open && !project.is_draft() {
             let code_h = 160.0;
             if self.rect_visible(y, code_h) {
                 let code_r = rect(x, y, w, code_h);
                 self.d.rounded(cx, code_r, 18.0, rgb(0x0F, 0x17, 0x2A));
-                let source = if saved { "Saved app" } else { "Template" };
                 let label = format!("{source} v{} · main.splash", project.version);
                 self.d.label(cx, rect(x + 14.0, y + 10.0, w - 28.0, 18.0), true, 11.5, rgb(0x38, 0xBD, 0xF8), HAlign::Left, &label);
                 let lines = self.code_lines_for(project);
@@ -4411,14 +4439,27 @@ impl StudioAppView {
             }
         }
 
-        // Right Publish -> CTA + </> code drawer toggle
         let pub_w = 96.0;
         let pub_r = rect(x + w - pub_w - 10.0, y + 12.0, pub_w, 42.0);
+        let code_r = rect(pub_r.pos.x - 46.0, y + 14.0, 38.0, 38.0);
+
+        // The status area must never start a recording, even if the
+        // Assistant finishes between drawing the button and tapping it.
+        let mid_x = mic_r.pos.x + 54.0;
+        let right = if project.is_draft() { x + w - 10.0 } else { code_r.pos.x - 6.0 };
+        let mid = rect(mid_x, y + 8.0, (right - mid_x).max(36.0), h - 16.0);
+        let (label, action) = refine_center(recording, transcribing);
+        self.d.label_elided(cx, mid, true, 12.0, white, HAlign::Center, label);
+        self.push_hit(mid, action);
+
+        // A draft has no app to publish or inspect until Apply.
+        if project.is_draft() {
+            return;
+        }
         self.draw_grad_pill(cx, pub_r, 21.0, rgb(0x0E, 0xA5, 0xE9), rgb(0x25, 0x63, 0xEB));
         self.d.label(cx, pub_r, true, 13.5, white, HAlign::Center, "Publish \u{2192}");
         self.push_hit(pub_r, HitAction::SetStage(ProjectStage::Publish));
 
-        let code_r = rect(pub_r.pos.x - 46.0, y + 14.0, 38.0, 38.0);
         self.d.rounded(
             cx,
             code_r,
@@ -4431,14 +4472,6 @@ impl StudioAppView {
         );
         self.d.label(cx, code_r, true, 12.0, alpha(white, 0.88), HAlign::Center, "</>");
         self.push_hit(code_r, HitAction::ToggleCodeDrawer);
-
-        // The status area must never start a recording, even if the
-        // Assistant finishes between drawing the button and tapping it.
-        let mid_x = mic_r.pos.x + 54.0;
-        let mid = rect(mid_x, y + 8.0, (code_r.pos.x - mid_x - 6.0).max(36.0), h - 16.0);
-        let (label, action) = refine_center(recording, transcribing);
-        self.d.label_elided(cx, mid, true, 12.0, white, HAlign::Center, label);
-        self.push_hit(mid, action);
     }
 
     // ------------------------------------------------------------------
@@ -4481,7 +4514,7 @@ impl StudioAppView {
 
         y = self.draw_stepper(cx, x, y, w, if is_live { ProjectStage::Live } else { ProjectStage::Publish });
 
-        if self.awaiting_build(project) {
+        if project.is_draft() || self.awaiting_build(project) {
             let button = rect(x, y, w, 54.0);
             self.draw_card_box(cx, button, 18.0, white, border, false);
             self.d.label_elided(cx, button, true, 14.0, blue, HAlign::Center, "Finish reviewing your build  ›");
@@ -4490,10 +4523,10 @@ impl StudioAppView {
         }
 
         // App Store Listing Preview Card (tinted with active Judge-certified StyleVariant!)
-        let generated = store::has_generated(project);
+        let show_template = project.template_id.is_some() && !store::has_generated(project);
         let archetype = self.preview_archetype(project);
-        let active_variant = if generated { None } else { templates::find_style_variant(archetype, project.style_variant.as_deref()) };
-        let list_h = if generated { 98.0 } else { 186.0 };
+        let active_variant = if show_template { templates::find_style_variant(archetype, project.style_variant.as_deref()) } else { None };
+        let list_h = if show_template { 186.0 } else { 98.0 };
         let list_r = rect(x, y, w, list_h);
         self.draw_card_box(cx, list_r, 24.0, white, border, false);
 
@@ -4558,7 +4591,7 @@ impl StudioAppView {
             "focus_timer" => ["Chrono", "Presets", "Blocks"],
             _ => ["Water Orb", "4-7-8 Breath", "Rituals"],
         };
-        let thumbnails = if generated { &[][..] } else { &thumb_labels[..] };
+        let thumbnails = if show_template { &thumb_labels[..] } else { &[][..] };
         for (i, lbl) in thumbnails.iter().enumerate() {
             let tr = rect(x + 16.0 + (i as f64) * (thumb_w + thumb_gap), thumb_y, thumb_w, thumb_h);
             if i == 0 {
@@ -4619,10 +4652,10 @@ impl StudioAppView {
             let col = i % 2;
             let row = i / 2;
             let br = rect(x + 12.0 + (col as f64) * (cw + 10.0), y + 12.0 + (row as f64) * 44.0, cw, 34.0);
-            let (bg, fg, mark) = if check.passed {
-                (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D), "\u{2713}")
-            } else {
-                (rgb(0xFE, 0xE2, 0xE2), rgb(0xB9, 0x1C, 0x1C), "!")
+            let (bg, fg, mark) = match check.status {
+                CheckStatus::Passed => (rgb(0xDC, 0xFC, 0xE7), rgb(0x15, 0x80, 0x3D), "\u{2713}"),
+                CheckStatus::Failed => (rgb(0xFE, 0xE2, 0xE2), rgb(0xB9, 0x1C, 0x1C), "!"),
+                CheckStatus::Unmeasured => (rgb(0xF1, 0xF5, 0xF9), muted, ""),
             };
             self.d.rounded(cx, br, 12.0, bg);
             let txt = format!("{} {mark}", check.label);
@@ -4635,7 +4668,7 @@ impl StudioAppView {
         y += 24.0;
 
         // Primary Hero Action Card: Publish to App Hub
-        let hub_h = 114.0;
+        let hub_h = if report.all_passed { 114.0 } else { 82.0 };
         let hub_r = rect(x, y, w, hub_h);
         self.aurora.color_a = rgb(0x17, 0x15, 0x52);
         self.aurora.color_b = rgb(0x02, 0x84, 0xC7);
@@ -4661,13 +4694,17 @@ impl StudioAppView {
             17.0,
             white,
             HAlign::Left,
-            if project.published_to_hub {
+            if !report.all_passed {
+                "App Hub checks incomplete"
+            } else if project.published_to_hub {
                 "Submitted to App Hub \u{2713}"
             } else {
                 "Publish to App Hub"
             },
         );
-        let sub_line = if project.published_to_hub {
+        let sub_line = if !report.all_passed {
+            "All checks must pass before submission.".to_string()
+        } else if project.published_to_hub {
             format!("Pre-check passed \u{00b7} SHA256 {}", &report.bundle_hash[..10])
         } else {
             "One-tap submit \u{00b7} Deterministic gate \u{00b7} Zero CLI".to_string()
@@ -4682,19 +4719,21 @@ impl StudioAppView {
             &sub_line,
         );
 
-        let cta_w = 122.0;
-        let cta_r = rect(x + w - cta_w - 14.0, y + hub_h - 44.0, cta_w, 34.0);
-        self.d.rounded(cx, cta_r, 17.0, white);
-        self.d.label(
-            cx,
-            cta_r,
-            true,
-            13.0,
-            rgb(0x1E, 0x3A, 0x8A),
-            HAlign::Center,
-            if project.published_to_hub { "Update Hub" } else { "Publish Now" },
-        );
-        self.push_hit(hub_r, HitAction::PublishToAppHub);
+        if report.all_passed {
+            let cta_w = 122.0;
+            let cta_r = rect(x + w - cta_w - 14.0, y + hub_h - 44.0, cta_w, 34.0);
+            self.d.rounded(cx, cta_r, 17.0, white);
+            self.d.label(
+                cx,
+                cta_r,
+                true,
+                13.0,
+                rgb(0x1E, 0x3A, 0x8A),
+                HAlign::Center,
+                if project.published_to_hub { "Update Hub" } else { "Publish Now" },
+            );
+            self.push_hit(hub_r, HitAction::PublishToAppHub);
+        }
         y += hub_h + 12.0;
 
         // Two Secondary Cards side-by-side: Install to Home | Share QR Pack
@@ -4795,7 +4834,7 @@ impl StudioAppView {
             Screen::PublishOverview => (!self.projects.is_empty()).then_some(0),
             _ => None,
         }?;
-        (!self.projects[idx].is_blank_draft()).then_some(idx)
+        (!self.projects[idx].is_draft()).then_some(idx)
     }
 
     fn needs_idea(&self, action: &HitAction) -> bool {
@@ -4946,9 +4985,9 @@ impl StudioAppView {
                 self.editing_idea = false;
                 cx.hide_text_ime();
                 if matches!(stage, ProjectStage::Publish | ProjectStage::Live)
-                    && self.current_project().is_some_and(|p| self.awaiting_build(p))
+                    && self.current_project().is_some_and(|p| p.is_draft() || self.awaiting_build(p))
                 {
-                    self.show_toast(cx, "Finish reviewing the build before publishing.", true);
+                    self.show_toast(cx, "Finish building your app before publishing.", true);
                     cx.redraw_area(self.area);
                     return;
                 }
@@ -4980,7 +5019,7 @@ impl StudioAppView {
                     p.style_variant = Some(variant_id.to_string());
                     p.updated_at = store::now_secs();
                     let title = if let Some(v) = templates::find_style_variant(&tid, Some(variant_id)) {
-                        p.ux_score = v.judge_score;
+                        p.ux_score = Some(v.judge_score);
                         p.last_status = format!("Style: {} (Judge {}/100)", v.title, v.judge_score);
                         format!("{} ({}/100)", v.title, v.judge_score)
                     } else {
@@ -5210,7 +5249,7 @@ impl StudioAppView {
                             .unwrap_or(0);
                         let next = &variants[(cur_idx + 1) % variants.len()];
                         p.style_variant = Some(next.id.to_string());
-                        p.ux_score = next.judge_score;
+                        p.ux_score = Some(next.judge_score);
                         p.updated_at = store::now_secs();
                         p.last_status = format!("Style: {} (Judge {}/100)", next.title, next.judge_score);
                         store::write_project_files_async(p.clone());
@@ -5749,13 +5788,17 @@ mod tests {
     #[test]
     fn only_an_idle_validated_result_offers_review_and_apply() {
         use BuildSurface::*;
-        assert_eq!(build_surface(false, None, false), Template);
-        assert_eq!(build_surface(true, None, false), Saved);
-        for saved in [false, true] {
+        let mut project = store::build_from_idea("Counter", StylePreset::SunsetTide);
+        assert_eq!(build_surface(&project, None, false), Idea);
+        let template = store::build_from_template("parislumiere");
+        assert_eq!(build_surface(&template, None, false), Template);
+        project.generated = Some("a".repeat(64));
+        assert_eq!(build_surface(&project, None, false), Saved);
+        for p in [&template, &project] {
             let token = Some("current-result".to_string());
-            assert_eq!(build_surface(saved, token.clone(), true), Waiting);
+            assert_eq!(build_surface(p, token.clone(), true), Waiting);
             // The window and turn can be gone by the time My Work is reopened.
-            assert_eq!(build_surface(saved, token, false), Review("current-result".into()));
+            assert_eq!(build_surface(p, token, false), Review("current-result".into()));
         }
     }
 
@@ -5879,6 +5922,45 @@ mod tests {
     }
 
     #[test]
+    fn a_new_idea_shows_build_feedback_without_template_actions() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        let mut idea = store::build_from_idea("Task Planner", StylePreset::SunsetTide);
+        idea.stage = ProjectStage::Develop;
+        view.builds.insert(idea.id.clone(), Ok("queued".into()));
+        let pass = DrawPass::new(&mut cx);
+        let size = dvec2(384.0, 760.0);
+        pass.set_size(&mut cx, size);
+        let mut list = DrawList2d::new(&mut cx);
+        let event = DrawEvent::default();
+        let mut draw = CxDraw::new(&mut cx, &event);
+        let mut cx = Cx2d::new(&mut draw);
+        cx.begin_pass(&pass, Some(1.0));
+        list.begin_always(&mut cx);
+        cx.begin_root_turtle(size, Layout::flow_overlay());
+        for (project, template) in [(idea, false), (store::build_from_template("parislumiere"), true)] {
+            view.screen = Screen::Workspace { project_id: project.id.clone() };
+            view.projects.push(project);
+            view.draw_all(&mut cx, rect(0.0, 0.0, size.x, size.y));
+            let actions = || view.hits.iter().map(|(_, a)| a);
+            assert_eq!(actions().any(|a| matches!(a, HitAction::FullScreenPreview)), template);
+            assert_eq!(actions().any(|a| matches!(a, HitAction::SelectVariant(_))), template);
+            assert_eq!(actions().any(|a| matches!(a, HitAction::ToggleCodeDrawer)), template);
+            assert_eq!(actions().any(|a| matches!(a, HitAction::RollbackVersion)), template);
+            if !template {
+                // The build feedback must remain actionable above the voice dock.
+                assert!(view.hits.iter().any(|(r, a)| {
+                    matches!(a, HitAction::OpenAssistant) && r.pos.y < size.y / 2.0
+                }));
+            }
+        }
+        cx.end_pass_sized_turtle();
+        list.end(&mut cx);
+        cx.end_pass(&pass);
+    }
+
+    #[test]
     fn cleared_idea_accepts_only_the_replacement_and_cannot_build_empty() {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         let widget = studio_widget(&mut cx);
@@ -5937,13 +6019,15 @@ mod tests {
     }
 
     #[test]
-    fn publish_overview_cannot_install_or_export_a_new_blank_draft() {
+    fn publish_overview_cannot_install_or_export_an_unbuilt_draft() {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         let widget = studio_widget(&mut cx);
         let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
         view.projects.push(store::build_from_idea("", StylePreset::LiquidOrb));
         view.projects.push(store::build_from_template("habit_grid"));
         view.screen = Screen::PublishOverview;
+        assert_eq!(view.publish_index(), None);
+        view.projects[0].idea = "Task Planner".into();
         assert_eq!(view.publish_index(), None);
         let id = view.projects[1].id.clone();
         view.execute_action(&mut cx, HitAction::OpenProject(id));
