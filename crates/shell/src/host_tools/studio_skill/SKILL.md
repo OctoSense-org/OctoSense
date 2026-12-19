@@ -17,7 +17,7 @@ Build offline Splash apps (`manifest.json` + `main.splash`) on this device while
 
 ## Studio project previews
 
-For a Studio preview request, skip the loop below. Write or refine both files in the specified folder with the given manifest ID. Call `render()` only on a view with its own `on_render`. Check, open by `bundle_path`, inspect and test a reversible action via `studio.input`. Verify the visible change via `studio.inspect`. Fix issues, undo test changes and leave the preview open. Skip delegation, images, installation and publishing.
+Skip the standalone loop. Edit both files in the assigned folder with the given ID. Refresh labels after loading saved state and after edits. Call `render()` only on a view with its own `on_render`. Check, open by `bundle_path`, inspect and test a reversible action via `studio.input`. Verify the change via `studio.inspect`. Fix issues, undo test changes and leave the preview open. Skip delegation, images, installation and publishing.
 
 ## The loop for standalone app creation (Image-First UX -> >=95/100 Live Splash)
 
@@ -42,4 +42,4 @@ For a Studio preview request, skip the loop below. Write or refine both files in
 
 ## Examples
 
-`studio.image {"prompt": "Apple Design Award iOS portrait UI mockup of a notes app, soft grouped canvas, elevated white cards, custom header pill, crisp typography", "size": "1024x1536", "class": "strong"}` -> poll if `running` -> `view_image` -> `write_file` -> `studio.bundle_check {"bundle_path": "my-notes"}` -> `studio.open` -> `studio.inspect` -> `view_image` (audit >= 95/100) -> `studio.input` -> `studio.close` -> `studio.install`.
+`studio.image {"prompt": "iOS notes app, elevated cards, crisp typography", "size": "1024x1536", "class": "strong"}` -> poll if `running` -> `view_image` -> `write_file` -> `studio.bundle_check {"bundle_path": "my-notes"}` -> `studio.open` -> `studio.inspect` -> `view_image` (audit >= 95/100) -> `studio.input` -> `studio.close` -> `studio.install`.
