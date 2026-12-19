@@ -223,6 +223,9 @@ pub struct Driver {
     registered: Option<Vec<String>>,
     /// A registration is on its way.
     registering: bool,
+    /// Wait for the kernel to acknowledge the restricted preview set before
+    /// sending the idea, including when ordinary registration is in flight.
+    waiting_for_tools: Option<(String, Value)>,
     /// The set the kernel refused on this link: not asked again until the
     /// set changes or the link does.
     refused: Option<Vec<String>>,
@@ -252,6 +255,7 @@ impl Driver {
             system_host: Box::new(ShellSystemHost),
             registered: None,
             registering: false,
+            waiting_for_tools: None,
             refused: None,
             outbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -283,7 +287,11 @@ impl Driver {
         if !self.opened || self.registering || self.link.is_none() {
             return;
         }
-        let decls = self.system_host.declarations();
+        let decls = if self.model.active_preview().is_some() {
+            crate::host_tools::studio::preview_declarations()
+        } else {
+            self.system_host.declarations()
+        };
         let names: Vec<String> = decls.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
         if self.refused.as_ref() == Some(&names) {
             return;
@@ -301,6 +309,19 @@ impl Driver {
         if !self.request(host_tools::REGISTER, params, Pending::Register { tools: names }) {
             self.registering = false;
         }
+    }
+
+    fn start_registered_turn(&mut self) {
+        if self.registering { return; }
+        let Some((turn, params)) = self.waiting_for_tools.take() else { return };
+        if self.model.phase().running_turn() != Some(turn.as_str()) { return; }
+        let preview_set = self.registered_tools().is_some_and(|names| names == crate::host_tools::studio::PREVIEW_TOOLS);
+        if preview_set != self.model.active_preview().is_some() {
+            self.model.start_rejected(&turn, "The assistant could not switch tools. Try again.");
+            self.sync_tools();
+            return;
+        }
+        self.request("turn/start", params, Pending::Turn { turn });
     }
 
     /// Send the relay's answers on this link.
@@ -464,9 +485,6 @@ impl Driver {
                     self.model.notice("Wait for the current answer, or stop it first.");
                     return;
                 }
-                // A grant that could not be registered yet (no credential
-                // at open) is tried again before the turn.
-                self.sync_tools();
                 if matches!(&note, TurnNote::Chat(_)) {
                     crate::studio_app::store::follow_up(self.model.last_prompt_turn(), &turn);
                 }
@@ -508,7 +526,13 @@ impl Driver {
                 };
                 let input = if note.is_empty() { text } else { format!("{note}\n{text}") };
                 let params = json!({"session_id": SYSTEM_SESSION, "turn_id": turn, "input": [{"kind": "text", "text": input}]});
-                self.request("turn/start", params, Pending::Turn { turn });
+                // A new explicit send may retry a previously refused roster.
+                self.refused = None;
+                self.sync_tools();
+                if self.opened {
+                    self.waiting_for_tools = Some((turn, params));
+                    self.start_registered_turn();
+                }
             }
             Command::Interrupt => {
                 if let Some(turn) = self.model.phase().running_turn().map(str::to_string) {
@@ -519,8 +543,11 @@ impl Driver {
                         }
                     }
                     self.end_calls();
-                    self.request("turn/interrupt", json!({"session_id": SYSTEM_SESSION, "turn_id": turn}), Pending::Other("turn/interrupt"));
+                    if self.waiting_for_tools.take().is_none() {
+                        self.request("turn/interrupt", json!({"session_id": SYSTEM_SESSION, "turn_id": turn}), Pending::Other("turn/interrupt"));
+                    }
                     self.model.end_turn(&turn, Some("Stopped."));
+                    self.sync_tools();
                 }
             }
             Command::NewConversation => {
@@ -565,6 +592,7 @@ impl Driver {
         // A host session set lives as long as its connection.
         self.registered = None;
         self.registering = false;
+        self.waiting_for_tools = None;
         self.refused = None;
         self.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.end_calls();
@@ -689,7 +717,13 @@ impl Driver {
         if session != SYSTEM_SESSION {
             return;
         }
+        let was_preview = self.model.active_preview().is_some();
         let effects = self.model.apply(method, &params);
+        if was_preview && self.model.active_preview().is_none() {
+            self.waiting_for_tools = None;
+            self.end_calls();
+            self.sync_tools();
+        }
         self.effects.extend(effects);
         if self.model.take_reload() {
             self.load_history();
@@ -747,6 +781,7 @@ impl Driver {
             Pending::Turn { turn } => {
                 if let Some(why) = error_text {
                     self.model.start_rejected(&turn, &why);
+                    self.sync_tools();
                 }
             }
             Pending::NewConversation => {
@@ -761,13 +796,14 @@ impl Driver {
                 match error_text {
                     None => self.registered = Some(tools),
                     Some(why) => {
-                        self.registered = None;
+                        // A refusal does not prove the previous set was withdrawn.
                         self.refused = Some(tools.clone());
                         self.model.notice(format!("The assistant could not be offered its granted tools ({}): {why}", tools.join(", ")));
                     }
                 }
                 // The grant may have changed meanwhile.
                 self.sync_tools();
+                self.start_registered_turn();
             }
             Pending::Other("peer/tool/result") => {
                 if let Some(why) = error_text {

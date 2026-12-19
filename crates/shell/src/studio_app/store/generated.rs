@@ -321,13 +321,6 @@ fn require_idle() -> Result<(), String> {
     Ok(())
 }
 
-fn require_access() -> Result<(), String> {
-    if !crate::dev_mode::grants_all(crate::host_tools::SYSTEM) {
-        return Err("Assistant needs Studio access in Developer options.".into());
-    }
-    Ok(())
-}
-
 fn open(src: &Path, id: &str) -> Result<String, String> {
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
     return crate::host_tools::studio_bundles::open_project_preview(src, id);
@@ -340,7 +333,6 @@ fn open(src: &Path, id: &str) -> Result<String, String> {
 
 pub fn review_generated(p: &StudioProject, token: &str) -> Result<String, String> {
     require_idle()?;
-    require_access()?;
     flush_pending_writes();
     let src = candidate_dir(&projects_root(), p, token)?;
     verify(&src, &p.app_id, token.split_once(':').ok_or(STALE)?.1)?;
@@ -348,7 +340,6 @@ pub fn review_generated(p: &StudioProject, token: &str) -> Result<String, String
 }
 
 pub fn open_generated(p: &StudioProject) -> Result<String, String> {
-    require_access()?;
     flush_pending_writes();
     let key = p.generated.as_deref().ok_or(STALE)?;
     let src = source_dir(&projects_root(), p);
@@ -371,7 +362,9 @@ pub fn discard_generated(p: &mut StudioProject, token: &str) -> Result<String, S
 
 pub fn apply_generated(p: &mut StudioProject, token: &str) -> Result<String, String> {
     require_idle()?;
-    require_access()?;
+    if !crate::host_tools::studio::skill::OFFERED {
+        return Err("This build lacks Studio AI tools.".into());
+    }
     flush_pending_writes();
     apply_at(&projects_root(), p, token)
 }

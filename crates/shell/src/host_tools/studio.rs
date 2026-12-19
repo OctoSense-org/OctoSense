@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const RENDER: &str = "studio.render";
+/// Only for the host-created Studio turn, never persistent installs or images.
+pub(crate) const PREVIEW_TOOLS: &[&str] = &[
+    "studio.bundle_check", "studio.open", "studio.input", "studio.inspect", "studio.close",
+];
 pub const APP_TOOLS: &[&str] = &[
     "studio.bundle_check",
     "studio.open",
@@ -131,13 +135,13 @@ pub fn system_workspace_opened(path: Option<&str>) {
         .and_then(|p| std::fs::canonicalize(p).ok());
 }
 
-/// Prepare the project before the first file write. The workspace must come
-/// from this system session and the grant must still be active after queuing.
+/// Prepare only a pending project, using the kernel-confirmed workspace and
+/// the host's own folder assignment. No Developer Mode grant is created.
 #[cfg(unix)]
 pub(crate) fn prepare_system_preview(folder: &str) -> Result<crate::system_chat::session::PreviewSource, String> {
     use crate::system_chat::session::PreviewSource;
-    if !crate::dev_mode::grants_all(SYSTEM) {
-        return Err("Assistant needs Studio access in Developer options.".into());
+    if !skill::OFFERED {
+        return Err("This build lacks Studio AI tools.".into());
     }
     let root = SYSTEM_WORKSPACE.lock().unwrap_or_else(|e| e.into_inner()).clone()
         .ok_or("Studio needs a confirmed Assistant workspace.")?;
@@ -217,6 +221,10 @@ pub(super) fn authorized(app: &str, tag: &crate::dev_mode::DevTag) -> bool {
     crate::dev_mode::tag_valid(tag) && crate::dev_mode::grants_all(app)
 }
 
+pub(crate) fn preview_declarations() -> Vec<Value> {
+    PREVIEW_TOOLS.iter().map(|name| app_declaration(SYSTEM, name)).collect()
+}
+
 #[derive(Default)]
 pub struct StudioExecutor {
     running: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
@@ -249,10 +257,17 @@ impl ToolExecutor for StudioExecutor {
 impl StudioExecutor {
     fn execute_scoped(&self, call: HostToolCall, reply: ToolReply, root: PathBuf) {
         let app = app_of_peer(&call.calling_app).to_string();
-        let Some(tag) = crate::dev_mode::tag().filter(|t| authorized(&app, t)) else {
+        let tag = crate::dev_mode::tag().filter(|t| authorized(&app, t));
+        #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+        let tag = if skill::OFFERED && crate::system_chat::preview_target(&call).is_some() {
+            Some(super::studio_bundles::creator_tag())
+        } else {
+            tag
+        };
+        let Some(tag) = tag else {
             reply.finish(ToolOutcome::error(
                 "not_granted",
-                "studio.render needs developer mode for the calling agent",
+                "This Studio tool requires a live project preview or a developer grant",
             ));
             return;
         };

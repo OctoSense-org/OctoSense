@@ -56,6 +56,7 @@ pub enum Action {
 }
 pub struct Request {
     pub id: String,
+    pub preview_live: Option<Arc<AtomicBool>>,
     pub owner: String,
     pub dev_tag: DevTag,
     pub instance_id: String,
@@ -137,7 +138,9 @@ fn valid(p: &Pending) -> Result<(), String> {
     if p.cancelled.load(Ordering::Acquire) {
         return Err("studio_cancelled".into());
     }
-    if !granted(&p.request.owner, &p.request.dev_tag) {
+    if p.request.preview_live.as_ref().is_some_and(|live| !live.load(Ordering::Acquire))
+        || !granted(&p.request.owner, &p.request.dev_tag)
+    {
         return Err("studio_grant_expired".into());
     }
     if p.started.elapsed() >= REQUEST_TIMEOUT {
@@ -1080,6 +1083,7 @@ mod tests {
         let pending = Pending {
             request: Request {
                 id: format!("close-order-{}", uuid::Uuid::new_v4()),
+                preview_live: None,
                 instance_id: "test-instance".into(),
                 owner: "system".into(),
                 dev_tag: DevTag {

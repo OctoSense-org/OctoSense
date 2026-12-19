@@ -672,7 +672,8 @@ impl Relay {
         let (caller, granted) = match call.caller_kind {
             _ if super::studio::is_tool(&tool) => (
                 if call.caller_kind == CallerKind::System { Caller::SystemAgent } else { Caller::OwnAgent { client: call.client.clone() } },
-                super::studio::SUPPORTED && calling == owner && env.grants_all(&calling)
+                super::studio::SUPPORTED && calling == owner
+                    && (env.grants_all(&calling) || crate::system_chat::preview_target(&call).is_some())
                     && (call.caller_kind == CallerKind::AppPeer || calling == SYSTEM)
                     && super::studio::granted_to(&calling, &tool),
             ),

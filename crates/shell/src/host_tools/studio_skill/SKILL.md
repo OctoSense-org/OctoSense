@@ -5,7 +5,7 @@ description: App Studio: mockup, write, check, preview, test and install an offl
 
 # App Studio
 
-Build offline Splash apps (`manifest.json` + `main.splash`) on this device while developer mode is on.
+Build offline Splash apps in a Studio preview. Standalone tools require Developer Mode.
 
 `main.splash` is **Splash** (not SwiftUI, Kotlin, JS or Lua: no `VStack`, `struct`, `state {}`, `.padding()`). Only what `reference.md` lists exists. Read `reference.md` in chunks (`start_line`/`limit`, ~300 lines) and start from `template/main.splash` and `template/manifest.json`.
 

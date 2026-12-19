@@ -342,6 +342,144 @@ fn studio_preview_does_not_send_the_idea_when_workspace_setup_fails() {
 }
 
 #[test]
+#[cfg(all(unix, dev_mode, any(feature = "app-hub", native_mobile)))]
+fn studio_preview_uses_a_temporary_tool_set_on_a_cold_connection() {
+    let grants = Grants::default();
+    grants.0.lock().unwrap().0 = vec![json!({"name":"agents.list"})];
+    let (mut d, fake, _) = driver_with(grants);
+    start_preview(&mut d);
+    let previews = ["studio.bundle_check", "studio.open", "studio.input", "studio.inspect", "studio.close"];
+    assert_eq!(d.registered_tools().unwrap(), previews);
+    {
+        let sent = &fake.s().sent;
+        let start = sent.iter().position(|(m, _)| m == "turn/start").unwrap();
+        assert!(sent[..start].iter().any(|(m, p)| m == "peer/tools/register" && p["tools"][0]["name"] == previews[0]));
+    }
+    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    settle(&mut d);
+    assert_eq!(d.registered_tools().unwrap(), ["agents.list"]);
+}
+
+#[test]
+#[cfg(all(unix, dev_mode, any(feature = "app-hub", native_mobile)))]
+fn studio_preview_never_sends_the_idea_if_registration_fails() {
+    let (mut d, fake) = opened();
+    d.command(Command::SendNoted {
+        text: "Only for a preview".into(), turn: "build".into(),
+        note: super::session::TurnNote::StudioPreview {
+            folder: "studio-test".into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+        },
+    });
+    assert!(fake.sent("turn/start").is_empty());
+    {
+        let mut s = fake.s();
+        let ack: Value = serde_json::from_str(&s.inbox.pop_front().unwrap()).unwrap();
+        s.inbox.push_back(json!({"id":ack["id"],"error":{"message":"denied"}}).to_string());
+    }
+    settle(&mut d);
+    assert!(fake.sent("turn/start").is_empty());
+    assert!(d.model.turn_failed("build"));
+    d.command(Command::SendNoted {
+        text: "Retry".into(), turn: "retry".into(),
+        note: super::session::TurnNote::StudioPreview {
+            folder: "studio-test".into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+        },
+    });
+    settle(&mut d);
+    assert_eq!(fake.sent("turn/start").len(), 1);
+    assert_eq!(fake.sent("turn/start")[0]["turn_id"], "retry");
+}
+
+#[test]
+fn studio_preview_interrupted_while_registering_restores_chat_before_sending() {
+    let (mut d, fake) = opened();
+    d.command(Command::SendNoted {
+        text: "Create counter".into(), turn: "build".into(),
+        note: super::session::TurnNote::StudioPreview {
+            folder: "studio-test".into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+        },
+    });
+    d.command(Command::Interrupt);
+    d.command(Command::Send("Hello".into()));
+    assert!(fake.sent("turn/start").is_empty());
+    settle(&mut d);
+    assert_eq!(d.registered_tools().unwrap().len(), 0);
+    assert_eq!(fake.sent("turn/start").len(), 1);
+    assert_eq!(fake.sent("turn/start")[0]["input"][0]["text"], "Hello");
+}
+
+#[test]
+fn studio_preview_stops_on_interruption_or_a_superseding_client() {
+    for interrupt in [true, false] {
+        let (mut d, fake) = opened();
+        d.command(Command::SendNoted {
+            text: "Create counter".into(), turn: "build".into(),
+            note: super::session::TurnNote::StudioPreview {
+                folder: "studio-test".into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+            },
+        });
+        if interrupt {
+            d.command(Command::Interrupt);
+        } else {
+            let mut s = fake.s();
+            s.inbox.push_front(json!({"method":"turn/started","params":{
+                "session_id":SYSTEM_SESSION,"turn_id":"other"
+            }}).to_string());
+        }
+        settle(&mut d);
+        assert!(fake.sent("turn/start").is_empty());
+        assert!(d.model.turn_failed("build"));
+        if !interrupt { assert_eq!(d.model.phase().running_turn(), Some("other")); }
+        fake.notify("turn/started", json!({"turn_id":"build"}));
+        settle(&mut d);
+        assert_eq!(d.model.active_preview(), None);
+        assert_ne!(d.model.phase().running_turn(), Some("build"));
+    }
+}
+
+#[test]
+fn studio_preview_is_limited_to_its_folder_and_ready_instance() {
+    let mut model = ChatModel::new();
+    let open = json!({"bundle_path":"studio-test"});
+    let id = "dev.studio.test";
+    model.start_turn("build", "Studio preview");
+    assert_eq!(model.preview_target("build", "studio.open", &open), None);
+    model.begin_preview("build", "studio-test".into(), id.into());
+    assert_eq!(model.preview_target("build", "studio.open", &open), Some(id));
+    assert_eq!(model.preview_target("other", "studio.open", &open), None);
+    assert_eq!(model.preview_target("build", "studio.install", &open), None);
+    assert_eq!(model.preview_target("build", "studio.open", &json!({"app_id":id})), None);
+    let input = json!({"instance_id":"i"});
+    for (app, expected) in [("different", None), (id, Some(id))] {
+        model.preview_result("build", &json!({"ok":true,"data":{"ready":true,"instance_id":"i","bundle":{"app_id":app}}}));
+        assert_eq!(model.preview_target("build", "studio.input", &input), expected);
+    }
+    let pending = model.clone();
+    let live = pending.preview_lifetime("build").unwrap();
+    model.end_turn("build", None);
+    assert!(!live.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(pending.preview_target("build", "studio.input", &input), None);
+    assert_eq!(model.preview_target("build", "studio.input", &input), None);
+    assert_eq!(model.preview_instance("build"), Some("i"));
+    model.start_turn("chat", "Studio preview");
+    assert_eq!(model.preview_target("chat", "studio.open", &open), None);
+}
+
+#[test]
+fn studio_preview_cannot_be_revived_by_replaying_a_turn_id() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    let args = json!({"bundle_path":"studio-test"});
+    assert!(d.model.preview_refusal("build", "studio.open", &args).is_none());
+    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    settle(&mut d);
+    assert_eq!(d.model.phase(), &Phase::Ready);
+    fake.notify("turn/started", json!({"turn_id":"build"}));
+    settle(&mut d);
+    assert!(d.model.preview_refusal("build", "studio.open", &args).is_some());
+}
+
+#[test]
 fn studio_preview_never_sends_a_delegation_or_install_to_the_shell() {
     let (mut d, fake) = opened();
     start_preview(&mut d);
@@ -356,6 +494,7 @@ fn studio_preview_never_sends_a_delegation_or_install_to_the_shell() {
     // A matching line in ordinary chat cannot change its tool policy.
     d.model.end_turn("build", None);
     d.command(Command::Send("[OctoSense Studio preview] project information".into()));
+    settle(&mut d);
     let chat = fake.sent("turn/start")[1]["turn_id"].as_str().unwrap().to_string();
     studio_call(&fake, &chat, "ordinary", "agents.list", json!({}));
     settle(&mut d);
