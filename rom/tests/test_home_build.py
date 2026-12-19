@@ -89,6 +89,21 @@ class OpenHarmonyKeyboardTests(unittest.TestCase):
                                      r"this\.xComponentContext\?\.handleKeyboardStatus\(false, 0\);")
 
 
+class OpenHarmonyWindowTests(unittest.TestCase):
+    def test_home_sets_immersive_layout_before_loading_with_system_bars(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            ohos.stage_entry_ability(project, ROOT.parent / "phone", False)
+            source = (project / "entry/src/main/ets/entryability/EntryAbility.ets").read_text()
+            before_load, load, _ = source.partition("windowStage.loadContent(")
+            self.assertTrue(load)
+            self.assertIn("windowStage.getMainWindowSync().setImmersiveModeEnabledState(true);", before_load)
+            self.assertNotIn("setWindowDecorVisible", source)
+            self.assertNotIn("setWindowTitleButtonVisible", source)
+            self.assertIn("setSpecificSystemBarEnabled('status', true)", source)
+            self.assertIn("setSpecificSystemBarEnabled('navigationIndicator', true)", source)
+
+
 class OpenHarmonyLaunchParameterTests(unittest.TestCase):
     """Any app can start Home's exported ability with parameters, and Makepad
     turns each `makepad.*` one into environment variables. Only --dev-mode
