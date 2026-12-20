@@ -420,6 +420,12 @@ string building in `on_render`.
 - `studio.inspect` reports layout findings on your own instance: empty
   geometry (a widget with no size, often a `Fill` inside a `Fit`), clipped
   text and buttons too small to tap. Fix them before installing.
+- For a long list title, put `wrap` on the flow inside the label.
+  `Label{width: Fill height: Fit flow: Flow.Right { wrap: true } text: t.title}`
+  A direct `Label{wrap: true}` fails when the row renders. In a disposable
+  preview, add an item with a long title using `studio.input`. Use
+  `studio.inspect` to verify that the row appears and its controls still fit.
+  Report which states you actually exercised.
 - A handler that does nothing usually names a widget that is not a `:=` id
   of a reachable parent, or calls a method that does not exist for that widget
   (for example, calling `.render()` on a widget that does not declare
