@@ -92,9 +92,9 @@ mod ready {
         assert_eq!(p.version, 1);
         let turn = route.turn.clone();
         let folder = route.folder.clone();
-        route
+        assert!(route
             .capture(root, &turn, &folder, &p.app_id, &src, || Ok(()))
-            .unwrap();
+            .unwrap());
         let first = pending_generated(&p).unwrap();
         let second = ready(root, &p, "Second");
         route.follow_up(Some(&turn), "follow-up");
@@ -181,13 +181,13 @@ mod ready {
         let turn = origin.turn.clone();
         let folder = origin.folder.clone();
         let src = ready(root, &p, "Mine");
-        origin
+        assert!(!origin
             .capture(root, &other_route.turn, &folder, &p.app_id, &src, || Ok(()))
-            .unwrap();
-        origin
+            .unwrap());
+        assert!(!origin
             .capture(root, &turn, &other_route.folder, &p.app_id, &src, || Ok(()))
-            .unwrap();
-        origin
+            .unwrap());
+        assert!(!origin
             .capture(
                 root,
                 &turn,
@@ -196,7 +196,7 @@ mod ready {
                 &src,
                 || Ok(()),
             )
-            .unwrap();
+            .unwrap());
         assert!(pending_generated(&p).is_none());
         assert!(origin
             .capture(root, &turn, &folder, &p.app_id, &src, || Err(

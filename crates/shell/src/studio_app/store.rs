@@ -111,6 +111,8 @@ pub struct PreflightReport {
     pub all_passed: bool,
     pub bundle_hash: String,
     pub permissions_summary: String,
+    #[serde(skip)]
+    pub current_install: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -844,6 +846,17 @@ pub fn delete_project_at(root: &Path, project_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn matches_home_source(project: &StudioProject, source: &str, installed: Option<&str>) -> bool {
+    project.installed && !source.is_empty() && installed == Some(source)
+}
+
+pub(super) fn home_generation() -> u64 {
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    return crate::host_tools::studio_bundles::generation();
+    #[cfg(not(all(unix, any(feature = "app-hub", native_mobile))))]
+    return 0;
+}
+
 /// Deterministic App Hub pre-flight gate run locally on the project bundle.
 pub fn run_preflight(project: &StudioProject) -> PreflightReport {
     flush_pending_writes();
@@ -936,6 +949,20 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
         detail: "Derived deterministically from manifest.json".to_string(),
     });
 
+    // A local edit can leave the old receipt in place. Only offer Open for
+    // the current Creator installation. Generated manifests also pin assets.
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    let current_install = project.installed
+        && crate::host_tools::studio_bundles::installed(&project.app_id, None).is_ok_and(|b| {
+            b.dev_tag.profile_id == crate::host_tools::studio_bundles::CREATOR_TAG_PROFILE
+                && matches_home_source(project, &splash_raw, Some(&b.source))
+                && (project.generated.is_none()
+                    || std::fs::read_to_string(b.root.join("manifest.json"))
+                        .is_ok_and(|installed| installed == manifest_raw))
+        });
+    #[cfg(not(all(unix, any(feature = "app-hub", native_mobile))))]
+    let current_install = false;
+
     let mut hasher = Sha256::new();
     hasher.update(manifest_raw.as_bytes());
     hasher.update(b"\0");
@@ -948,6 +975,7 @@ pub fn run_preflight_at(root: &Path, project: &StudioProject) -> PreflightReport
         all_passed,
         bundle_hash,
         permissions_summary,
+        current_install,
     }
 }
 

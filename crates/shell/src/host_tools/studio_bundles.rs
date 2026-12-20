@@ -955,6 +955,7 @@ fn open_bundle(bundle: Arc<Bundle>, persistent: bool) -> Result<String, String> 
     };
     let admission = crate::studio::apps::stage_open(crate::studio::apps::OpenSpec {
         instance_id: instance_id.clone(),
+        review: None,
         app_id: if persistent {
             Some(bundle.id.clone())
         } else {
@@ -1191,6 +1192,7 @@ pub fn execute(
                 path,
                 &bundle.id,
                 &bundle.root,
+                &instance_id,
                 verify,
             )?;
         }

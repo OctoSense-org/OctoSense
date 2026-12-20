@@ -982,6 +982,9 @@ impl App {
         for instance in studio::apps::take_closes() {
             if let Some(client) = self.studio_clients.remove(&instance) {
                 self.close_client(cx, client, false);
+            } else if studio::apps::launch_info(&instance).is_some() {
+                // The person resolved the proposal before its window opened.
+                studio::apps::shutdown(cx, &instance);
             }
         }
         for instance in studio::apps::take_launches() {
@@ -1184,7 +1187,11 @@ impl App {
         #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
         if app.bin == "studio-app" {
             if let Err(error) = host_tools::studio_bundles::request_launch_installed(&app.id) {
-                self.notify(cx, "Could not open developer app", &error);
+                if error == "studio_busy" {
+                    self.notify(cx, "Studio is full", "Close a Studio app or preview and try again.");
+                } else {
+                    self.notify(cx, "Could not open Studio app", &error);
+                }
             }
             return;
         }

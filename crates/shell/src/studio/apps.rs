@@ -30,6 +30,8 @@ static FOREGROUND: AtomicBool = AtomicBool::new(true);
 #[derive(Clone)]
 pub struct OpenSpec {
     pub instance_id: String,
+    /// Creator proposal (app id, request id). Never grants an installed identity.
+    pub review: Option<(String, String)>,
     pub app_id: Option<String>,
     pub owner: String,
     pub dev_tag: DevTag,
@@ -152,8 +154,15 @@ fn finish(p: Pending, result: Result<Value, String>) {
     let id = p.request.id.clone();
     let _ = p.request.reply.send(result);
     let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
-    q.tokens.remove(&id);
-    q.request_instances.remove(&id);
+    release_request(&mut q, &id);
+}
+fn release_request(q: &mut Queue, id: &str) {
+    q.tokens.remove(id);
+    if let Some(instance) = q.request_instances.remove(id) {
+        if q.closes.contains(&instance) {
+            SignalToUI::set_ui_signal();
+        }
+    }
 }
 /// A close acknowledgement is a cleanup barrier for a caller reopening the app.
 fn finish_after_cleanup(p: Pending, cleanup: impl FnOnce()) {
@@ -184,6 +193,11 @@ pub fn stage_open(spec: OpenSpec) -> Result<(), String> {
         return Err("studio_bundle_assets_unsupported".into());
     }
     let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+    admit(&mut q, spec)?;
+    SignalToUI::set_ui_signal();
+    Ok(())
+}
+fn admit(q: &mut Queue, spec: OpenSpec) -> Result<(), String> {
     if q.specs.len() >= MAX_INSTANCES || q.specs.contains_key(&spec.instance_id) {
         return Err("studio_busy".into());
     }
@@ -196,9 +210,42 @@ pub fn stage_open(spec: OpenSpec) -> Result<(), String> {
     }
     q.launches.push_back(spec.instance_id.clone());
     q.specs.insert(spec.instance_id.clone(), spec);
-    SignalToUI::set_ui_signal();
     Ok(())
 }
+
+/// Called by the host only after it has validated a proposal or its Review token.
+/// A manual review has its own owner, distinct from the Assistant's turn.
+pub(crate) fn bind_review(instance: &str, app_id: &str, request: &str) {
+    let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(spec) = q.specs.get_mut(instance) {
+        if !spec.persistent && spec.app_id.is_none()
+            && spec.dev_tag.profile_id == crate::host_tools::studio_bundles::CREATOR_TAG_PROFILE
+        {
+            spec.review = Some((app_id.into(), request.into()));
+        }
+    }
+}
+
+fn finish_review(q: &mut Queue, app_id: &str, request: &str) {
+    for (id, spec) in &q.specs {
+        if spec.review.as_ref().is_some_and(|(a, r)| a == app_id && r == request)
+            && !spec.persistent
+            && !q.closes.contains(id)
+        {
+            q.closes.push_back(id.clone());
+        }
+    }
+}
+
+/// Run regular window shutdown on the UI thread. It owns the isolate, scratch
+/// storage and slot until cleanup completes. Never evict an unrelated window.
+pub(crate) fn close_reviews(app_id: &str, request: &str) {
+    let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+    finish_review(&mut q, app_id, request);
+    drop(q);
+    SignalToUI::set_ui_signal();
+}
+
 pub fn take_launches() -> Vec<String> {
     queue()
         .lock()
@@ -207,13 +254,23 @@ pub fn take_launches() -> Vec<String> {
         .drain(..)
         .collect()
 }
+fn ready_closes(q: &mut Queue) -> Vec<String> {
+    // A final snapshot can outlive the Assistant turn. Keep the review's
+    // scratch folder alive until its last request releases it.
+    let mut ready = Vec::new();
+    q.closes.retain(|id| {
+        if q.specs.get(id).is_some_and(|s| s.review.is_some())
+            && q.request_instances.values().any(|active| active == id)
+        {
+            return true;
+        }
+        ready.push(id.clone());
+        false
+    });
+    ready
+}
 pub fn take_closes() -> Vec<String> {
-    queue()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .closes
-        .drain(..)
-        .collect()
+    ready_closes(&mut queue().lock().unwrap_or_else(|e| e.into_inner()))
 }
 pub fn launch_info(instance_id: &str) -> Option<(Option<String>, String)> {
     queue()
@@ -242,6 +299,9 @@ pub fn submit(request: Request) -> Result<(), String> {
     let spec = &q.specs[&request.instance_id];
     if spec.owner != request.owner || spec.dev_tag != request.dev_tag {
         return Err("studio_instance_scope".into());
+    }
+    if q.closes.contains(&request.instance_id) {
+        return Err("studio_closed".into());
     }
     if q.tokens.len() >= MAX_REQUESTS || q.tokens.contains_key(&request.id) {
         return Err("studio_busy".into());
@@ -1019,8 +1079,7 @@ pub fn readback(cx: &mut Cx, result: TextureReadback) -> Option<TextureReadback>
         Err(e) => {
             let _ = reply.send(Err(format!("studio_worker: {e}")));
             let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
-            q.tokens.remove(&id);
-            q.request_instances.remove(&id);
+            release_request(&mut q, &id);
         }
     }
     None
@@ -1028,6 +1087,103 @@ pub fn readback(cx: &mut Cx, result: TextureReadback) -> Option<TextureReadback>
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn review_spec(id: &str, app: &str, request: &str) -> OpenSpec {
+        OpenSpec {
+            instance_id: id.into(),
+            review: Some((app.into(), request.into())),
+            app_id: None,
+            owner: "system".into(),
+            dev_tag: DevTag {
+                profile_id: crate::host_tools::studio_bundles::CREATOR_TAG_PROFILE.into(),
+                since: 0,
+            },
+            source: String::new(),
+            jail: PathBuf::new(),
+            persistent: false,
+            title: "test".into(),
+            storage_quota: 0,
+            instruction_budget: 5_000_000,
+            memory_bytes: 16 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn review_cleanup_waits_for_active_requests_and_skips_saved_or_installed_apps() {
+        let mut q = Queue::default();
+        let mut saved = review_spec("saved", "planner", "review");
+        saved.review = None;
+        let mut installed = review_spec("home", "planner", "review");
+        installed.persistent = true;
+        installed.app_id = Some("planner".into());
+        for spec in [saved, installed, review_spec("active", "planner", "review")] {
+            admit(&mut q, spec).unwrap();
+        }
+        q.request_instances.insert("input".into(), "active".into());
+        finish_review(&mut q, "planner", "review");
+        assert!(ready_closes(&mut q).is_empty());
+        release_request(&mut q, "input");
+        assert_eq!(ready_closes(&mut q), ["active"]);
+        assert!(ready_closes(&mut q).is_empty());
+    }
+
+    #[test]
+    fn resolved_reviews_make_room_for_install_without_evicting_other_work() {
+        let mut q = Queue::default();
+        let mut installed = review_spec("home", "planner", "review");
+        installed.review = None;
+        installed.persistent = true;
+        installed.app_id = Some("planner".into());
+        for spec in [
+            review_spec("auto", "planner", "review"),
+            review_spec("manual", "planner", "review"),
+            review_spec("another", "planner", "newer"),
+            review_spec("other", "notes", "review"),
+        ] {
+            admit(&mut q, spec).unwrap();
+        }
+        q.launches.clear();
+        assert_eq!(admit(&mut q, installed.clone()).unwrap_err(), "studio_busy");
+        finish_review(&mut q, "planner", "review");
+        finish_review(&mut q, "planner", "review");
+        let mut closes = ready_closes(&mut q);
+        closes.sort();
+        assert_eq!(closes, ["auto", "manual"]);
+        // Slots stay occupied until the UI thread finishes closing.
+        assert_eq!(admit(&mut q, installed.clone()).unwrap_err(), "studio_busy");
+        for id in closes {
+            q.specs.remove(&id);
+        }
+        admit(&mut q, installed).unwrap();
+        assert!(q.specs.contains_key("other") && q.specs.contains_key("another"));
+    }
+
+    #[test]
+    fn resolved_review_before_first_draw_releases_launch_and_scratch() {
+        let id = format!("queued-review-{}", uuid::Uuid::new_v4());
+        let jail = std::env::temp_dir().join(&id);
+        std::fs::create_dir(&jail).unwrap();
+        let mut spec = review_spec(&id, "planner", &id);
+        spec.review = None;
+        spec.jail = jail.clone();
+        {
+            let mut q = queue().lock().unwrap();
+            q.specs.insert(id.clone(), spec);
+            q.launches.push_back(id.clone());
+        }
+        bind_review(&id, "planner", &id);
+        close_reviews("planner", &id);
+        {
+            let mut q = queue().lock().unwrap();
+            assert!(q.closes.contains(&id));
+            q.closes.retain(|pending| pending != &id);
+        }
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        shutdown(&mut cx, &id);
+        assert!(launch_info(&id).is_none());
+        assert!(!queue().lock().unwrap().launches.contains(&id));
+        assert!(!jail.exists());
+    }
+
     /// Records the actual StudioApp widget through its cached-view draw path.
     /// This catches incompatible View flags and stack imbalance; GPU pixels
     /// remain the separate device acceptance test.
@@ -1134,6 +1290,7 @@ mod tests {
         std::fs::create_dir(&jail).unwrap();
         let spec = OpenSpec {
             instance_id: instance.clone(),
+            review: None,
             app_id: None,
             owner: "system".into(),
             dev_tag: DevTag {
