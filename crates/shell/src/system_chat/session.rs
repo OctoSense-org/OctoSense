@@ -164,8 +164,14 @@ pub enum TurnNote {
     StudioPreview { folder: String, app_id: String, style: String },
 }
 
+#[derive(Clone)]
+enum PreviewReply {
+    Check(String),
+    Open(String),
+}
+
 struct HostResult {
-    open_turn: Option<String>,
+    preview: Option<PreviewReply>,
     fields: Value,
 }
 
@@ -327,9 +333,11 @@ impl Driver {
     /// Send the relay's answers on this link.
     fn flush_results(&mut self) {
         let results = std::mem::take(&mut *self.outbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for HostResult { open_turn, fields } in results {
-            if let Some(turn) = open_turn {
-                self.model.preview_result(&turn, &fields);
+        for HostResult { preview, fields } in results {
+            match preview {
+                Some(PreviewReply::Check(turn)) => self.model.preview_check_result(&turn, &fields),
+                Some(PreviewReply::Open(turn)) => self.model.preview_result(&turn, &fields),
+                None => {}
             }
             let mut params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
             for (k, v) in fields.as_object().into_iter().flatten() {
@@ -347,12 +355,20 @@ impl Driver {
             Err(_) => return,
         };
         let not_ours = call.peer.is_some() || call.session_id != SYSTEM_SESSION;
-        let open_turn = (!not_ours && call.name == "studio.open").then(|| call.turn_id.clone());
+        let preview = if !not_ours && self.model.preview_target(&call.turn_id, &call.name, &call.args).is_some() {
+            match call.name.as_str() {
+                "studio.bundle_check" => Some(PreviewReply::Check(call.turn_id.clone())),
+                "studio.open" => Some(PreviewReply::Open(call.turn_id.clone())),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let outbox = self.outbox.clone();
         let waker = self.waker.clone();
         let reply = ToolReply::new(call.call_id.clone(), move |fields| {
             outbox.lock().unwrap_or_else(|e| e.into_inner()).push(HostResult {
-                open_turn: open_turn.clone(), fields,
+                preview: preview.clone(), fields,
             });
             if let Some(thread) = &waker {
                 thread.unpark();
@@ -505,7 +521,7 @@ impl Driver {
                                  keeping the app ID and all behavior outside the requested change.",
                         };
                         let note = format!(
-                            "[OctoSense Studio preview] Build this offline Splash preview yourself now. \
+                            "{} \
                              Studio prepares a fresh working folder for each build of an app. Earlier folder \
                              assignments ended with their turns. The folder for this turn only is {folder}. \
                              Work exclusively in that folder. {task} Use workspace file tools on \
@@ -518,7 +534,9 @@ impl Driver {
                              preview with studio.input and verify its visible effect with studio.inspect. Fix inert \
                              or clipped controls, restore initial state and leave the preview open. Skip delegation, App Hub, image generation, \
                              shell commands, installation and publishing. Choose sensible defaults and proceed \
-                             without asking for app permissions. Report the actual result."
+                             without asking for app permissions. Report the actual result. Claim a specific rejection \
+                             only if studio.bundle_check returned that diagnostic this turn. Identify skipped \
+                             tests and unrelated errors explicitly.", super::model::PREVIEW_HEADER
                         );
                         self.model.begin_preview(&turn, folder, app_id);
                         note
