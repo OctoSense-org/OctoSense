@@ -377,6 +377,7 @@ fn apply_at(root: &Path, p: &mut StudioProject, token: &str) -> Result<String, S
     let mut next = p.clone();
     invalidate_request(&mut next);
     next.generated = Some(key.to_string());
+    next.ux_score = None;
     next.version = p.version.checked_add(1).ok_or("Version limit reached")?;
     next.subtitle = "Offline app built in Studio".into();
     next.title = summary["name"].as_str().ok_or("Missing app name")?.into();

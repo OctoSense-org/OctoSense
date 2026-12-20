@@ -51,6 +51,36 @@ mod ready {
     }
 
     #[test]
+    fn legacy_template_score_cannot_approve_a_generated_revision() {
+        let tmp = Fixture::new();
+        let root = &tmp.0;
+        let mut p = create_from_template_at(root, "parislumiere").unwrap();
+        let mut route = begin(root, &mut p).unwrap();
+        let src = ready(root, &p, "First");
+        route
+            .capture(root, &route.turn.clone(), &route.folder.clone(), &p.app_id, &src, || Ok(()))
+            .unwrap();
+        let token = pending_generated(&p).unwrap();
+        apply_at(root, &mut p, &token).unwrap();
+        assert!(p.ux_score.is_none());
+
+        // Old saved projects retained the template rating even after Apply.
+        let mut legacy = json!(p);
+        legacy["ux_score"] = json!(96);
+        let mut p: StudioProject = serde_json::from_value(legacy).unwrap();
+        let report = run_preflight_at(root, &p);
+        assert!(!report.all_passed);
+        assert!(report.checks.iter().any(|c| c.status == CheckStatus::Unmeasured && c.label == "UX not measured"));
+        assert!(prepare_apphub_submission_at(root, &mut p).is_err());
+        assert!(!p.published_to_hub);
+        let pack: Value = serde_json::from_slice(
+            &fs::read(export_share_pack_at(root, &mut p).unwrap()).unwrap(),
+        ).unwrap();
+        assert!(pack["ux_score"].is_null());
+        assert_eq!(pack["main_splash"], "View{Label{text: \"First\"}}");
+    }
+
+    #[test]
     fn ready_is_reviewable_after_restart_and_only_apply_changes_the_saved_version() {
         let tmp = Fixture::new();
         let root = &tmp.0;
@@ -105,6 +135,7 @@ mod ready {
         assert_eq!(pack["main_splash"], "View{Label{text: \"Second\"}}");
         assert_eq!(pack["files_base64"]["art/icon.png"], "AAH/");
         assert_eq!(pack["version"], "0.1.0");
+        assert!(pack["ux_score"].is_null());
 
         let mut next = begin(root, &mut loaded).unwrap();
         assert_ne!(next.folder, folder);
