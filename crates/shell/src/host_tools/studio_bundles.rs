@@ -113,8 +113,43 @@ pub fn stage(
     tag: DevTag,
 ) -> Result<Arc<Bundle>, String> {
     let bundle = stage_snapshot(scope, relative, owner, tag)?;
-    lint_deferred_restore(&bundle.source)?;
+    lint_authored_source(&bundle.source)?;
     Ok(bundle)
+}
+
+fn lint_authored_source(source: &str) -> Result<(), String> {
+    lint_deferred_restore(source)?;
+    if !source.contains("wrap") || !source.contains("Label") {
+        return Ok(());
+    }
+    let code = scrub_splash(source)?;
+    let tokens = splash_tokens(&code);
+    if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "Label"])) {
+        return Ok(());
+    }
+    // A row in an empty list may never be evaluated during the initial
+    // preview. Check only direct fields of unqualified Label constructors.
+    let mut labels = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match *token {
+            "{" => {
+                let prefix = &tokens[..i];
+                labels.push(prefix.ends_with(&["Label"]) && !prefix.ends_with(&[".", "Label"]));
+            }
+            "}" => { labels.pop(); }
+            "wrap" if labels.last() == Some(&true)
+                && !tokens[..i].ends_with(&["."])
+                && tokens[i + 1..].starts_with(&[":"])
+                && !tokens[i + 1..].starts_with(&[":", "="]) =>
+            {
+                return Err("main.splash: Label has no direct wrap property. Use \
+                    flow: Flow.Right { wrap: true } with width: Fill and height: Fit. \
+                    Test a populated row with a long title.".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn stage_snapshot(
@@ -1699,6 +1734,38 @@ mod tests {
             "View{panel := View{} ButtonFlat{on_click: || ui.panel.set_text(\"ok\")}}",
         ] {
             lint_splash_source(source, true).unwrap_or_else(|e| panic!("{source}: {e}"));
+        }
+    }
+
+    #[test]
+    fn authored_label_wrap_catches_populated_rows_without_blocking_saved_projects() {
+        let source = r#"ScrollYView{on_render: || {
+            for t in tasks {
+                Label{width: Fill height: Fit flow: Right wrap: true text: t.title}
+            }
+        }}"#;
+        let error = lint_authored_source(source).expect_err("first row would fail at runtime");
+        assert!(error.contains("Label") && error.contains("flow: Flow.Right { wrap: true }"));
+        // Old projects and installed receipts use snapshot admission directly.
+        lint_splash_source(source, true).unwrap();
+        lint_splash_source(source, false).unwrap();
+        lint_authored_source(&source.replace("Right wrap: true", "Flow.Right { wrap: true }")).unwrap();
+        assert!(lint_authored_source("Label { wrap /* misplaced */ : false }").is_err());
+    }
+
+    #[test]
+    fn authored_label_wrap_ignores_unrelated_fields_and_shadowed_names() {
+        for source in [
+            r#"Label{text: "Label{wrap: true}" /* wrap: false */}"#,
+            "Label{ // wrap: true\n text: item.wrap }",
+            "Label{flow: Flow.Right{wrap: true} text: title}",
+            "View{wrap := Label{text: title}}",
+            "Label{flow.wrap: true}",
+            "Theme.Label{wrap: true}",
+            "let Label = CustomLabel{} Label{wrap: true}",
+            "Label{text: title} Row{wrap: true}",
+        ] {
+            lint_authored_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
         }
     }
 
