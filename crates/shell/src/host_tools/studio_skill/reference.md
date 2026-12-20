@@ -241,6 +241,14 @@ Not available (they fail silently): `Stack`, `Divider`, `ProgressBar`,
 - A page drawn by a plain `View` shows the host's light or dark background.
   Fixed dark text on it vanishes in dark mode: paint your own surface with
   `SolidView` when you fix text colors, and check both appearances.
+- Test populated rows in a disposable preview. Tap Add via `studio.input`,
+  run `studio.inspect` before Clear and check `snapshot.checks.label_contrast`.
+  For `low_contrast`, use `first_low` when available to locate the label.
+  Give the title and its row contrasting colors, then retest the populated
+  state. For example, pair `draw_text.color: #x08111f` with a row painted
+  `draw_bg.color: #xfffdf9`. A layout pass or an absence of warnings cannot
+  establish readability. Report unverified contrast when colors are unknown.
+  A warning does not prevent opening saved apps.
 
 ## Image-first UX mockup -> Apple Design Award Splash (95/100 Gate)
 

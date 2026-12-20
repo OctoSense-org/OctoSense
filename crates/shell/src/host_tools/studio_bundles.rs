@@ -1266,6 +1266,10 @@ pub fn execute(
             verify()?;
             output.keep();
             artifact.keep();
+            if preview_id.is_some() {
+                let status = result["snapshot"]["checks"]["label_contrast"]["status"].as_str().unwrap_or("unknown");
+                crate::studio_app::store::record_contrast(&call.turn_id, &instance_id, status);
+            }
         }
         guard.instance = None;
         Ok(result)
@@ -1281,6 +1285,23 @@ pub fn execute(
 // verbose geometry/tree data lives in the separate caller-scoped artifact.
 const INSPECT_REPLY_BYTES: usize = 3800;
 const INSPECT_ARTIFACT_BYTES: usize = 1024 * 1024;
+
+// Geometry IDs repeat in lists. Match the finding by node index, then
+// include only a bounded sample of text already visible to this caller.
+fn first_low_label(snapshot: &Value, visible: &[&Value]) -> Option<Value> {
+    let finding = snapshot["checks"]["findings"].as_array()?.iter()
+        .find(|f| f["code"] == "low_text_contrast")?;
+    let index = finding["i"].as_u64()?;
+    let ratio = finding["ratio"].as_f64()?;
+    let node = snapshot["geometry"]["widgets"].as_array()?.iter()
+        .find(|n| n["i"].as_u64() == Some(index) && n["kind"] == "Label")?;
+    let text = node["text"].as_str()?;
+    visible.iter().find(|w| {
+        w["type"] == "Label" && w["id"] == node["id"] && w["text"].as_str().map(str::trim) == Some(text)
+    })?;
+    Some(json!({"ratio":ratio,"text":text.chars().take(40).collect::<String>()}))
+}
+
 fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<Value, String> {
     let widgets: Vec<&Value> = full["snapshot"]["widgets"]
         .as_array()
@@ -1292,6 +1313,21 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
         return Err("studio_inspect_offset_out_of_range".into());
     }
     let findings = full["snapshot"]["checks"]["findings"].as_array();
+    let contrast = &full["snapshot"]["checks"]["label_contrast"];
+    let status = match contrast["status"].as_str() {
+        Some("low_contrast") => "low_contrast",
+        Some("no_low_contrast_found") => "no_low_contrast_found",
+        _ => "unknown",
+    };
+    let mut summary = json!({
+        "status":status, "checked":contrast["checked"].as_u64().unwrap_or(0),
+        "low":contrast["low"].as_u64().unwrap_or(0), "unknown":contrast["unknown"].as_u64().unwrap_or(0)
+    });
+    if status == "low_contrast" {
+        if let Some(sample) = first_low_label(&full["snapshot"], &widgets) {
+            summary["first_low"] = sample;
+        }
+    }
     let mut result = json!({
         "instance_id": full["instance_id"], "path": full["path"],
         "snapshot_path": snapshot_path, "width": full["width"], "height": full["height"],
@@ -1299,6 +1335,7 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
         "next_offset": null,
         "snapshot": {"widgets": [], "checks": {
             "pass": full["snapshot"]["checks"]["pass"],
+            "label_contrast": summary,
             "finding_count": findings.map_or(0, |f| f.len()),
             "error_count": findings.map_or(0, |f| f.iter().filter(|v| v["severity"] == "error").count())
         }}
@@ -1358,6 +1395,56 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inspect_pages_keep_the_populated_label_warning_separate_from_layout() {
+        let title = "路径😀".repeat(120);
+        let mut widgets: Vec<Value> = (0..60).map(|i| json!({
+            "selector":format!("more@{i}"),"type":"Button","visible":true,"enabled":true
+        })).collect();
+        widgets.push(json!({"id":"-","selector":"-@8","type":"Label","visible":true,"text":title}));
+        let mut full = json!({"snapshot":{
+            "widgets":widgets,
+            "geometry":{"widgets":[
+                {"i":7,"id":"-","kind":"Label","text":"wrong row"},
+                {"i":18,"id":"-","kind":"Label","text":title}
+            ]},
+            "checks":{"pass":true,
+                "findings":[{"code":"low_text_contrast","severity":"warning","i":18,"id":"-","ratio":1.02}],
+                "label_contrast":{"status":"low_contrast","checked":5,"low":1,"unknown":2,"detail":"x".repeat(5000)}
+            }
+        }});
+        for offset in [0, 60] {
+            let page = compact_inspect(&full, "artifact.json", offset).unwrap();
+            let checks = &page["snapshot"]["checks"];
+            assert_eq!(checks["pass"], true);
+            assert_eq!(checks["error_count"], 0);
+            assert_eq!(checks["label_contrast"], json!({
+                "status":"low_contrast","checked":5,"low":1,"unknown":2,
+                "first_low":{"ratio":1.02,"text":title.chars().take(40).collect::<String>()}
+            }));
+            assert!(serde_json::to_vec(&page).unwrap().len() <= INSPECT_REPLY_BYTES);
+        }
+        full["snapshot"]["widgets"][60]["visible"] = json!(false);
+        let page = compact_inspect(&full, "artifact.json", 0).unwrap();
+        assert!(page["snapshot"]["checks"]["label_contrast"].get("first_low").is_none());
+    }
+
+    #[test]
+    fn inspect_does_not_infer_contrast_from_passing_layout() {
+        let mut full = json!({"snapshot":{"widgets":[],"checks":{"pass":true,"findings":[]}}});
+        for status in [None, Some("unknown"), Some("no_low_contrast_found")] {
+            if let Some(status) = status {
+                full["snapshot"]["checks"]["label_contrast"] = json!({
+                    "status":status,"checked":3,"low":0,"unknown":u64::from(status == "unknown")
+                });
+            }
+            let page = compact_inspect(&full, "artifact.json", 0).unwrap();
+            let contrast = &page["snapshot"]["checks"]["label_contrast"];
+            assert_eq!(contrast["status"], status.unwrap_or("unknown"));
+            assert!(contrast.get("first_low").is_none());
+        }
+    }
+
     #[test]
     fn inspect_pages_fit_model_budget_without_losing_unicode_selectors() {
         let widgets: Vec<Value> = (0..100).map(|i| json!({

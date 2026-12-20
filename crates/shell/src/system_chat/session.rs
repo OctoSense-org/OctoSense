@@ -528,6 +528,9 @@ impl Driver {
                              {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
                              Style: {style}. Run studio.bundle_check then studio.open, \
                              both with bundle_path \"{folder}\". Call render() only on views with their own on_render. \
+                             For lists, add a sample row and run studio.inspect before clearing it. Check \
+                             snapshot.checks.label_contrast, fix low contrast and retest the populated list. \
+                             If colors are unknown, say so. Layout alone cannot prove readability. \
                              After loading saved state, refresh every affected label with set_text or render its \
                              owning view before the first tap. Reuse that refresh after edits. \
                              Use studio.inspect to check layout. Test a safe, reversible action in this disposable \

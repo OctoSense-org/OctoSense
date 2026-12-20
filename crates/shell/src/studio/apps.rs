@@ -981,6 +981,8 @@ fn select_widget<'a>(widgets: &'a [Value], id: &str) -> Result<&'a Value, String
     }
     Ok(first)
 }
+mod contrast;
+
 /// Pure measured checks on Makepad's actual ink/clip rectangles; no model score.
 fn check_geometry(geometry: &Value) -> Value {
     let mut findings = Vec::new();
@@ -1063,15 +1065,17 @@ pub fn readback(cx: &mut Cx, result: TextureReadback) -> Option<TextureReadback>
     drop(capture.frozen);
     let task=cx.task_pool().submit(Lane::Heavy,move||{
         let mut p=capture.pending;
+        let mut snapshot = capture.snapshot;
         let outcome=(||{
             valid(&p)?;
+            contrast::inspect(&mut snapshot, result.width, result.height, &bytes);
             let png=Cx::encode_rgba_as_png(result.width as u32,result.height as u32,&bytes).map_err(|e|format!("studio_png: {e:?}"))?;
             if png.len()>MAX_PNG{return Err("studio_png_too_large".into());}
             valid(&p)?;
             let Action::Inspect{output}=&mut p.request.action else{return Err("studio_capture_kind".into());};
             output.write_all(&png).and_then(|_|output.flush()).map_err(|e|e.to_string())?;
             valid(&p)?;
-            Ok(json!({"instance_id":p.request.instance_id,"width":result.width,"height":result.height,"settled":false,"snapshot":capture.snapshot}))
+            Ok(json!({"instance_id":p.request.instance_id,"width":result.width,"height":result.height,"settled":false,"snapshot":snapshot}))
         })();finish(p,outcome);
     });
     match task {
