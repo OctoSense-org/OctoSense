@@ -11,7 +11,23 @@ pub(in crate::studio_app) struct Request {
     id: String,
     draft: String,
     #[serde(skip)]
-    ready: Arc<Mutex<Option<String>>>,
+    ready: Arc<Mutex<Option<Proposal>>>,
+}
+
+#[derive(Debug, Default)]
+struct Proposal {
+    key: String,
+    instance: String,
+    contrast: Contrast,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum Contrast {
+    #[default]
+    Unchecked,
+    Unknown,
+    Low,
+    NoWarning,
 }
 
 // There is one foreground system conversation. Only its current, locally
@@ -95,15 +111,24 @@ pub(super) fn restore_review(dir: &Path, p: &mut StudioProject) {
     }
     if let Ok(key) = fs::read_to_string(marker(dir, req)) {
         if valid_key(&key) {
-            *req.ready.lock().unwrap() = Some(key);
+            *req.ready.lock().unwrap() = Some(Proposal { key, ..Default::default() });
         }
     }
 }
 
 pub fn pending_generated(p: &StudioProject) -> Option<String> {
     let req = p.request.as_ref()?;
-    let key = req.ready.lock().unwrap();
-    Some(format!("{}:{}", req.id, key.as_ref()?))
+    let ready = req.ready.lock().unwrap();
+    Some(format!("{}:{}", req.id, ready.as_ref()?.key))
+}
+
+pub fn review_contrast(p: &StudioProject) -> Option<&'static str> {
+    let ready = p.request.as_ref()?.ready.lock().unwrap();
+    match ready.as_ref()?.contrast {
+        Contrast::Low => Some("Low text contrast detected"),
+        Contrast::Unknown | Contrast::Unchecked => Some("Check text contrast in Review"),
+        Contrast::NoWarning => None,
+    }
 }
 
 pub fn invalidate_request(p: &mut StudioProject) {
@@ -167,6 +192,30 @@ pub(crate) fn refinement_files(folder: &str) -> Result<Files, String> {
 }
 
 impl Route {
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    fn bind_instance(&self, instance: &str) {
+        if let Some(proposal) = self.request.ready.lock().unwrap().as_mut() {
+            proposal.instance = instance.into();
+        }
+    }
+
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    fn record_contrast(&self, turn: &str, instance: &str, status: &str) {
+        if self.applied || self.turn != turn || turn.is_empty() || instance.is_empty() {
+            return;
+        }
+        let mut ready = self.request.ready.lock().unwrap();
+        if let Some(proposal) = ready.as_mut().filter(|p| p.instance == instance) {
+            // Clearing the sample row cannot erase what was seen in it.
+            proposal.contrast = match (proposal.contrast, status) {
+                (Contrast::Low, _) | (_, "low_contrast") => Contrast::Low,
+                (Contrast::Unknown, _) => Contrast::Unknown,
+                (_, "no_low_contrast_found") => Contrast::NoWarning,
+                _ => Contrast::Unknown,
+            };
+        }
+    }
+
     #[cfg(unix)]
     fn seed(&self, root: &Path) -> Result<Files, String> {
         let p = on_disk(&project_dir(root, &self.project))?;
@@ -233,7 +282,12 @@ impl Route {
         // A superseding request uses a different marker. The host never
         // writes project.json or the user's current source directory.
         atomic_write(&marker(&dir, &self.request), key.as_bytes())?;
-        *self.request.ready.lock().unwrap() = Some(key);
+        // Reopening the same bytes with an empty list is still the same
+        // proposal. Only a new fingerprint resets the observed warnings.
+        let mut ready = self.request.ready.lock().unwrap();
+        if ready.as_ref().is_none_or(|proposal| proposal.key != key) {
+            *ready = Some(Proposal { key, ..Default::default() });
+        }
         self.can_continue = true;
         Ok(true)
     }
@@ -256,10 +310,18 @@ pub(crate) fn capture_generated(
 ) -> Result<(), String> {
     if let Some(route) = CURRENT.lock().unwrap().as_mut() {
         if route.capture(&projects_root(), turn, path, id, src, still_authorized)? {
+            route.bind_instance(instance);
             crate::studio::apps::bind_review(instance, id, &route.request.id);
         }
     }
     Ok(())
+}
+
+#[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+pub(crate) fn record_contrast(turn: &str, instance: &str, status: &str) {
+    if let Some(route) = CURRENT.lock().unwrap().as_ref() {
+        route.record_contrast(turn, instance, status);
+    }
 }
 
 // The admitted manifest includes the digest of the entire payload. Pin its

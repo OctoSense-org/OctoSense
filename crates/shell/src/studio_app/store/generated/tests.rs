@@ -81,6 +81,47 @@ mod ready {
     }
 
     #[test]
+    fn populated_warning_survives_clear_and_stays_with_its_own_proposal() {
+        let tmp = Fixture::new();
+        let root = &tmp.0;
+        let mut p = project(root);
+        let mut route = begin(root, &mut p).unwrap();
+        let turn = route.turn.clone();
+        let folder = route.folder.clone();
+        let src = ready(root, &p, "First");
+        route.capture(root, &turn, &folder, &p.app_id, &src, || Ok(())).unwrap();
+        let first = pending_generated(&p).unwrap();
+        route.bind_instance("one");
+        route.record_contrast("unrelated", "one", "low_contrast");
+        route.record_contrast(&turn, "other", "low_contrast");
+        assert_eq!(review_contrast(&p), Some("Check text contrast in Review"));
+        route.record_contrast(&turn, "one", "no_low_contrast_found");
+        assert!(review_contrast(&p).is_none());
+        route.record_contrast(&turn, "one", "unknown");
+        assert_eq!(review_contrast(&p), Some("Check text contrast in Review"));
+        route.record_contrast(&turn, "one", "low_contrast");
+        route.record_contrast(&turn, "one", "no_low_contrast_found");
+        assert_eq!(review_contrast(&p), Some("Low text contrast detected"));
+        assert_eq!(pending_generated(&p).unwrap(), first);
+        route.capture(root, &turn, &folder, &p.app_id, &src, || Ok(())).unwrap();
+        route.bind_instance("reopened");
+        route.record_contrast(&turn, "reopened", "no_low_contrast_found");
+        assert_eq!(review_contrast(&p), Some("Low text contrast detected"));
+        let next = ready(root, &p, "Second");
+        route.capture(root, &turn, &folder, &p.app_id, &next, || Ok(())).unwrap();
+        route.bind_instance("two");
+        route.record_contrast(&turn, "one", "low_contrast");
+        assert_eq!(review_contrast(&p), Some("Check text contrast in Review"));
+        let token = pending_generated(&p).unwrap();
+        assert_ne!(token, first);
+        route.record_contrast(&turn, "two", "low_contrast");
+        assert_eq!(review_contrast(&p), Some("Low text contrast detected"));
+        apply_at(root, &mut p, &token).unwrap();
+        assert!(review_contrast(&p).is_none());
+        assert!(has_generated(&p));
+    }
+
+    #[test]
     fn ready_is_reviewable_after_restart_and_only_apply_changes_the_saved_version() {
         let tmp = Fixture::new();
         let root = &tmp.0;

@@ -1,0 +1,271 @@
+//! Advisory checks on the exact frame returned by studio.inspect. A valid
+//! rectangle only proves layout. It says nothing about the ink inside it.
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+// Flag clear failures even for large titles. This isn't a compliance score.
+const WARN_BELOW: f64 = 3.0;
+type Rgb = [u8; 3];
+
+// WidgetTree geometry records #AARRGGBB from the drawn instances.
+fn opaque(value: &Value) -> Option<Rgb> {
+    let hex = value.as_str()?.strip_prefix('#')?;
+    if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [alpha, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    (alpha == 255).then_some([r, g, b])
+}
+
+fn background(label: &Value, by_index: &HashMap<i64, &Value>) -> Option<Rgb> {
+    let mut parent = label["parent"].as_i64()?;
+    for _ in 0..64 {
+        let view = by_index.get(&parent)?;
+        if view["kind"] != "View" {
+            return None;
+        }
+        if let Some(bg) = view.get("bg") {
+            // An explicit translucent layer cannot be skipped.
+            return opaque(bg);
+        }
+        parent = view["parent"].as_i64()?;
+    }
+    None
+}
+
+fn luminance(rgb: Rgb) -> f64 {
+    let [r, g, b] = rgb.map(|v| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+struct Frame<'a> {
+    root: &'a Value,
+    width: usize,
+    height: usize,
+    rgba: &'a [u8],
+}
+
+impl Frame<'_> {
+    // Map logical card coordinates into the frozen, top-left RGBA image.
+    // The capture excludes the shell's status bar. Never sample outside it.
+    fn axis(&self, node: &Value, pos: &str, size: &str, pixels: usize) -> Option<(usize, usize)> {
+        let scale = pixels as f64 / self.root[size].as_f64()?;
+        let start = node[pos].as_f64()? - self.root[pos].as_f64()?;
+        let a = (start * scale).round();
+        let b = ((start + node[size].as_f64()?) * scale).round();
+        (0.0 <= a && a < b && b <= pixels as f64).then_some((a as usize, b as usize))
+    }
+
+    fn measure(&self, node: &Value, by_index: &HashMap<i64, &Value>) -> Option<f64> {
+        let fg = opaque(&node["fg"])?;
+        let bg = background(node, by_index)?;
+        if node["cw"].as_f64()? < node["w"].as_f64()? || node["ch"].as_f64()? < node["h"].as_f64()? {
+            return None;
+        }
+        let (x0, x1) = self.axis(node, "x", "w", self.width)?;
+        let (y0, y1) = self.axis(node, "y", "h", self.height)?;
+        // A shader, image or overlaid sibling can invalidate the apparent
+        // colors. Look for solid backing and actual ink. Allow antialiasing
+        // between them, but give up on unrelated colors. Bound the work
+        // even if a generated view has many overlapping full-screen labels.
+        let (mut samples, mut backing, mut ink) = (0, 0, 0);
+        let axis = (0..3).max_by_key(|&i| fg[i].abs_diff(bg[i]))?;
+        let span = f32::from(fg[axis]) - f32::from(bg[axis]);
+        for y in (y0..y1).step_by((y1 - y0).div_ceil(24)) {
+            for x in (x0..x1).step_by((x1 - x0).div_ceil(48)) {
+                let i = (y * self.width + x) * 4;
+                let p = &self.rgba[i..i + 4];
+                if p[3] != 255 {
+                    return None;
+                }
+                samples += 1;
+                if p[..3] == bg {
+                    backing += 1;
+                } else if (0..3).all(|c| p[c].abs_diff(fg[c]) <= 4) {
+                    ink += 1;
+                } else {
+                    // All channels of an antialiased edge share one coverage.
+                    // The channel with most separation estimates it best.
+                    if span == 0.0 {
+                        return None;
+                    }
+                    let t = ((f32::from(p[axis]) - f32::from(bg[axis])) / span).clamp(0.0, 1.0);
+                    for c in 0..3 {
+                        let expected = (1.0 - t) * f32::from(bg[c]) + t * f32::from(fg[c]);
+                        if (expected - f32::from(p[c])).abs() > 5.0 {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        if samples < 16 || backing * 2 < samples || (ink < 2 && fg != bg) {
+            return None;
+        }
+        let (a, b) = (luminance(fg), luminance(bg));
+        Some((a.max(b) + 0.05) / (a.min(b) + 0.05))
+    }
+}
+
+pub(super) fn inspect(snapshot: &mut Value, width: usize, height: usize, rgba: &[u8]) {
+    let nodes = snapshot["geometry"]["widgets"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let by_index: HashMap<_, _> = nodes.iter().filter_map(|n| Some((n["i"].as_i64()?, n))).collect();
+    let frame = nodes
+        .iter()
+        .find(|n| n["kind"] == "Splash" && n["parent"] == -1)
+        .filter(|_| width.checked_mul(height).and_then(|n| n.checked_mul(4)) == Some(rgba.len()))
+        .map(|root| Frame {
+            root,
+            width,
+            height,
+            rgba,
+        });
+    let (mut checked, mut unknown, mut warnings) = (0, 0, Vec::new());
+    for node in nodes {
+        if node["kind"] != "Label"
+            || !node["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+            || node["cw"] == 0
+            || node["ch"] == 0
+        {
+            continue;
+        }
+        let Some(ratio) = frame.as_ref().and_then(|f| f.measure(node, &by_index)) else {
+            unknown += 1;
+            continue;
+        };
+        checked += 1;
+        if ratio < WARN_BELOW {
+            warnings.push(json!({"code":"low_text_contrast", "severity":"warning",
+                "i":node["i"], "id":node["id"], "ratio":(ratio*100.).floor()/100.}));
+        }
+    }
+    let low = warnings.len();
+    let status = if low > 0 {
+        "low_contrast"
+    } else if unknown > 0 || checked == 0 {
+        "unknown"
+    } else {
+        "no_low_contrast_found"
+    };
+    let checks = &mut snapshot["checks"];
+    checks["label_contrast"] = json!({"status":status, "checked":checked, "unknown":unknown, "low":low});
+    if let Some(findings) = checks["findings"].as_array_mut() {
+        findings.extend(warnings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn populated() -> Value {
+        // Nonzero card offset, nested transparent container, repeated
+        // anonymous ids and the populated row's actual Willow QA colors.
+        json!({"widgets":[
+            {"i":0,"parent":-1,"kind":"Splash","x":10,"y":39,"w":100,"h":80},
+            {"i":1,"parent":0,"kind":"View","bg":"#ff10131d"},
+            {"i":16,"parent":1,"kind":"View","bg":"#fffffdf9"},
+            {"i":17,"parent":16,"kind":"View"},
+            {"i":18,"parent":17,"kind":"Label","id":"-","text":"Take the scenic path",
+             "x":30,"y":79,"w":60,"h":20,"cw":60,"ch":20,"fg":"#fff7fbff"}
+        ]})
+    }
+
+    fn frame(ink: [u8; 3]) -> Vec<u8> {
+        let mut pixels = [16, 19, 29, 255].repeat(200 * 160);
+        for y in 80..120 {
+            for x in 40..160 {
+                let offset = (y * 200 + x) * 4;
+                let rgb = if (x / 7) % 4 == 0 { ink } else { [255, 253, 249] };
+                pixels[offset..offset + 3].copy_from_slice(&rgb);
+            }
+        }
+        pixels
+    }
+
+    fn check(geometry: &Value, pixels: &[u8]) -> Value {
+        let mut snapshot = json!({"checks":super::super::check_geometry(geometry),"geometry":geometry});
+        inspect(&mut snapshot, 200, 160, pixels);
+        snapshot["checks"].take()
+    }
+
+    #[test]
+    fn populated_row_warns_without_failing_layout_and_dark_ink_resolves_it() {
+        let mut geometry = populated();
+        let checks = check(&geometry, &frame([247, 251, 255]));
+        assert_eq!(checks["pass"], true);
+        assert_eq!(checks["label_contrast"]["status"], "low_contrast");
+        assert_eq!(checks["label_contrast"]["low"], 1);
+        let warning = &checks["findings"][0];
+        assert_eq!(warning["code"], "low_text_contrast");
+        assert_eq!(warning["severity"], "warning");
+        assert_eq!(warning["i"], 18);
+        assert!(warning["ratio"].as_f64().is_some_and(|r| (1.0..1.1).contains(&r)));
+
+        geometry["widgets"][4]["fg"] = json!("#ff08111f");
+        let corrected = check(&geometry, &frame([11, 20, 34]));
+        assert_eq!(corrected["label_contrast"]["status"], "no_low_contrast_found");
+        assert_eq!(corrected["label_contrast"]["checked"], 1);
+        assert_eq!(corrected["findings"], json!([]));
+    }
+
+    #[test]
+    fn mixed_background_is_unknown_even_when_channels_are_between_ink_and_paper() {
+        let mut geometry = populated();
+        geometry["widgets"][4]["fg"] = json!("#ffff0000");
+        geometry["widgets"][2]["bg"] = json!("#ff00ff00");
+        let mut pixels = frame([255, 0, 0]);
+        for p in pixels.chunks_exact_mut(4) {
+            if p[..3] == [255, 253, 249] {
+                p[..3].copy_from_slice(&[0, 255, 0]);
+            }
+        }
+        assert_eq!(
+            check(&geometry, &pixels)["label_contrast"]["status"],
+            "low_contrast"
+        );
+        for y in 80..90 {
+            for x in 40..160 {
+                let start = (y * 200 + x) * 4;
+                pixels[start..start + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+        assert_eq!(check(&geometry, &pixels)["label_contrast"]["status"], "unknown");
+    }
+
+    #[test]
+    fn empty_or_uncertain_label_colors_never_certify_readability() {
+        let pale = frame([247, 251, 255]);
+        for (node, key, value) in [
+            (4, "fg", Value::Null),
+            (4, "fg", json!("#f7fbff")),
+            (4, "fg", json!("#80f7fbff")),
+            (4, "fg", json!("#ff08111f")),
+            (2, "bg", json!("#80fffdf9")),
+            (2, "bg", json!("#ff10131d")),
+            (3, "parent", json!(17)),
+            (4, "parent", json!(123)),
+            (4, "cw", json!(0)),
+            (4, "text", json!(" ")),
+        ] {
+            let mut g = populated();
+            g["widgets"][node][key] = value;
+            let checks = check(&g, &pale);
+            assert_eq!(checks["label_contrast"]["status"], "unknown", "{g}");
+            assert_eq!(checks["label_contrast"]["checked"], 0);
+        }
+        for pixels in [&[][..], &pale[..200], &frame([8, 17, 31])] {
+            assert_eq!(check(&populated(), pixels)["label_contrast"]["status"], "unknown");
+        }
+    }
+}

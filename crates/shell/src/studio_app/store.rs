@@ -4,12 +4,12 @@
 
 mod generated;
 pub use generated::{apply_generated, discard_generated, has_generated, invalidate_request,
-    open_generated, pending_generated, review_generated};
+    open_generated, pending_generated, review_contrast, review_generated};
 pub(crate) use generated::follow_up;
 #[cfg(unix)]
 pub(crate) use generated::refinement_files;
 #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-pub(crate) use generated::capture_generated;
+pub(crate) use generated::{capture_generated, record_contrast};
 
 use super::templates::{
     find_style_variant, find_template, generate_listing, generate_manifest,

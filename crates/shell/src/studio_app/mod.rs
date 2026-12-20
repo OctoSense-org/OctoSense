@@ -2414,6 +2414,13 @@ impl StudioAppView {
         };
         if let BuildSurface::Review(token) = &surface {
             self.d.label(cx, rect(x, y, w, 24.0), true, 17.0, ink, HAlign::Left, "Generated preview ready");
+            if let Some(message) = store::review_contrast(project) {
+                let row = rect(x, y + 30.0, w, 34.0);
+                self.d.rounded(cx, row, 10.0, rgb(0xFF, 0xF7, 0xED));
+                self.d.label_elided(cx, rect(x + 10.0, row.pos.y, w - 20.0, row.size.y),
+                    true, 13.0, rgb(0x9A, 0x34, 0x12), HAlign::Left, message);
+                y += 42.0;
+            }
             let detail = "Apply or Discard closes this build’s previews.";
             self.d.label_elided(cx, rect(x, y + 26.0, w, 20.0), false, 12.0, muted, HAlign::Left, detail);
             y += 58.0;

@@ -7,7 +7,7 @@ description: App Studio: mockup, write, check, preview, test and install an offl
 
 Build offline Splash apps in a Studio preview. Standalone tools require Developer Mode.
 
-`main.splash` is **Splash** (not SwiftUI, Kotlin, JS or Lua: no `VStack`, `struct`, `state {}`, `.padding()`). Only what `reference.md` lists exists. Read `reference.md` in chunks (`start_line`/`limit`, ~300 lines) and start from `template/main.splash` and `template/manifest.json`.
+Use **Splash** in `main.splash`. Avoid SwiftUI, Kotlin, JS, Lua, `VStack`, `struct`, `state {}` and `.padding()`. Read `reference.md` in chunks. Start from `template/main.splash` and `template/manifest.json`.
 
 ## A bundle
 
@@ -17,15 +17,15 @@ Build offline Splash apps in a Studio preview. Standalone tools require Develope
 
 ## Studio project previews
 
-Skip the standalone loop. Edit both files in the assigned folder with the given ID. Refresh labels after loading saved state and after edits. Call `render()` only on a view with its own `on_render`. Check, open by `bundle_path`, inspect and test a reversible action via `studio.input`. Verify the change via `studio.inspect`. Fix issues, undo test changes and leave the preview open. Skip delegation, images, installation and publishing.
+Skip the standalone loop. Edit both files in the assigned folder with the given ID. Refresh labels after loading saved state and after edits. Call `render()` only on views with their own `on_render`. Check, open by `bundle_path` and test a reversible action via `studio.input`. For lists, tap Add. Verify the change with `studio.inspect` before clearing. Read `snapshot.checks.label_contrast`. Layout and warning counts cannot prove readability. Fix, retest, undo test changes and leave the preview open. Skip delegation, images, installation and publishing.
 
-## The loop for standalone app creation (Image-First UX -> >=95/100 Live Splash)
+## Standalone app creation (Image-First UX -> >=95/100 Live Splash)
 
-1. Generate a portrait mockup via `studio.image` (`"size": "1024x1536"`, `"class": "strong"`), poll `{job}` while `"running"`, then inspect it with `view_image` for palette, hero craft, icons, and full-screen layout.
-2. Write `manifest.json` and `main.splash` following `reference.md` Apple-HIG recipes: balanced full-viewport layout (zero dead lower half), GPU shader hero, `GestureView` SDF-icon cards (no bare multi-line bordered button pills), iOS segmented control, `height: Fill` bottom log/list card, `uniform(...)` shaders, and frame-1 init.
+1. Generate a portrait mockup via `studio.image` as below. Poll `{job}` while running. Review palette, hero, icons and layout via `view_image`.
+2. Follow the Apple-HIG recipes in `reference.md` for both files. Use the full viewport, GPU shader hero, `GestureView` SDF-icon cards, iOS segmented control, `height: Fill` bottom list, `uniform(...)` shaders and frame-1 init. Avoid bare multiline button pills.
 3. `studio.bundle_check` on the folder until it returns `app_id`.
 4. `studio.open` with `bundle_path` (disposable preview); keep `instance_id`.
-5. `studio.inspect` + `view_image` on `path`: grade the live PNG side-by-side against the mockup on `reference.md`'s 100-point UX rubric. **Hard gate: NEVER call `studio.install` below 95/100.** Fix every deduction and re-inspect until score >= 95/100 with zero layout findings.
+5. Use `studio.inspect` and `view_image` on `path` to compare the PNG to the mockup. Follow the UX rubric in `reference.md`. Fix and retest. **Require >=95/100 and zero layout findings before `studio.install`.**
 6. Exercise controls via `studio.input`, verify live updates with `studio.inspect` + `view_image`, then `studio.close` and `studio.install`. `studio.uninstall` removes an install (close it first).
 
 ## Tools
