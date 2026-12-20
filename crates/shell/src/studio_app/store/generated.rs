@@ -134,7 +134,7 @@ pub(super) fn begin(root: &Path, p: &mut StudioProject) -> Result<Route, String>
     *p = next;
     Ok(Route {
         turn: req.id.clone(),
-        folder: format!("studio-{}", &hash(req.id.as_bytes())[..16]),
+        folder: crate::system_chat::model::preview_folder(&req.id),
         project: p.id.clone(),
         app_id: p.app_id.clone(),
         request: req,

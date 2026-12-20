@@ -547,6 +547,126 @@ fn studio_refinement_uses_the_saved_copy_in_its_own_turn_folder() {
 }
 
 #[test]
+fn studio_checks_distinguish_unrelated_errors_skipped_tests_and_repairs() {
+    use crate::ai_host::app_peers::host_tools::ToolOutcome;
+    let passed = || ToolOutcome::Ok(json!({"app_id":"dev.studio.test","admission":"local_developer"}));
+    let rejected = |reason: &str| ToolOutcome::error("studio_app_failed", reason);
+    let brace = |line| rejected(&format!("main.splash: unexpected closing '}}' on line {line}"));
+    let wrap = "main.splash: Label has no direct wrap property. Use flow: Flow.Right { wrap: true }";
+    for (results, expected) in [
+        (vec![brace(129), brace(130), brace(131), passed()],
+            vec!["closing brace on line 129", "closing brace on line 130", "closing brace on line 131", "Passed"]),
+        (vec![passed()], vec!["Passed", "No rejection was recorded"]),
+        (vec![rejected(wrap), passed()], vec!["Rejected", "Label has no direct wrap property", "Passed"]),
+        (vec![], vec!["No bundle check result was recorded"]),
+        (vec![ToolOutcome::error("unavailable", "sensitive details")], vec!["No validator result"]),
+        (vec![rejected("sensitive details")], vec!["Check failed for another reason"]),
+        (vec![ToolOutcome::Ok(json!({"app_id":"unrelated","admission":"local_developer"}))], vec!["No validator result"]),
+    ] {
+        let (mut d, fake) = opened();
+        start_preview(&mut d);
+        studio_call(&fake, "build", "wrong", "studio.bundle_check", json!({"bundle_path":"unrelated"}));
+        settle(&mut d);
+        assert!(d.effects.is_empty());
+        let count = results.len();
+        for (i, result) in results.into_iter().enumerate() {
+            studio_call(&fake, "build", &format!("check-{i}"), "studio.bundle_check", json!({"bundle_path":"studio-test"}));
+            settle(&mut d);
+            let effects = std::mem::take(&mut d.effects);
+            let [Effect::ToolCall { reply, .. }] = effects.as_slice() else { panic!("check should run") };
+            assert!(reply.acknowledge());
+            assert!(reply.finish(result));
+            settle(&mut d);
+        }
+        let claim = "I verified the direct wrap rejection.";
+        d.model.apply("message/delta", &json!({"turn_id":"build","text":claim}));
+        assert!(d.model.clone().present_studio_checks(None).is_empty());
+        d.model.end_turn("build", None);
+        let mut visible = d.model.clone();
+        let notes = visible.present_studio_checks(None);
+        let replies = text_of(&visible, Role::Assistant);
+        assert_eq!(replies.len(), 1);
+        let summary = &replies[0];
+        assert_eq!(summary.matches(" — ").count(), count);
+        let mut remaining = summary.as_str();
+        for phrase in expected {
+            remaining = remaining.split_once(phrase).unwrap_or_else(|| panic!("missing {phrase} in {summary}")).1;
+        }
+        assert!(!summary.contains(claim) && !summary.contains("sensitive details"));
+        assert_eq!(notes.get(&(visible.items.len()-1)).map(String::as_str), Some("build"));
+        let mut expanded = d.model.clone();
+        expanded.present_studio_checks(Some("build"));
+        assert_eq!(text_of(&expanded, Role::Assistant), [claim, summary.as_str()]);
+        assert_eq!(text_of(&d.model, Role::Assistant), [claim]);
+    }
+}
+
+#[test]
+fn studio_checks_stay_with_their_turn_during_refresh_and_after_clear() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    let request = &fake.sent("turn/start")[0]["input"][0]["text"];
+    let input = request.as_str().unwrap().replace("studio-test", "studio-44575cf5b28512d7");
+    let failure = json!({"ok":false, "error":{"kind":"studio_app_failed",
+        "message":"main.splash: unexpected closing '}' on line 42"}});
+    d.model.preview_check_result("build", &failure);
+    d.model.end_turn("build", None);
+    d.model.preview_check_result("build", &failure); // late result
+    d.model.start_turn("chat", "Hello");
+    d.model.end_turn("chat", None);
+    let history = json!([
+        {"role":"user", "thread_id":"build", "content":input},
+        {"role":"assistant", "thread_id":"build", "content":"Checking now."},
+        {"role":"tool", "thread_id":"build", "content":"studio.bundle_check failed (host:studio_app_failed): unrelated"},
+        {"role":"assistant", "thread_id":"build", "content":"Invented wrap rejection."},
+        {"role":"user", "thread_id":"chat", "content":input},
+        {"role":"assistant", "thread_id":"chat", "content":"Ordinary reply."}
+    ]);
+    d.model.load_history(&history);
+    let mut visible = d.model.clone();
+    assert_eq!(visible.present_studio_checks(None).len(), 1);
+    assert_eq!(text_of(&visible, Role::Assistant), ["Check 1 — Rejected. Unexpected closing brace on line 42.", "Ordinary reply."]);
+    assert!(visible.items.iter().any(|item| matches!(item, Item::Tool {status: ToolStatus::Failed, ..})));
+    let mut restored = ChatModel::new();
+    restored.load_history(&history);
+    assert!(restored.preview_lifetime("build").is_none());
+    restored.present_studio_checks(None);
+    assert_eq!(text_of(&restored, Role::Assistant), ["Check results are unavailable for this earlier build.", "Ordinary reply."]);
+    d.model.clear();
+    assert!(d.model.present_studio_checks(None).is_empty());
+    assert!(d.model.items.is_empty());
+}
+
+#[test]
+fn studio_checks_keep_rejections_when_a_repair_takes_many_attempts() {
+    let (mut d, _) = opened();
+    start_preview(&mut d);
+    d.model.preview_check_result("build", &json!({"ok":false, "error":{"kind":"studio_app_failed",
+        "message":"main.splash: Label has no direct wrap property."}}));
+    for _ in 0..6 {
+        d.model.preview_check_result("build", &json!({"ok":true, "data":{"app_id":"dev.studio.test","admission":"local_developer"}}));
+    }
+    d.model.end_turn("build", None);
+    d.model.present_studio_checks(None);
+    let replies = text_of(&d.model, Role::Assistant);
+    assert!(replies[0].contains("Label wrapping rejected × 1"), "{}", replies[0]);
+    assert!(replies[0].contains("Check 7 — Passed."));
+    assert!(!replies[0].contains("No rejection"));
+}
+
+#[test]
+fn studio_checks_leave_an_interrupted_turn_and_its_error_visible() {
+    let (mut d, _) = opened();
+    start_preview(&mut d);
+    d.model.apply("message/delta", &json!({"turn_id":"build","text":"Checking"}));
+    d.model.end_turn("build", Some("Stopped"));
+    let original = d.model.items.clone();
+    assert!(d.model.present_studio_checks(None).is_empty());
+    assert_eq!(d.model.items, original);
+    assert!(d.model.turn_failed("build"));
+}
+
+#[test]
 fn studio_preview_requires_a_successful_ready_result_for_this_build() {
     use super::{progress_for, TurnProgress::*};
     use crate::ai_host::app_peers::host_tools::ToolOutcome;

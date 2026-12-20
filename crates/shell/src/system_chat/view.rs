@@ -63,6 +63,7 @@ use crate::shell::ai_pane::DrawMacSpinner;
 use crate::shell::{alpha, darker, MaterialTokens, ShellPalette, ShellTokens};
 use mac::MacState;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 thread_local! {
@@ -288,6 +289,7 @@ enum Hit {
     OpenProviders,
     /// A reply's Copy button (its item).
     Copy(usize),
+    StudioNotes(String),
     Field,
     Pane,
     /// The desktop pane's frame ([`Grip`]).
@@ -835,6 +837,10 @@ pub struct ShellSystemChat {
     #[rust]
     copied: Option<usize>,
     #[rust]
+    expanded_studio: Option<String>,
+    #[rust]
+    studio_notes: HashMap<usize, String>,
+    #[rust]
     copied_timer: Timer,
     /// The prompt as last drawn, the first of its lines shown, a drag in it
     /// selecting, and the last press in it (a second soon after on the
@@ -1269,6 +1275,13 @@ impl ShellSystemChat {
             self.copy_item(cx, item);
             return Outcome::Taken;
         }
+        if let Hit::StudioNotes(turn) = hit {
+            self.expanded_studio = (self.expanded_studio.as_ref() != Some(&turn)).then_some(turn);
+            self.copied = None;
+            self.select.clear();
+            self.redraw(cx);
+            return Outcome::Taken;
+        }
         let voice_target = match source {
             Source::System => crate::voice_input::VoiceTarget::SystemChat,
             Source::App => crate::voice_input::VoiceTarget::AppChat,
@@ -1566,10 +1579,27 @@ impl ShellSystemChat {
         copy_of(&laid.text, a, z)
     }
 
-    /// Copy: a reply's text as the agent wrote it (its Markdown) goes to
-    /// the clipboard, and the button says "Copied" for a moment.
+    fn display_snapshot(&mut self, source: Source) -> ChatModel {
+        let mut model = source.snapshot();
+        self.studio_notes = model.present_studio_checks(self.expanded_studio.as_deref());
+        model
+    }
+
+    fn notes_label(&self, turn: &str) -> &'static str {
+        if self.expanded_studio.as_deref() == Some(turn) { "Hide AI notes" } else { "Show AI notes" }
+    }
+
+    /// Use the displayed reply. A fresh snapshot can have different indices
+    /// after a history refresh or when Studio collapses a turn's AI notes.
+    fn displayed_message(&self, item: usize) -> Option<&str> {
+        match self.laid_out.as_ref()?.0.items.get(item)? {
+            Item::Message { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
     fn copy_item(&mut self, cx: &mut Cx, item: usize) {
-        if let Some(Item::Message { text, .. }) = self.source().snapshot().items.get(item) {
+        if let Some(text) = self.displayed_message(item) {
             cx.copy_to_clipboard(text);
             self.copied = Some(item);
             cx.stop_timer(self.copied_timer);
@@ -1621,7 +1651,7 @@ impl ShellSystemChat {
         let cw = pane.size.x - PAD * 2.0;
         let mut hits = Vec::new();
         let mut shown = Vec::new();
-        let model = source.snapshot();
+        let model = self.display_snapshot(source);
         let draft = source.draft();
         let hover = self.hover;
 
@@ -1951,6 +1981,15 @@ impl ShellSystemChat {
                     self.d.icon(cx, ico, rect(x, line_top + (lh - 14.0) * 0.5, 14.0, 14.0), tint);
                     self.d.label(cx, rect(x + 19.0, line_top, lw + 2.0, lh), false, tok.font.body_small, tint, HAlign::Left, label);
                     hits.push((r, Hit::Copy(line.item)));
+                    if let Some(turn) = self.studio_notes.get(&line.item) {
+                        let label = self.notes_label(turn);
+                        let left = r.pos.x + r.size.x + 10.0;
+                        let width = self.d.measure(cx, false, tok.font.body_small * ts, label) + 6.0;
+                        let button = rect(left, line_top, width.min((x + cw - left).max(0.0)), lh);
+                        self.d.label_elided(cx, button, false, tok.font.body_small, accent, HAlign::Left, label);
+                        hits.push((button, Hit::StudioNotes(turn.clone())));
+                        shown.push(format!("button: {label}"));
+                    }
                     continue;
                 }
                 LineKind::Code => self.d.solid(cx, rect(x, line_top, cw, lh), alpha(ink, 0.07)),
@@ -2035,7 +2074,7 @@ fn act(source: Source, hit: Hit) -> Outcome {
                 }
             }
             Hit::OpenSettings => crate::approvals::open_settings(),
-            Hit::New | Hit::Copy(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob | Hit::VoiceStart | Hit::VoiceCancel | Hit::VoiceInsert | Hit::VoiceSend => {}
+            Hit::New | Hit::Copy(_) | Hit::StudioNotes(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob | Hit::VoiceStart | Hit::VoiceCancel | Hit::VoiceInsert | Hit::VoiceSend => {}
         }
         return Outcome::Taken;
     }
@@ -2051,7 +2090,7 @@ fn act(source: Source, hit: Hit) -> Outcome {
         Hit::Retry => super::open(),
         Hit::OpenSettings => crate::approvals::open_settings(),
         // Copy needs the clipboard: `ShellSystemChat::copy_item`.
-        Hit::Copy(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob | Hit::VoiceStart | Hit::VoiceCancel | Hit::VoiceInsert | Hit::VoiceSend => {}
+        Hit::Copy(_) | Hit::StudioNotes(_) | Hit::Field | Hit::Pane | Hit::Grip(_) | Hit::Knob | Hit::VoiceStart | Hit::VoiceCancel | Hit::VoiceInsert | Hit::VoiceSend => {}
     }
     Outcome::Taken
 }

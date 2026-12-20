@@ -864,7 +864,7 @@ impl ShellSystemChat {
         SCREEN.with(|s| s.set(Some(screen)));
         self.screen = work;
 
-        let model = source.snapshot();
+        let model = self.display_snapshot(source);
         let draft = source.draft();
         let usable = source.usable(&model);
         if usable && !self.mac.was_usable {
@@ -1607,6 +1607,13 @@ impl ShellSystemChat {
                     // A borderless button, as a Mac's toolbars have them: over
                     // the reply under the pointer, and while it says it copied.
                     let done = self.copied == Some(line.item);
+                    if let Some(turn) = self.studio_notes.get(&line.item) {
+                        let label = self.notes_label(turn);
+                        let width = self.d.measure(cx, false, SMALL * ts, label) + 6.0;
+                        let button = rect(x + COPY_W, line_top, width.min((cw - COPY_W).max(0.0)), lh);
+                        self.d.label_elided(cx, button, false, SMALL, inks.link, HAlign::Left, label);
+                        hits.push((clipped(button, list), Hit::StudioNotes(turn.clone())));
+                    }
                     if !done && self.mac.pointed != Some(line.item) {
                         continue;
                     }
@@ -1837,7 +1844,7 @@ impl ShellSystemChat {
     /// takes the message, and the selection goes.
     fn mac_context_click(&mut self, cx: &mut Cx, source: Source, p: Vec2d) {
         let Some(item) = band_at(&self.mac.bands, self.select.region, p) else { return };
-        let message = matches!(source.snapshot().items.get(item), Some(Item::Message { text, .. }) if !text.trim().is_empty());
+        let message = self.displayed_message(item).is_some_and(|text| !text.trim().is_empty());
         if !message {
             return;
         }
@@ -2004,7 +2011,7 @@ impl ShellSystemChat {
             // The selection, or the message the menu opened on.
             Pick::Speak => match menu.target {
                 Some(item) => {
-                    if let Some(Item::Message { text, .. }) = self.source().snapshot().items.get(item) {
+                    if let Some(text) = self.displayed_message(item) {
                         speech::speak(text);
                     }
                 }
@@ -2025,8 +2032,8 @@ impl ShellSystemChat {
 
     /// Shift+Command+C: the latest finished reply, as its Copy would.
     fn mac_copy_last_reply(&mut self, cx: &mut Cx) {
-        let model = self.source().snapshot();
-        let running = model.phase().running_turn().is_some();
+        let Some((model, _)) = self.laid_out.as_ref() else { return };
+        let running = model.running;
         let last = model.items.len().saturating_sub(1);
         let reply = model.items.iter().enumerate().rev().find_map(|(i, item)| match item {
             Item::Message { role: Role::Assistant, text, .. } if !text.trim().is_empty() && !(running && i == last) => Some(i),
@@ -2068,6 +2075,7 @@ impl ShellSystemChat {
                 Hit::OpenProviders | Hit::Retry | Hit::OpenSettings => self.mac.action.clone().unwrap_or_default(),
                 Hit::Option { label, .. } => label.clone(),
                 Hit::Copy(item) => if self.copied == Some(*item) { "Copied" } else { "Copy" }.to_string(),
+                Hit::StudioNotes(turn) => self.notes_label(turn).to_string(),
                 Hit::Field => "Field".to_string(),
                 Hit::Knob => "Scroller".to_string(),
                 Hit::Pane | Hit::Grip(_) => continue,

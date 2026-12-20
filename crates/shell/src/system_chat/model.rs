@@ -25,6 +25,17 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use serde_json::Value;
 
+mod checks;
+
+pub(super) const PREVIEW_HEADER: &str = "[OctoSense Studio preview] Build this offline Splash preview yourself now.";
+
+/// The same per-turn folder identifies a build when its note is reloaded.
+pub(crate) fn preview_folder(turn: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = format!("{:x}", Sha256::digest(turn.as_bytes()));
+    format!("studio-{}", &hash[..16])
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     User,
@@ -172,6 +183,7 @@ struct StudioPreview {
     folder: String,
     app_id: String,
     instance: Option<String>,
+    checks: checks::BundleChecks,
     // Keep the instance for the progress card after automation ends.
     // A later turn/started frame cannot renew a completed local build.
     live: Arc<AtomicBool>,
@@ -190,6 +202,8 @@ pub struct ChatModel {
     turn_errors: HashMap<String, String>,
     /// Like prompts, retained across history refreshes until a new conversation.
     previews: HashMap<String, StudioPreview>,
+    /// Display only. A history header is neither evidence nor a tool grant.
+    historical_previews: std::collections::HashSet<String>,
     /// A rejected `turn/start` may leave no history row at all. Keep that
     /// prompt visible until the next send or a new conversation.
     rejected_start: Option<String>,
@@ -249,7 +263,7 @@ impl ChatModel {
 
     pub(super) fn begin_preview(&mut self, turn: &str, folder: String, app_id: String) {
         self.previews.insert(turn.to_string(), StudioPreview {
-            folder, app_id, instance: None, live: Arc::new(AtomicBool::new(true)),
+            folder, app_id, instance: None, checks: Default::default(), live: Arc::new(AtomicBool::new(true)),
         });
     }
 
@@ -725,14 +739,24 @@ impl ChatModel {
     pub fn load_history(&mut self, messages: &Value) {
         let rows = messages.as_array().map(Vec::as_slice).unwrap_or(&[]);
         let mut tools = ToolNames::new(&self.items, rows);
+        self.historical_previews.clear();
         let mut items = Vec::new();
         // The turn of a `/new` the rows just passed.
         let mut after_new: Option<Option<String>> = None;
         for row in rows {
             // The shell's note to the system agent is not the person's words.
-            let text = crate::agents::strip_note(row.get("content").and_then(Value::as_str).unwrap_or("")).to_string();
+            let content = row.get("content").and_then(Value::as_str).unwrap_or("");
+            let text = crate::agents::strip_note(content).to_string();
             let turn = history_turn(row);
             let role = row.get("role").and_then(Value::as_str).unwrap_or("");
+            if role == "user" && content.starts_with(PREVIEW_HEADER) {
+                if let Some(id) = turn.as_ref().filter(|id| !self.is_own_turn(id)) {
+                    let marker = format!("The folder for this turn only is {}.", preview_folder(id));
+                    if content.split_once('\n').is_some_and(|(note, _)| note.contains(&marker)) {
+                        self.historical_previews.insert(id.clone());
+                    }
+                }
+            }
             // The kernel keeps its own `/new` and "Session cleared.": neither
             // is the conversation.
             if role == "user" && text.trim() == "/new" {
@@ -750,7 +774,13 @@ impl ChatModel {
                 "tool" => items.push(Item::Tool {
                     call_id: row.get("tool_call_id").and_then(Value::as_str).unwrap_or("").to_string(),
                     name: tools.name(row, turn.as_deref()),
-                    status: ToolStatus::Done,
+                    // Hydrate omits status. Don't redraw a failed Studio
+                    // check as successful when reopening the conversation.
+                    status: if content.starts_with("studio.bundle_check failed (host:") {
+                        ToolStatus::Failed
+                    } else {
+                        ToolStatus::Done
+                    },
                     detail: String::new(),
                     turn,
                     seq: None,
@@ -809,6 +839,7 @@ impl ChatModel {
         self.prompts.clear();
         self.turn_errors.clear();
         self.previews.clear();
+        self.historical_previews.clear();
         self.rejected_start = None;
         self.changed();
     }
