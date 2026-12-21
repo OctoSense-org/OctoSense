@@ -816,6 +816,91 @@ fn studio_tool_outcomes_survive_reopening_assistant() {
     assert!(d.model.preview_instance("build").is_none());
 }
 
+#[test]
+fn legacy_tool_history_preserves_completed_studio_calls_in_the_same_turn() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    for (id, name, success) in [
+        ("a", "read_file", true), ("b", "edit_file", false),
+        ("c", "studio_bundle_check", true), ("d", "studio_open", true),
+    ] {
+        fake.notify("tool/started", json!({"turn_id":"build", "tool_call_id":id, "tool_name":name}));
+        fake.notify("tool/completed", json!({"turn_id":"build", "tool_call_id":id, "success":success}));
+    }
+    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    settle(&mut d);
+    fake.s().history = json!([
+        {"role":"tool", "thread_id":"build", "content":"Expense tracker"},
+        {"role":"tool", "thread_id":"build", "content":"Found 2 occurrences"},
+        {"role":"tool", "thread_id":"build", "content":"checked"},
+        {"role":"tool", "thread_id":"build", "content":"opened"},
+        {"role":"tool", "thread_id":"other", "content":"opened", "tool_name":"studio_open", "tool_call_id":"d"},
+    ]);
+    for _ in 0..2 {
+        d.command(Command::Open);
+        settle(&mut d);
+        let rows: Vec<_> = d.model.items.iter().filter_map(|item| match item {
+            Item::Tool {name, status, ..} => Some((name.as_str(), status.clone())),
+            _ => None,
+        }).collect();
+        use ToolStatus::*;
+        assert_eq!(rows, [
+            ("read_file", Done), ("edit_file", Failed), ("studio_bundle_check", Done),
+            ("studio_open", Done), ("studio_open", Unknown),
+        ]);
+    }
+}
+
+#[test]
+fn legacy_tool_history_matches_call_ids_within_their_turn_only() {
+    let mut m = ChatModel::new();
+    for (turn, id, ok) in [("a","x",false), ("a","y",true), ("b","x",true)] {
+        m.apply("tool/completed", &json!({"turn_id":turn, "tool_name":"edit_file", "tool_call_id":id, "success":ok}));
+    }
+    m.load_history(&json!([
+        {"role":"tool", "thread_id":"a", "tool_call_id":"y", "tool_name":"edit_file"},
+        {"role":"tool", "thread_id":"a", "tool_call_id":"x", "tool_name":"edit_file"},
+        {"role":"tool", "thread_id":"b", "tool_call_id":"x", "tool_name":"edit_file"},
+    ]));
+    let rows: Vec<_> = m.items.iter().filter_map(|item| match item {
+        Item::Tool {status, ..} => Some(status.clone()),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [Done, Failed, Done]);
+}
+
+#[test]
+fn legacy_tool_history_never_promotes_unmatched_or_cancelled_rows() {
+    let mut m = ChatModel::new();
+    let cancelled = "Tool 'studio_open' cancelled due to earlier sibling error in the same batch. Re-issue this call on the next turn if still needed.";
+    for turn in ["one", "two", "three", "four", "five"] {
+        m.apply("tool/completed", &json!({"turn_id":turn, "tool_name":"studio_open", "tool_call_id":turn, "success":true}));
+    }
+    for (id, ok) in [("a", false), ("b", true)] {
+        m.apply("tool/completed", &json!({"turn_id":"mixed", "tool_name":"edit_file", "tool_call_id":id, "success":ok}));
+    }
+    m.apply("tool/started", &json!({"turn_id":"active", "tool_name":"read_file", "tool_call_id":"running"}));
+    m.load_history(&json!([
+        {"role":"tool", "thread_id":"one", "content":cancelled},
+        {"role":"tool", "thread_id":"two", "content":"partial"},
+        {"role":"tool", "thread_id":"two", "content":cancelled},
+        {"role":"tool", "thread_id":"three", "tool_name":"edit_file", "content":"other tool"},
+        {"role":"tool", "thread_id":"four", "tool_call_id":"one", "content":"other call"},
+        {"role":"tool", "thread_id":"five", "is_error":true, "content":"rejected"},
+        {"role":"tool", "content":"no turn"},
+        {"role":"tool", "thread_id":"mixed", "tool_name":"edit_file", "content":"first"},
+        {"role":"tool", "thread_id":"mixed", "tool_name":"edit_file", "content":"second"},
+        {"role":"tool", "thread_id":"active", "tool_call_id":"running", "content":"waiting"},
+    ]));
+    let rows: Vec<_> = m.items.iter().filter_map(|item| match item {
+        Item::Tool {status, ..} => Some(status.clone()),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [Cancelled, Unknown, Cancelled, Unknown, Unknown, Failed, Unknown, Unknown, Unknown, Unknown]);
+}
+
 /// Older `session/hydrate` rows carried no tool name, so a reloaded tool row read
 /// "⚙ tool · done" where the live one had said "peer_send_input". It keeps
 /// the name the chat showed for the same turn's call (octos stamps each row
