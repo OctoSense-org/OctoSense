@@ -1267,6 +1267,52 @@ mod tests {
         assert!(disposed);
         assert_eq!(rx.try_recv().unwrap().unwrap(), json!({"closed":true}));
     }
+    #[test]
+    fn shrinking_scrolled_list_requests_one_corrective_draw() {
+        // The list draws its children before it can measure their new size.
+        // Removing the last item must bring the first one back without a tap.
+        for (template, flow) in [("ScrollYView", "Down"), ("ScrollXView", "Right")] {
+            let mut cx = Cx::new(Box::new(|_, _| {}));
+            let root = cx.with_vm(|vm| {
+                makepad_widgets::script_mod(vm);
+                let value = script_eval!(vm, {use mod.prelude.widgets.* View{
+                    card := Splash{width: Fill height: Fill}
+                }});
+                WidgetRef::script_from_value(vm, value)
+            });
+            let source = format!(
+                "View{{width: Fill height: Fill
+                    list := {template}{{width: 100 height: 100 flow: {flow}
+                        first := View{{width: 100 height: 100}}
+                        last := View{{width: 100 height: 100}}
+                    }}
+                }}"
+            );
+            root.splash(&cx, ids!(card)).set_text(&mut cx, &source);
+            record_frame(&mut cx, &root);
+            let list = root.view(&cx, ids!(list));
+            list.set_scroll_pos(&mut cx, dvec2(100., 100.));
+            record_frame(&mut cx, &root);
+            assert_ne!(list.scroll_pos(), dvec2(0., 0.));
+            let first = root.widget(&cx, ids!(first));
+            let visible = |cx: &Cx| {
+                let size = first.area().clipped_rect(cx).size;
+                size.x > 0. && size.y > 0.
+            };
+            assert!(!visible(&cx));
+            root.widget(&cx, ids!(last)).set_visible(&mut cx, false);
+            cx.new_draw_event = DrawEvent::default();
+            record_frame(&mut cx, &root);
+            assert_eq!(list.scroll_pos(), dvec2(0., 0.));
+            let owner = first.area().draw_list_id().unwrap();
+            assert!(cx.new_draw_event.draw_lists.contains(&owner), "{template}");
+            cx.new_draw_event = DrawEvent::default();
+            record_frame(&mut cx, &root);
+            assert!(visible(&cx));
+            assert!(!cx.new_draw_event.will_redraw(), "redraw loop on {template}");
+        }
+    }
+
     fn record_frame(cx: &mut Cx, root: &WidgetRef) {
         let pass = DrawPass::new(cx);
         pass.set_size(cx, dvec2(390., 600.));

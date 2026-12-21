@@ -1,0 +1,27 @@
+diff --git a/widgets/src/scroll_bars.rs b/widgets/src/scroll_bars.rs
+index 347da80c7..971eee087 100644
+--- a/widgets/src/scroll_bars.rs
++++ b/widgets/src/scroll_bars.rs
+@@ -365,6 +365,7 @@ pub fn end_nav_area(&mut self, cx: &mut Cx2d) {
+     }
+ 
+     pub fn draw_scroll_bars(&mut self, cx: &mut Cx2d) {
++        let drawn_scroll = self.scroll;
+         // lets ask the turtle our actual bounds
+         let view_total = cx.turtle().used();
+         let mut rect_now = cx.turtle().rect();
+@@ -394,6 +395,14 @@ pub fn draw_scroll_bars(&mut self, cx: &mut Cx2d) {
+                     .draw_scroll_bar(cx, ScrollAxis::Vertical, rect_now, view_total);
+             self.set_scroll_y(cx, scroll_pos);
+         }
++
++        // Children were drawn with the old offset. If a smaller content area
++        // just clamped it, repaint the owning list once at the new position.
++        if self.scroll != drawn_scroll {
++            if let Some(owner) = cx.get_current_draw_list_id() {
++                cx.redraw_list_in_draw(owner);
++            }
++        }
+     }
+ 
+     pub fn set_area(&mut self, area: Area) {
