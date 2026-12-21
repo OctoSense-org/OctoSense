@@ -7,7 +7,7 @@
 //!   `assistant_delta` / `assistant_persisted`) grow the turn's assistant
 //!   message.
 //! - **Tool calls** with their status: `tool/started` → running,
-//!   `tool/progress` → its message, `tool/completed` → done or failed.
+//!   `tool/progress` → its message, `tool/completed` → the reported outcome.
 //! - **Questions**: `user_question/requested` (the system agent's
 //!   `ask_user_question`), answered from the pane.
 //! - **Approvals** are NOT answered here: `approval/requested` becomes an
@@ -47,6 +47,31 @@ pub enum ToolStatus {
     Running,
     Done,
     Failed,
+    Cancelled,
+    Unknown,
+}
+
+impl ToolStatus {
+    fn from_history(row: &Value, name: &str, content: &str) -> Self {
+        // Octos records the retained completion as is_error. A missing
+        // outcome can also mean the call id was ambiguous.
+        if let Some(failed) = row["is_error"].as_bool() {
+            return if failed { Self::Failed } else { Self::Done };
+        }
+        // execution::cancelled_result pairs an unstarted sibling with a
+        // synthetic result. No tool/completed was emitted for that call.
+        if content.strip_prefix("Tool '").and_then(|s| s.strip_prefix(name)) == Some(
+            "' cancelled due to earlier sibling error in the same batch. Re-issue this call on the next turn if still needed."
+        ) {
+            return Self::Cancelled;
+        }
+        if matches!(name, "studio_bundle_check" | "studio.bundle_check" | "tool")
+            && content.starts_with("studio.bundle_check failed (host:")
+        {
+            return Self::Failed;
+        }
+        Self::Unknown
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -471,21 +496,25 @@ impl ChatModel {
                 self.changed();
             }
             "tool/completed" => {
-                let ok = params.get("success").and_then(Value::as_bool).unwrap_or(true);
+                let outcome = match params["success"].as_bool() {
+                    Some(true) => ToolStatus::Done,
+                    Some(false) => ToolStatus::Failed,
+                    None => ToolStatus::Unknown,
+                };
                 let preview = s("output_preview");
                 let call_id = s("tool_call_id");
                 let name = s("tool_name");
                 match self.tool_mut(&call_id) {
                     Some(Item::Tool { status, detail, .. }) => {
-                        *status = if ok { ToolStatus::Done } else { ToolStatus::Failed };
-                        if !ok && !preview.is_empty() {
+                        *status = outcome;
+                        if *status == ToolStatus::Failed && !preview.is_empty() {
                             *detail = preview;
                         }
                     }
                     _ => self.items.push(Item::Tool {
                         call_id,
                         name,
-                        status: if ok { ToolStatus::Done } else { ToolStatus::Failed },
+                        status: outcome,
                         detail: String::new(),
                         turn: Some(turn),
                         seq: None,
@@ -636,20 +665,24 @@ impl ChatModel {
             }
             "tool_end" => {
                 let call_id = data["tool_call_id"].as_str().unwrap_or("").to_string();
-                let ok = matches!(data["status"].as_str(), None | Some("complete" | "completed" | "success" | "ok"));
+                let outcome = match data["status"].as_str() {
+                    Some("complete" | "completed" | "success" | "ok") => ToolStatus::Done,
+                    Some("skipped" | "aborted") => ToolStatus::Cancelled,
+                    Some("error" | "failed") => ToolStatus::Failed,
+                    _ => ToolStatus::Unknown,
+                };
                 let preview = data["output_preview"].as_str().unwrap_or("").to_string();
-                let status_now = if ok { ToolStatus::Done } else { ToolStatus::Failed };
                 match self.tool_mut(&call_id) {
                     Some(Item::Tool { status, detail, .. }) => {
-                        *status = status_now;
-                        if !ok && !preview.is_empty() {
+                        *status = outcome;
+                        if *status == ToolStatus::Failed && !preview.is_empty() {
                             *detail = preview;
                         }
                     }
                     _ => {
                         let name = data["name"].as_str().or_else(|| data["tool_name"].as_str()).unwrap_or("tool").to_string();
-                        let detail = if ok { String::new() } else { preview };
-                        let item = Item::Tool { call_id, name, status: status_now, detail, turn: Some(turn.to_string()), seq };
+                        let detail = if outcome == ToolStatus::Failed { preview } else { String::new() };
+                        let item = Item::Tool { call_id, name, status: outcome, detail, turn: Some(turn.to_string()), seq };
                         self.insert_ordered(item, seq);
                     }
                 }
@@ -771,20 +804,17 @@ impl ChatModel {
             match role {
                 "user" => items.push(Item::Message { role: Role::User, text, turn, segment: None, seq: None, speaker: None }),
                 "assistant" if !text.trim().is_empty() => items.push(Item::Message { role: Role::Assistant, text, turn, segment: None, seq: None, speaker: None }),
-                "tool" => items.push(Item::Tool {
-                    call_id: row.get("tool_call_id").and_then(Value::as_str).unwrap_or("").to_string(),
-                    name: tools.name(row, turn.as_deref()),
-                    // Hydrate omits status. Don't redraw a failed Studio
-                    // check as successful when reopening the conversation.
-                    status: if content.starts_with("studio.bundle_check failed (host:") {
-                        ToolStatus::Failed
-                    } else {
-                        ToolStatus::Done
-                    },
-                    detail: String::new(),
-                    turn,
-                    seq: None,
-                }),
+                "tool" => {
+                    let name = tools.name(row, turn.as_deref());
+                    items.push(Item::Tool {
+                        call_id: row.get("tool_call_id").and_then(Value::as_str).unwrap_or("").to_string(),
+                        status: ToolStatus::from_history(row, &name, content),
+                        name,
+                        detail: String::new(),
+                        turn,
+                        seq: None,
+                    });
+                }
                 _ => {}
             }
         }
@@ -854,17 +884,10 @@ pub fn history_turn(row: &Value) -> Option<String> {
     row.get("turn_id").and_then(Value::as_str).or_else(|| row.get("thread_id").and_then(Value::as_str)).map(str::to_string)
 }
 
-/// What a reloaded history's tool rows are called. The rows carry no tool
-/// name: octos's `HydratedMessage` (the pinned revision) is `seq`, `role`,
-/// `content`, `thread_id`, `persisted_at` and the like, with no tool name or
-/// call id (the name is only on the assistant's tool call, which hydrate
-/// does not return), and the broker's merged history adds none. So a
-/// reloaded tool row keeps the name the transcript already showed for it
-/// (its live `tool/started`, or an earlier reload): a turn's tool rows, in
-/// order, when the transcript showed as many for that turn. A row's own
-/// `name` or `tool_name` comes first, should a kernel send one; a row the
-/// transcript never showed in full (another run's, a turn followed only in
-/// part) reads "tool".
+/// Prefer a history row's own name. The pinned kernel sends `tool_name`
+/// when the matching call is still available. For older rows, keep the
+/// names already shown in this turn, in order, only if their count matches.
+/// Otherwise use "tool" to avoid borrowing a name from another call.
 pub struct ToolNames {
     /// The names the replaced transcript showed, per turn, in order.
     shown: HashMap<String, Vec<String>>,

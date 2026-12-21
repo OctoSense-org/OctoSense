@@ -297,7 +297,7 @@ fn history_replaces_the_transcript_and_keeps_what_is_still_open() {
     m.load_history(&json!([
         {"seq": 1, "role": "user", "content": "hello"},
         {"seq": 2, "role": "assistant", "content": "Hi there."},
-        {"seq": 3, "role": "tool", "content": "{}", "name": "read_file"},
+        {"seq": 3, "role": "tool", "content": "{}", "name": "read_file", "is_error": false},
         {"seq": 4, "role": "system", "content": "ignored"},
     ]));
     assert_eq!(text_of(&m, Role::User), ["hello"]);
@@ -766,7 +766,57 @@ fn history_keeps_redacted_failures_with_their_own_turns() {
     assert!(!m.items.iter().any(|i| matches!(i, Item::Notice(_))), "new conversations forget old failures");
 }
 
-/// `session/hydrate`'s rows carry no tool name, so a reloaded tool row read
+#[test]
+fn studio_tool_outcomes_need_completion_evidence() {
+    let mut m = ChatModel::new();
+    m.start_turn("t1", "Build a tracker");
+    m.apply("tool/completed", &json!({"turn_id":"t1", "tool_call_id":"missing", "tool_name":"studio_open"}));
+    for (id, status) in [("skip","skipped"), ("stop","aborted"), ("unknown",""), ("done","complete")] {
+        m.apply("projection/envelope", &json!({"turn_id":"t1", "payload":{"type":"tool_end",
+            "data":{"tool_call_id":id, "status":status}}}));
+    }
+    m.apply("turn/completed", &json!({"turn_id":"t1"}));
+    let rows: Vec<_> = m.items.iter().filter_map(|row| match row {
+        Item::Tool { status, .. } => Some(status.clone()),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [Unknown, Cancelled, Cancelled, Unknown, Done]);
+}
+
+#[test]
+fn studio_tool_outcomes_survive_reopening_assistant() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    fake.notify("tool/started", json!({"turn_id":"build", "tool_call_id":"check", "tool_name":"studio_bundle_check"}));
+    fake.notify("tool/completed", json!({"turn_id":"build", "tool_call_id":"check", "success":false}));
+    // The serial dispatcher never started the sibling. Only the hydrated
+    // transcript has its synthetic result, without an is_error flag.
+    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    settle(&mut d);
+    let cancelled = "Tool 'studio_open' cancelled due to earlier sibling error in the same batch. Re-issue this call on the next turn if still needed.";
+    fake.s().history = json!([
+        {"role":"tool", "thread_id":"build", "tool_call_id":"check", "tool_name":"studio_bundle_check", "is_error":true, "content":"rejected"},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"open", "tool_name":"studio_open", "content":cancelled},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"edit", "tool_name":"edit_file", "is_error":true, "content":"Found 2 occurrences"},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"read", "tool_name":"read_file", "is_error":false, "content":cancelled},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"other", "tool_name":"read_file", "content":cancelled},
+    ]);
+    d.command(Command::Open);
+    settle(&mut d);
+    let rows: Vec<_> = d.model.items.iter().filter_map(|row| match row {
+        Item::Tool { name, status, .. } => Some((name.as_str(), status.clone())),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [
+        ("studio_bundle_check", Failed), ("studio_open", Cancelled), ("edit_file", Failed),
+        ("read_file", Done), ("read_file", Unknown),
+    ]);
+    assert!(d.model.preview_instance("build").is_none());
+}
+
+/// Older `session/hydrate` rows carried no tool name, so a reloaded tool row read
 /// "⚙ tool · done" where the live one had said "peer_send_input". It keeps
 /// the name the chat showed for the same turn's call (octos stamps each row
 /// a turn persists with `thread_id` = the turn id), across reloads; a turn
@@ -782,7 +832,7 @@ fn a_reload_keeps_the_tool_names_the_chat_showed() {
     // A turn the chat followed only in part: one of its two calls.
     m.apply("tool/started", &json!({"turn_id": "t2", "tool_call_id": "c3", "tool_name": "web_fetch"}));
     m.apply("tool/completed", &json!({"turn_id": "t2", "tool_call_id": "c3", "tool_name": "web_fetch", "success": true}));
-    // The rows octos's session/hydrate returns for them: no name, no call id.
+    // Older session/hydrate rows sent neither a name nor a call id.
     let row = |seq: u64, role: &str, content: &str, thread: &str| json!({"seq": seq, "role": role, "content": content, "thread_id": thread, "persisted_at": "2026-10-02T05:56:00Z"});
     let history = json!([
         row(0, "user", "an earlier run's request", "t0"),
