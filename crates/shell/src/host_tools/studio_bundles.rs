@@ -68,6 +68,20 @@ impl Bundle {
             "digest":self.digest,"source_modified":false,"admission":"local_developer",
             "capabilities":self.policy.capabilities,"publisher_signed":false})
     }
+
+    fn check_summary(&self, main_changed: Option<bool>) -> Value {
+        let mut summary = self.summary();
+        if let Some(changed) = main_changed {
+            summary["main_splash_changed_from_saved"] = json!(changed);
+            if !changed {
+                summary["hint"] = json!(
+                    "main.splash matches the saved revision. If a code change was requested, \
+                     re-read this folder's files, reapply the edit here and check again before opening."
+                );
+            }
+        }
+        summary
+    }
 }
 impl Drop for Bundle {
     fn drop(&mut self) {
@@ -1100,7 +1114,10 @@ pub fn execute(
                     makepad_widgets::SignalToUI::set_ui_signal();
                     return Ok(result);
                 }
-                return Ok(bundle.summary());
+                let main_changed = preview_id.as_ref().and_then(|_| {
+                    crate::studio_app::store::main_splash_changed(&call.turn_id, bundle.source.as_bytes())
+                });
+                return Ok(bundle.check_summary(main_changed));
             }
             "studio.uninstall" => {
                 let result = uninstall(call.args["app_id"].as_str().unwrap_or(""), &owner)?;
@@ -1549,6 +1566,22 @@ mod tests {
         call.context_id = None;
         call.session_id = "other".into();
         assert!(!project_preview_call(&call));
+    }
+
+    #[test]
+    fn preview_check_distinguishes_an_unchanged_seed_from_a_failed_check() {
+        let home = crate::app_storage::tests::Scratch::new("studio-check");
+        let src = home.0.join("src");
+        fixture(&src, |_| {});
+        let bundle = admit_snapshot(src, owner(), tag(), None).unwrap();
+        assert_eq!(bundle.check_summary(None), bundle.summary());
+        let unchanged = bundle.check_summary(Some(false));
+        assert_eq!(unchanged["admission"], "local_developer");
+        assert_eq!(unchanged["main_splash_changed_from_saved"], false);
+        assert!(unchanged["hint"].as_str().unwrap().contains("reapply"));
+        let edited = bundle.check_summary(Some(true));
+        assert_eq!(edited["main_splash_changed_from_saved"], true);
+        assert!(edited.get("hint").is_none());
     }
 
     #[test]

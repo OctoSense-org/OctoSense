@@ -272,6 +272,10 @@ impl ChatModel {
         (self.is_own_turn(turn) && self.previews.get(turn)?.live.load(Ordering::Acquire)).then_some(turn)
     }
 
+    pub(super) fn active_preview_folder(&self) -> Option<&str> {
+        Some(&self.previews.get(self.active_preview()?)?.folder)
+    }
+
     pub(super) fn preview_lifetime(&self, turn: &str) -> Option<Arc<AtomicBool>> {
         (self.active_preview()? == turn).then(|| self.previews[turn].live.clone())
     }
@@ -306,6 +310,14 @@ impl ChatModel {
             }
             _ => false,
         };
+        if !allowed && matches!(name, "studio.bundle_check" | "studio.open") {
+            let folder = &preview.folder;
+            return Some(format!(
+                "This call did not run. Ignore folders and diagnostics from prior builds. Read {folder}/manifest.json and \
+                 {folder}/main.splash. If you edited elsewhere, reapply the requested change here. \
+                 Use bundle_path \"{folder}\" for studio.bundle_check and wait for it to pass before studio.open."
+            ));
+        }
         (!allowed).then(|| format!(
             "Build directly with app-studio. Write manifest.json and main.splash in {}, then use studio.bundle_check and studio.open with bundle_path {}. Only this preview's Studio tools are available. Skip delegation and installation.",
             preview.folder, preview.folder,

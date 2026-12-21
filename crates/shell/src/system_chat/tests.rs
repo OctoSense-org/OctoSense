@@ -103,7 +103,7 @@ impl SystemHost for Grants {
         use super::session::PreviewSource;
         match folder {
             "studio-test" => Ok(PreviewSource::New),
-            "studio-revision" => Ok(PreviewSource::Saved),
+            "studio-revision" | "studio-next" => Ok(PreviewSource::Saved),
             _ => panic!("unexpected test folder {folder}"),
         }
     }
@@ -513,6 +513,81 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
         assert!(input.contains(term), "missing {term}");
     }
     assert_eq!(text_of(&d.model, Role::User), ["Build a counter"]);
+}
+
+#[test]
+fn studio_refinement_waits_for_its_own_folder_even_when_tool_names_match() {
+    let (mut d, fake) = opened();
+    let refine = |turn: &str, folder: &str| Command::SendNoted {
+        text: "Update the heading".into(), turn: turn.into(),
+        note: super::session::TurnNote::StudioPreview {
+            folder: folder.into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+        },
+    };
+    d.command(refine("first", "studio-revision"));
+    d.command(Command::Interrupt);
+    d.command(refine("second", "studio-next"));
+    d.step(Duration::ZERO); // The first registration succeeded after Stop.
+    assert!(fake.sent("turn/start").is_empty());
+    let registrations = fake.sent("peer/tools/register");
+    assert_eq!(registrations.len(), 2);
+    for (registration, folder) in registrations.iter().zip(["studio-revision", "studio-next"]) {
+        assert!(registration.get("generic_tools").is_none());
+        for tool in &registration["tools"].as_array().unwrap()[..2] {
+            let schema = &tool["input_schema"];
+            assert_eq!(schema["required"], json!(["bundle_path"]));
+            assert_eq!(schema["properties"]["bundle_path"]["enum"], json!([folder]));
+            assert!(schema["properties"].get("app_id").is_none());
+            assert!(tool["description"].as_str().unwrap().contains(&format!("{folder}/main.splash")));
+        }
+    }
+    // Refusal of the new registration must not start it with the old schema.
+    {
+        let mut s = fake.s();
+        let ack: Value = serde_json::from_str(&s.inbox.pop_front().unwrap()).unwrap();
+        s.inbox.push_back(json!({"id":ack["id"],"error":{"message":"denied"}}).to_string());
+    }
+    settle(&mut d);
+    assert!(fake.sent("turn/start").is_empty());
+    assert!(d.model.turn_failed("second"));
+    d.command(refine("retry", "studio-next"));
+    settle(&mut d);
+    assert_eq!(fake.sent("turn/start")[0]["turn_id"], "retry");
+}
+
+#[test]
+fn studio_refinement_recovers_from_a_stale_path_without_reusing_old_diagnostics() {
+    let (mut d, fake) = opened();
+    d.model.load_history(&json!([{"seq":1, "role":"user", "content":"Keep this chat"}]));
+    for (turn, folder) in [("first", "studio-revision"), ("second", "studio-next")] {
+        d.command(Command::SendNoted {
+            text: "Update the heading".into(), turn: turn.into(),
+            note: super::session::TurnNote::StudioPreview {
+                folder: folder.into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+            },
+        });
+        settle(&mut d);
+        if turn == "first" {
+            d.model.preview_check_result(turn, &json!({"ok":false, "error":{"kind":"studio_app_failed",
+                "message":"main.splash: unexpected closing '}' on line 42"}}));
+            fake.notify("turn/completed", json!({"turn_id":turn}));
+            settle(&mut d);
+        }
+    }
+    studio_call(&fake, "second", "stale", "studio.bundle_check", json!({"bundle_path":"studio-revision"}));
+    settle(&mut d);
+    assert!(d.effects.is_empty());
+    let refused = &fake.sent("peer/tool/result")[0]["error"];
+    assert_eq!(refused["kind"], "studio_preview_only");
+    let message = refused["message"].as_str().unwrap();
+    for hint in ["studio-next/main.splash", "studio-next/manifest.json", "reapply", "did not run"] {
+        assert!(message.contains(hint), "{message}");
+    }
+    assert!(!message.contains("studio-revision") && !message.contains("line 42"));
+    studio_call(&fake, "second", "current", "studio.bundle_check", json!({"bundle_path":"studio-next"}));
+    settle(&mut d);
+    assert!(matches!(d.effects.as_slice(), [Effect::ToolCall { call, .. }] if call.call_id == "current"));
+    assert_eq!(text_of(&d.model, Role::User), ["Keep this chat", "Update the heading", "Update the heading"]);
 }
 
 #[test]
