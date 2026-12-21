@@ -526,8 +526,10 @@ impl Driver {
                              assignments ended with their turns. The folder for this turn only is {folder}. \
                              Work exclusively in that folder. {task} Use workspace file tools on \
                              {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
-                             Style: {style}. Run studio.bundle_check then studio.open, \
-                             both with bundle_path \"{folder}\". Call render() only on views with their own on_render. \
+                             Style: {style}. Wait for studio.bundle_check to pass before calling studio.open \
+                             in a separate batch. Use bundle_path \"{folder}\" for both. On a brace error check \
+                             earlier Views for premature closure. Edit with unique context and recheck. \
+                             Call render() only on views with their own on_render. \
                              For lists, add a sample row and run studio.inspect before clearing it. Check \
                              snapshot.checks.label_contrast, fix low contrast and retest the populated list. \
                              If colors are unknown, say so. Layout alone cannot prove readability. \
