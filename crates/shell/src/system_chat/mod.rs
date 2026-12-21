@@ -542,6 +542,7 @@ pub(crate) enum TurnProgress {
     Queued,
     Active(String),
     NeedsInput,
+    Context { turn: String, state: model::ContextRecovery },
     Failed,
     PreviewOpened(String),
     Ended,
@@ -550,7 +551,8 @@ pub(crate) enum TurnProgress {
 
 impl TurnProgress {
     pub(crate) fn active(&self) -> bool {
-        matches!(self, Self::Queued | Self::Active(_) | Self::NeedsInput)
+        matches!(self, Self::Queued | Self::Active(_) | Self::NeedsInput
+            | Self::Context { state: model::ContextRecovery::Pending, .. })
     }
 }
 
@@ -564,6 +566,9 @@ fn running_step(model: &ChatModel, turn: &str) -> String {
 
 fn progress_for(model: &ChatModel, turn: &str, pending: bool) -> TurnProgress {
     use model::{ApprovalState, Item, Phase};
+    if let Some(state) = model.context_recovery(turn) {
+        return TurnProgress::Context { turn: turn.to_owned(), state };
+    }
     if model.turn_failed(turn) {
         return TurnProgress::Failed;
     }
@@ -609,6 +614,16 @@ pub(crate) fn preview_target(call: &crate::ai_host::app_peers::host_tools::HostT
 /// publications. The preview stays on screen for the person after the turn.
 pub(crate) fn preview_lifetime(turn: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
     with(|c| c.shared.lock().unwrap_or_else(|e| e.into_inner()).model.preview_lifetime(turn))
+}
+
+/// Only a deliberate tap on the failed build may request a summary. The
+/// driver rechecks the turn and session before it sends anything.
+pub(crate) fn compact_studio_context(turn: String) {
+    if matches!(turn_progress(&turn), TurnProgress::Context {
+        state: model::ContextRecovery::Available, ..
+    }) {
+        command(Command::CompactContext { turn });
+    }
 }
 
 /// Inspect just the request this project submitted, without cloning the conversation.

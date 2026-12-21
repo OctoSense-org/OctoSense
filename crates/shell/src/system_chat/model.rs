@@ -109,6 +109,35 @@ pub enum Item {
     Notice(String),
 }
 
+/// One user-requested reduction of the latest failed Studio turn's context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContextRecovery {
+    Available,
+    Pending,
+    Reduced,
+    Unchanged,
+    Failed,
+}
+
+fn context_limit(error: &Value) -> bool {
+    const CODE: &str = "context_length_exceeded";
+    if error["code"] == CODE || error["error"]["code"] == CODE { return true; }
+    let Some(message) = error["message"].as_str() else { return false };
+    let Some((_, body)) = message.split_once("HTTP 400 - ") else { return false };
+    if let Ok(json) = serde_json::from_str::<Value>(body) {
+        return json["error"]["code"] == CODE;
+    }
+    // Octos truncates the HTTP body at 200 characters and may append lane
+    // diagnostics. Accept a complete first error.code field even if later
+    // fields were cut off. Never match prose or fragments of the code.
+    let mut rest = body;
+    for token in ["{", r#""error""#, ":", "{", r#""code""#, ":", r#""context_length_exceeded""#] {
+        let Some(tail) = rest.trim_start().strip_prefix(token) else { return false };
+        rest = tail;
+    }
+    rest.trim_start().starts_with([',', '}'])
+}
+
 /// Where the conversation stands.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum Phase {
@@ -200,6 +229,8 @@ pub struct ChatModel {
     /// History omits terminal errors. Keep only redacted messages for this
     /// conversation's own prompts, in memory, keyed by turn rather than text.
     turn_errors: HashMap<String, String>,
+    /// Applies only to the most recent prompt. Never inferred from history.
+    recovery: Option<ContextRecovery>,
     /// Like prompts, retained across history refreshes until a new conversation.
     previews: HashMap<String, StudioPreview>,
     /// Display only. A history header is neither evidence nor a tool grant.
@@ -253,6 +284,7 @@ impl ChatModel {
 
     /// The person sent `text` as turn `turn`.
     pub fn start_turn(&mut self, turn: &str, text: &str) {
+        self.recovery = None;
         self.rejected_start = None;
         self.items.push(Item::Message { role: Role::User, text: text.to_string(), turn: Some(turn.to_string()), segment: None, seq: None, speaker: None });
         self.prompts.push((turn.to_string(), text.to_string()));
@@ -361,6 +393,35 @@ impl ChatModel {
         self.prompts.last().map(|(turn, _)| turn.as_str())
     }
 
+    pub(crate) fn context_recovery(&self, turn: &str) -> Option<ContextRecovery> {
+        let state = self.recovery?;
+        if state == ContextRecovery::Available && self.phase != Phase::Ready { return None; }
+        (self.last_prompt_turn() == Some(turn)).then_some(state)
+    }
+
+    pub(super) fn begin_compaction(&mut self, turn: &str) -> bool {
+        if self.context_recovery(turn) != Some(ContextRecovery::Available) { return false; }
+        self.recovery = Some(ContextRecovery::Pending);
+        self.changed();
+        true
+    }
+
+    pub(super) fn finish_compaction(&mut self, turn: &str, state: ContextRecovery) {
+        if self.context_recovery(turn) == Some(ContextRecovery::Pending) {
+            self.recovery = Some(state);
+            self.changed();
+        }
+    }
+
+    fn turn_error(&mut self, turn: &str, error: &Value, message: &str) {
+        if self.active_preview() == Some(turn) && self.last_prompt_turn() == Some(turn) && context_limit(error) {
+            self.recovery = Some(ContextRecovery::Available);
+            self.end_turn(turn, Some("The Studio build stopped because the model's context limit was reached."));
+        } else {
+            self.end_turn(turn, Some(message));
+        }
+    }
+
     /// The prompt that started `turn`, if this model saw it.
     pub fn prompt_of(&self, turn: &str) -> Option<&str> {
         self.prompts.iter().rev().find(|(t, _)| t == turn).map(|(_, p)| p.as_str())
@@ -452,6 +513,7 @@ impl ChatModel {
                 if let Some(previous) = self.active_preview().filter(|t| *t != turn).map(str::to_owned) {
                     self.end_turn(&previous, Some("Another conversation interrupted the Studio build."));
                 }
+                self.recovery = None;
                 self.phase = Phase::Running { turn };
                 self.changed();
             }
@@ -553,7 +615,7 @@ impl ChatModel {
             "turn/error" => {
                 let message = params.get("message").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_string).unwrap_or_else(|| s("code"));
                 let message = if message.is_empty() { "The assistant's turn failed.".to_string() } else { message };
-                self.end_turn(&turn, Some(&message));
+                self.turn_error(&turn, params, &message);
             }
             "projection/envelope" => {
                 let seq = params["cursor"]["seq"].as_u64().or_else(|| params["seq"].as_u64());
@@ -659,8 +721,8 @@ impl ChatModel {
                 if data["outcome"] == "completed" {
                     self.end_turn(turn, None);
                 } else {
-                    let message = data["error"]["message"].as_str().unwrap_or("The assistant's turn did not complete.").to_string();
-                    self.end_turn(turn, Some(&message));
+                    let message = data["error"]["message"].as_str().unwrap_or("The assistant's turn did not complete.");
+                    self.turn_error(turn, &data["error"], message);
                 }
             }
             _ => {}
@@ -733,11 +795,25 @@ impl ChatModel {
         })
     }
 
+    /// A failed refresh cannot confirm the session still ends at this build.
+    pub(super) fn history_unavailable(&mut self, why: &str) {
+        self.recovery = None;
+        self.notice(format!("Could not load the conversation: {why}"));
+    }
+
     /// The transcript from `session/hydrate` (`result.messages`), replacing
     /// what the pane showed. Rows are `{role, content, thread_id?,
     /// turn_id?}` ([`history_turn`]); a tool row is named by [`ToolNames`].
     pub fn load_history(&mut self, messages: &Value) {
         let rows = messages.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        // A different client can advance the session while this pane is
+        // closed. History can invalidate a local recovery, never create one.
+        if self.recovery.is_some() {
+            let latest = rows.iter().rev().find(|row| row["role"] == "user").and_then(history_turn);
+            if latest.as_deref() != self.last_prompt_turn() {
+                self.recovery = None;
+            }
+        }
         let mut tools = ToolNames::new(&self.items, rows);
         self.historical_previews.clear();
         let mut items = Vec::new();
@@ -838,6 +914,7 @@ impl ChatModel {
         self.items.clear();
         self.prompts.clear();
         self.turn_errors.clear();
+        self.recovery = None;
         self.previews.clear();
         self.historical_previews.clear();
         self.rejected_start = None;

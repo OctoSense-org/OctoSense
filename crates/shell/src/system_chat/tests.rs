@@ -4,7 +4,7 @@
 //! through the router, and the command-execution switch.
 
 use super::grants::{self, CommandGesture, GrantStore};
-use super::model::{ApprovalState, ChatModel, Effect, Item, Phase, Role, ToolStatus};
+use super::model::{ApprovalState, ChatModel, ContextRecovery, Effect, Item, Phase, Role, ToolStatus};
 use super::session::{Closed, Command, Connector, Driver, Link, Recv, SystemHost, Unavailable, SYSTEM_SESSION};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -20,6 +20,7 @@ struct Script {
     inbox: VecDeque<String>,
     /// History `session/hydrate` answers with.
     history: Value,
+    history_unavailable: bool,
     /// Close the link at the next receive (a kernel restart).
     close: Option<Closed>,
     connects: usize,
@@ -29,6 +30,7 @@ struct Script {
     open_error: Option<String>,
     /// Reject the next `turn/start` before a prompt reaches history.
     start_error: Option<String>,
+    compact_reply: Value,
     opened_workspace: Option<String>,
 }
 
@@ -62,7 +64,14 @@ impl Link for FakeLink {
                 Some(e) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": e}}),
                 None => json!({"jsonrpc": "2.0", "id": id, "result": {"opened": {"session_id": SYSTEM_SESSION, "workspace_root": s.opened_workspace}}}),
             },
+            "session/hydrate" | "session/messages_page" if s.history_unavailable =>
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "history unavailable"}}),
             "session/hydrate" => json!({"jsonrpc": "2.0", "id": id, "result": {"messages": s.history.clone()}}),
+            "session/compact" => {
+                let mut reply = s.compact_reply.clone();
+                reply["id"] = id;
+                reply
+            }
             "turn/start" if s.start_error.is_some() => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": s.start_error.take()}}),
             _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
         };
@@ -324,6 +333,180 @@ fn start_preview(d: &mut Driver) {
         },
     });
     settle(d);
+}
+
+// Octos truncates the provider body at 200 characters, then appends lane details.
+const STUDIO_CONTEXT_ERROR: &str = r#"HTTP 400 - {
+  "error": {
+    "code": "context_length_exceeded",
+    "message": "Your input exceeds the context window of this model. Please adjust your input and try again.",
+    "param": "input",
+    "type": " [lanes: API error (test): context window exceeded]"#;
+
+fn context_failure() -> (Driver, Fake) {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    fake.notify("turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
+    settle(&mut d);
+    (d, fake)
+}
+
+#[test]
+fn studio_context_failure_hides_provider_details_and_never_retries() {
+    let (d, fake) = context_failure();
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Available));
+    assert_eq!(super::progress_for(&d.model, "build", false), super::TurnProgress::Context {
+        turn: "build".into(), state: ContextRecovery::Available,
+    });
+    assert!(d.model.turn_failed("build"));
+    assert!(matches!(d.model.items.last(), Some(Item::Notice(text))
+        if text.contains("context") && !text.contains("HTTP") && !text.contains("lanes")));
+    assert_eq!(fake.sent("turn/start").len(), 1);
+    assert!(fake.sent("session/compact").is_empty());
+}
+
+fn compact() -> Command {
+    Command::CompactContext { turn: "build".into() }
+}
+
+fn installed() -> Value {
+    json!({"result": {
+        "session_id": SYSTEM_SESSION, "status": "installed", "compacted": true,
+        "token_estimate_before": 4000, "token_estimate_after": 1500,
+    }})
+}
+
+#[test]
+fn studio_context_reduction_is_explicit_single_use_and_keeps_the_transcript() {
+    let (mut d, fake) = context_failure();
+    let before = d.model.items.clone();
+    fake.s().compact_reply = installed();
+    d.command(Command::CompactContext { turn: "other".into() });
+    assert!(fake.sent("session/compact").is_empty());
+    d.command(compact());
+    d.command(compact());
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Pending));
+    settle(&mut d);
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Reduced));
+    fake.notify("turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
+    settle(&mut d);
+    d.command(compact());
+    assert_eq!(fake.sent("session/compact"), vec![json!({
+        "session_id":SYSTEM_SESSION, "profile_id":super::session::SYSTEM_PROFILE
+    })]);
+    assert_eq!(fake.sent("turn/start").len(), 1);
+    assert_eq!(d.model.items, before);
+    assert!(d.model.turn_failed("build"));
+}
+
+#[test]
+fn studio_context_requires_the_latest_owned_preview_and_exact_provider_code() {
+    for message in [
+        "context_length_exceeded",
+        r#"HTTP 400 - {"error":{"code":"context_length_exceeded_other"}}"#,
+        r#"HTTP 400 - {"error":{"message":"context_length_exceeded","code":"max_tokens"}}"#,
+    ] {
+        let (mut d, fake) = opened();
+        start_preview(&mut d);
+        fake.notify("turn/error", json!({"turn_id":"build","message":message}));
+        settle(&mut d);
+        d.command(compact());
+        assert_eq!(d.model.context_recovery("build"), None);
+        assert!(fake.sent("session/compact").is_empty());
+    }
+    let mut m = ChatModel::new();
+    m.start_turn("chat", "hello");
+    m.apply("turn/error", &json!({"turn_id":"chat", "code":"context_length_exceeded"}));
+    assert_eq!(m.context_recovery("chat"), None);
+    m.start_turn("preview", "build");
+    m.begin_preview("preview", "studio-test".into(), "dev.studio.test".into());
+    m.apply("projection/envelope", &json!({"turn_id":"preview", "payload":{
+        "type":"turn_terminal","data":{"outcome":"errored","error":{"code":"context_length_exceeded"}}
+    }}));
+    assert_eq!(m.context_recovery("preview"), Some(ContextRecovery::Available));
+    m.apply("turn/started", &json!({"turn_id":"external"}));
+    m.apply("turn/error", &json!({"turn_id":"external", "message":STUDIO_CONTEXT_ERROR}));
+    assert_eq!(m.context_recovery("external"), None);
+    assert_eq!(m.context_recovery("preview"), None);
+}
+
+#[test]
+fn studio_context_checks_rpc_success_and_reduction_before_reporting_it() {
+    use ContextRecovery::{Failed, Unchanged};
+    for (reply, expected) in [
+        (json!({"error":{"message":"private RPC details"}}), Failed),
+        (json!({"result":{"session_id":SYSTEM_SESSION, "compacted":false, "status":"failed",
+            "reason":"no_safe_semantic_boundary"}}), Unchanged),
+        ({ let mut r = installed(); r["result"]["token_estimate_after"] = json!(4000); r }, Unchanged),
+        ({ let mut r = installed(); r["result"]["token_estimate_after"] = Value::Null; r }, Failed),
+        ({ let mut r = installed(); r["result"]["session_id"] = json!("other"); r }, Failed),
+        ({ let mut r = installed(); r["result"]["status"] = json!("failed"); r }, Failed),
+    ] {
+        let (mut d, fake) = context_failure();
+        let before = d.model.items.clone();
+        fake.s().compact_reply = reply;
+        d.command(compact());
+        settle(&mut d);
+        assert_eq!(d.model.context_recovery("build"), Some(expected));
+        assert_eq!(d.model.items, before);
+        assert_eq!(fake.sent("turn/start").len(), 1);
+    }
+}
+
+#[test]
+fn studio_context_never_queues_across_disconnects_or_reuses_a_stale_reply() {
+    let (mut d, fake) = context_failure();
+    d.command(Command::Close);
+    d.command(compact());
+    assert_eq!(fake.s().connects, 1);
+    d.command(Command::Open);
+    settle(&mut d);
+    assert!(fake.sent("session/compact").is_empty());
+
+    let (mut d, fake) = context_failure();
+    fake.s().compact_reply = installed();
+    d.command(compact());
+    fake.s().close = Some(Closed { restarted:true, why:"restart".into() });
+    d.step(Duration::ZERO);
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Failed));
+
+    let (mut d, fake) = context_failure();
+    fake.s().compact_reply = installed();
+    d.command(compact());
+    d.command(Command::NewConversation);
+    settle(&mut d);
+    assert_eq!(d.model.context_recovery("build"), None);
+    d.command(compact());
+    assert_eq!(fake.sent("session/compact").len(), 1);
+}
+
+#[test]
+fn studio_context_rechecks_the_latest_turn_across_a_history_refresh() {
+    let (mut d, fake) = context_failure();
+    fake.s().history = json!([{"role":"user","thread_id":"build","content":"Build a counter"}]);
+    d.command(Command::Open);
+    settle(&mut d);
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Available));
+
+    // Another client used the same session while the pane was disconnected.
+    d.command(Command::Close);
+    fake.s().history = json!([{"role":"user","thread_id":"newer","content":"A different turn"}]);
+    d.command(Command::Open);
+    d.step(Duration::ZERO); // open acknowledged, history still in flight
+    d.command(compact());
+    settle(&mut d);
+    d.command(compact());
+    assert!(fake.sent("session/compact").is_empty());
+    assert_eq!(d.model.context_recovery("build"), None);
+
+    let (mut d, fake) = context_failure();
+    d.command(Command::Close);
+    fake.s().history_unavailable = true;
+    d.command(Command::Open);
+    settle(&mut d);
+    d.command(compact());
+    assert!(fake.sent("session/compact").is_empty());
+    assert_eq!(d.model.context_recovery("build"), None);
 }
 
 #[test]

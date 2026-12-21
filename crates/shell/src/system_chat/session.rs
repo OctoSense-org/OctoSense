@@ -34,7 +34,7 @@
 //!   interrupt or the link's end closes it, and a call of a turn the person
 //!   stopped is refused (octos follow-up N1).
 
-use super::model::{ChatModel, Effect, Phase};
+use super::model::{ChatModel, ContextRecovery, Effect, Phase};
 use crate::ai_host::app_peers::host_tools::{self, HostToolCall, ToolOutcome, ToolReply};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -189,6 +189,8 @@ pub enum Command {
     SendNoted { text: String, note: TurnNote, turn: String },
     Interrupt,
     NewConversation,
+    /// One explicit request for this Studio failure. Never starts another turn.
+    CompactContext { turn: String },
     /// Answer the open question with one option or free text.
     Answer { question: String, count: usize, text: String, option: bool },
     /// The approval router's decision for one approval (never the pane's).
@@ -202,9 +204,24 @@ enum Pending {
     Open,
     History { fallback: bool },
     Turn { turn: String },
+    CompactContext { turn: String },
     NewConversation,
     Register { tools: Vec<String> },
     Other(&'static str),
+}
+
+/// A successful RPC can still report an unsafe boundary, a rejected
+/// compaction, or a summary no shorter than the input.
+fn compaction_result(result: &Value) -> ContextRecovery {
+    use ContextRecovery::{Failed, Reduced, Unchanged};
+    if result["session_id"] != SYSTEM_SESSION { return Failed; }
+    if result["compacted"] == false { return Unchanged; }
+    if result["compacted"] != true || result["status"] != "installed" { return Failed; }
+    match (result["token_estimate_before"].as_u64(), result["token_estimate_after"].as_u64()) {
+        (Some(before), Some(after)) if after > 0 && after < before => Reduced,
+        (Some(_), Some(after)) if after > 0 => Unchanged,
+        _ => Failed,
+    }
 }
 
 /// The driver. [`Driver::step`] does one round: it is what the chat's
@@ -482,6 +499,20 @@ impl Driver {
                     self.model.set_phase(Phase::Idle);
                 }
             }
+            // A tap is valid only on the same open, idle conversation. Never
+            // queue it for replay when a connection becomes available.
+            Command::CompactContext { turn } => {
+                if !self.opened || self.link.is_none() || self.model.clearing()
+                    || self.pending.values().any(|p| matches!(p, Pending::CompactContext { .. } | Pending::History { .. }))
+                {
+                    return;
+                }
+                if !self.model.begin_compaction(&turn) { return; }
+                let params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
+                if !self.request("session/compact", params, Pending::CompactContext { turn: turn.clone() }) {
+                    self.model.finish_compaction(&turn, ContextRecovery::Failed);
+                }
+            }
             other if !self.opened => {
                 // Not open yet: connect, and do it once the session is open.
                 self.wanted = true;
@@ -608,7 +639,11 @@ impl Driver {
     fn drop_link(&mut self) {
         self.system_host.workspace_opened(None);
         self.link = None;
-        self.pending.clear();
+        for (_, request) in self.pending.drain() {
+            if let Pending::CompactContext { turn } = request {
+                self.model.finish_compaction(&turn, ContextRecovery::Failed);
+            }
+        }
         self.opened = false;
         // A host session set lives as long as its connection.
         self.registered = None;
@@ -796,14 +831,21 @@ impl Driver {
                 (Some(_), _) if !fallback => {
                     self.request("session/messages_page", json!({"session_id": SYSTEM_SESSION, "limit": 200}), Pending::History { fallback: true });
                 }
-                (Some(why), _) => self.model.notice(format!("Could not load the conversation: {why}")),
-                _ => {}
+                (Some(why), _) => self.model.history_unavailable(&why),
+                _ => self.model.history_unavailable("Missing history response."),
             },
             Pending::Turn { turn } => {
                 if let Some(why) = error_text {
                     self.model.start_rejected(&turn, &why);
                     self.sync_tools();
                 }
+            }
+            Pending::CompactContext { turn } => {
+                let state = match (error, result) {
+                    (None, Some(result)) => compaction_result(result),
+                    _ => ContextRecovery::Failed,
+                };
+                self.model.finish_compaction(&turn, state);
             }
             Pending::NewConversation => {
                 if let Some(why) = error_text {
