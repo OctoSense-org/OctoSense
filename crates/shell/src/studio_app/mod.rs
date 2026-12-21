@@ -2469,8 +2469,14 @@ impl StudioAppView {
         } else if surface == BuildSurface::Idea {
             self.d.label(cx, rect(x, y, w, 24.0), true, 14.0, ink, HAlign::Left, "Your idea");
             y += 28.0;
-            for line in wrap_lines(&project.idea, (w / 7.0) as usize, 4) {
-                self.d.label_elided(cx, rect(x, y, w, 22.0), false, 14.0, muted, HAlign::Left, &line);
+            // Measure as in the editor. Every row contributes to the scroll extent,
+            // including blank lines and rows currently outside the viewport.
+            let font_px = 14.0;
+            let scaled = font_px * self.d.text_scale();
+            for line in self.d.wrap_input(cx, scaled, &project.idea, w - scaled) {
+                if self.rect_visible(y, 22.0) {
+                    self.d.label(cx, rect(x, y, w, 22.0), false, font_px, muted, HAlign::Left, line.trim_end());
+                }
                 y += 22.0;
             }
             if !self.builds.contains_key(&project.id) {
@@ -5983,6 +5989,47 @@ mod tests {
         cx.end_pass_sized_turtle();
         list.end(&mut cx);
         cx.end_pass(&pass);
+    }
+
+    #[test]
+    fn build_scroll_includes_the_whole_idea() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        let mut project = store::build_from_idea("Coffee", StylePreset::LiquidOrb);
+        project.stage = ProjectStage::Develop;
+        view.builds.insert(project.id.clone(), Ok("queued".into()));
+        view.screen = Screen::Workspace { project_id: project.id.clone() };
+        view.projects.push(project);
+
+        let pass = DrawPass::new(&mut cx);
+        // A short viewport makes every line count towards the scroll extent.
+        let size = dvec2(384.0, 260.0);
+        pass.set_size(&mut cx, size);
+        let mut list = DrawList2d::new(&mut cx);
+        let event = DrawEvent::default();
+        let mut draw = CxDraw::new(&mut cx, &event);
+        let mut cx = Cx2d::new(&mut draw);
+        cx.begin_pass(&pass, Some(1.0));
+        list.begin_always(&mut cx);
+        cx.begin_root_turtle(size, Layout::flow_overlay());
+        let mut extent = |idea: &str| {
+            view.projects[0].idea = idea.to_owned();
+            view.draw_all(&mut cx, rect(0.0, 0.0, size.x, size.y));
+            assert_eq!(view.projects[0].idea, idea);
+            view.max_scroll
+        };
+        let prompt = "Build a simple offline expense tracker called Penny Trail. Let me add, \
+            edit and delete expenses with a name, dollar amount and category. Show the total \
+            and spending by category. Remember my expenses when I reopen the app.";
+        let short = extent("Coffee");
+        let long = extent(prompt);
+        let extended = extent(&format!("{prompt}\n\n早餐\n午餐\n晚餐\n总计"));
+        cx.end_pass_sized_turtle();
+        list.end(&mut cx);
+        cx.end_pass(&pass);
+        assert!(short > 0.0 && long > short);
+        assert_eq!(extended - long, 5.0 * 22.0);
     }
 
     #[test]
