@@ -1,13 +1,13 @@
 ---
 name: app-studio
-description: App Studio: mockup, write, check, preview, test and install an offline Splash app (manifest.json + main.splash) on this device with studio tools. Read before writing any main.splash.
+description: Read before writing main.splash. Use Studio tools to design, write, check, preview, test and install offline Splash apps.
 ---
 
 # App Studio
 
 Build offline Splash apps in a Studio preview. Standalone tools require Developer Mode.
 
-Use **Splash** in `main.splash`. Avoid SwiftUI, Kotlin, JS, Lua, `VStack`, `struct`, `state {}` and `.padding()`. Read `reference.md` in chunks. Start from `template/main.splash` and `template/manifest.json`.
+Use **Splash** in `main.splash`. Avoid SwiftUI, Kotlin, JS, Lua, `VStack`, `struct`, `state {}` and `.padding()`. Read `reference.md` in chunks. In an empty folder, use `write_file` to create both files from `template/main.splash` and `template/manifest.json`. Read a saved copy before editing.
 
 ## A bundle
 

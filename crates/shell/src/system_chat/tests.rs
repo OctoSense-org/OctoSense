@@ -535,6 +535,15 @@ fn studio_refinement_uses_the_saved_copy_in_its_own_turn_folder() {
     let second = sent[1]["input"][0]["text"].as_str().unwrap();
     assert!(first.contains("for this turn only"));
     assert!(!first.contains("copied the saved revision"));
+    // A fresh folder has no input files. A read of either destination may
+    // return File not found, even when Studio prepared the folder correctly.
+    for term in ["empty folder", "write_file", "File not found", "studio-test/manifest.json", "studio-test/main.splash"] {
+        assert!(first.contains(term), "new preview missing {term}");
+    }
+    assert!(!first.contains("Read both files here first"));
+    assert!(!second.contains("empty folder"));
+    assert!(!second.contains("File not found"));
+    assert!(second.contains("Read both files here first"));
     assert!(second.contains("copied the saved revision"));
     assert!(second.contains("for this turn only"));
     assert!(second.contains("studio-revision/main.splash"));
