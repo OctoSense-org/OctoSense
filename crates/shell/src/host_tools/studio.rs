@@ -240,6 +240,12 @@ pub(crate) fn preview_declarations(folder: &str) -> Vec<Value> {
             });
             tool["input_schema"]["required"] = json!(["bundle_path"]);
         }
+        // Octos schedules reads before writes in a mixed batch. Stage the
+        // preview in the same serial phase as write_file and edit_file so
+        // validation sees preceding changes, including a repair and recheck.
+        if name == "studio.bundle_check" {
+            tool["risk"] = json!("act");
+        }
         tool
     }).collect()
 }
