@@ -633,6 +633,7 @@ enum HitAction {
     ToggleCodeDrawer,
     OpenAssistant,
     ShowPreview(String),
+    CompactContext(String),
     ReviewGenerated(String),
     ApplyGenerated(String),
     DiscardGenerated(String),
@@ -683,10 +684,25 @@ fn build_feedback(
     is_live: impl FnOnce(&str) -> bool,
 ) -> (&'static str, String, bool, HitAction) {
     use crate::system_chat::TurnProgress::*;
+    use crate::system_chat::model::ContextRecovery;
     let (label, detail, warning) = match progress {
         Queued => ("AI request queued", "Connecting to Assistant…".into(), false),
         Active(step) => ("AI build in progress", step, false),
         NeedsInput => ("Waiting for you", "Open Assistant to respond.".into(), true),
+        Context { turn, state: ContextRecovery::Available } => return (
+            "Chat too long · Summarize for AI ›",
+            "Keeps chat history. May use AI credits.".into(),
+            true,
+            HitAction::CompactContext(turn),
+        ),
+        Context { state: ContextRecovery::Pending, .. } =>
+            ("Summarizing for AI…", "Your build will stay paused.".into(), false),
+        Context { state: ContextRecovery::Reduced, .. } =>
+            ("AI context shortened", "Return to Idea to try the build again.".into(), false),
+        Context { state: ContextRecovery::Unchanged, .. } =>
+            ("AI context unchanged", "Try a model with a larger context.".into(), true),
+        Context { state: ContextRecovery::Failed, .. } =>
+            ("Summary not confirmed", "Open Assistant to check your chat.".into(), true),
         Failed => ("AI request stopped", "Open Assistant to see what happened.".into(), true),
         PreviewOpened(instance) => {
             if is_live(&instance) {
@@ -5329,6 +5345,15 @@ impl StudioAppView {
             HitAction::OpenAssistant => {
                 store::request_shell_action(ShellAction::OpenAssistant);
             }
+            HitAction::CompactContext(turn) => {
+                let current = self.current_project().and_then(|project| {
+                    self.builds.get(&project.id)?.as_ref().ok()
+                });
+                if current == Some(&turn) {
+                    crate::system_chat::compact_studio_context(turn);
+                    self.ensure_motion_frame(cx);
+                }
+            }
             HitAction::ShowPreview(instance) => {
                 store::request_shell_action(ShellAction::ShowPreview(instance));
             }
@@ -5888,6 +5913,24 @@ mod tests {
         assert_eq!(label, "No preview opened");
         assert!(warning);
         assert!(matches!(action, HitAction::OpenAssistant));
+    }
+
+    #[test]
+    fn context_recovery_targets_only_the_failed_build_and_never_retries_it() {
+        use crate::system_chat::{model::ContextRecovery::*, TurnProgress};
+        let progress = |state| TurnProgress::Context { turn: "expense".into(), state };
+        let (_, detail, warning, action) = build_feedback(progress(Available), |_| false);
+        assert!(warning && detail.contains("history") && detail.contains("credits"));
+        assert_eq!(action, HitAction::CompactContext("expense".into()));
+        for state in [Pending, Reduced, Unchanged, Failed] {
+            let (label, _, warning, action) = build_feedback(progress(state), |_| false);
+            assert_eq!(action, HitAction::OpenAssistant);
+            assert_eq!(progress(state).active(), state == Pending);
+            assert_eq!(warning, matches!(state, Unchanged | Failed));
+            assert_eq!(label == "AI context shortened", state == Reduced);
+        }
+        let (_, _, _, action) = build_feedback(TurnProgress::Failed, |_| false);
+        assert_eq!(action, HitAction::OpenAssistant);
     }
 
     #[test]
