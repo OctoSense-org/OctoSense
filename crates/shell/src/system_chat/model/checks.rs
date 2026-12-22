@@ -82,7 +82,8 @@ impl ChatModel {
             let reason = fields["error"]["message"].as_str().unwrap_or_default();
             if reason.starts_with("main.splash: Label has no direct wrap property.") {
                 Check::LabelWrap
-            } else if let Some(line) = reason.strip_prefix("main.splash: unexpected closing '}' on line ")
+            } else if let Some(line) = reason.lines().next()
+                .and_then(|s| s.strip_prefix("main.splash: unexpected closing '}' on line "))
                 .and_then(|s| s.parse::<u32>().ok())
             {
                 Check::ClosingBrace(line)

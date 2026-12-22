@@ -17,7 +17,11 @@ Use **Splash** in `main.splash`. Avoid SwiftUI, Kotlin, JS, Lua, `VStack`, `stru
 
 ## Studio project previews
 
-Skip the standalone loop. Edit both files in the assigned folder with the given ID. Refresh labels after loading saved state and after edits. Call `render()` only on views with their own `on_render`. Check, open by `bundle_path` and test a reversible action via `studio.input`. For lists, tap Add. Verify the change with `studio.inspect` before clearing. Read `snapshot.checks.label_contrast`. Layout and warning counts cannot prove readability. Fix, retest, undo test changes and leave the preview open. Skip delegation, images, installation and publishing.
+Skip the standalone loop. Edit both files in the assigned folder with the given ID. Refresh labels after loading saved state and after edits. Call `render()` only on views with their own `on_render`.
+
+Wait for `studio.bundle_check` to pass before calling `studio.open` by `bundle_path` in a separate batch. On an extra brace, check earlier Views for a closing brace before their children. Reread the block, match unique surrounding lines in the edit and recheck.
+
+Test a reversible action via `studio.input`. For lists, tap Add. Verify the change with `studio.inspect` before clearing. Read `snapshot.checks.label_contrast`. Layout and warning counts cannot prove readability. Fix, retest, undo test changes and leave the preview open. Skip delegation, images, installation and publishing.
 
 ## Standalone app creation (Image-First UX -> >=95/100 Live Splash)
 

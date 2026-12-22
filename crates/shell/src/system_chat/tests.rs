@@ -509,6 +509,8 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
     let input = request["input"][0]["text"].as_str().unwrap();
     assert_eq!(crate::agents::strip_note(input), "Build a counter");
     assert!(!input.contains("apps with an agent:"));
+    assert!(input.contains("Wait for studio.bundle_check to pass before calling studio.open"));
+    assert!(input.contains("unique context"));
     for term in ["app-studio", "studio-test", "dev.studio.test", "main.splash", "manifest.json", "studio.bundle_check", "studio.open", "bundle_path", "studio.input", "studio.inspect", "on_render", "saved state", "set_text"] {
         assert!(input.contains(term), "missing {term}");
     }
@@ -556,6 +558,8 @@ fn studio_checks_distinguish_unrelated_errors_skipped_tests_and_repairs() {
     for (results, expected) in [
         (vec![brace(129), brace(130), brace(131), passed()],
             vec!["closing brace on line 129", "closing brace on line 130", "closing brace on line 131", "Passed"]),
+        (vec![rejected("main.splash: unexpected closing '}' on line 228\nCheck for a View that may close before its indented children (line 193). sensitive details")],
+            vec!["Unexpected closing brace on line 228."]),
         (vec![passed()], vec!["Passed", "No rejection was recorded"]),
         (vec![rejected(wrap), passed()], vec!["Rejected", "Label has no direct wrap property", "Passed"]),
         (vec![], vec!["No bundle check result was recorded"]),
