@@ -1534,6 +1534,8 @@ impl ShellSystemChat {
                         ToolStatus::Running => "running\u{2026}",
                         ToolStatus::Done => "done",
                         ToolStatus::Failed => "failed",
+                        ToolStatus::Cancelled => "cancelled",
+                        ToolStatus::Unknown => "result unknown",
                     };
                     let mut text = format!("\u{2699} {name} \u{00b7} {state}");
                     if !detail.is_empty() {

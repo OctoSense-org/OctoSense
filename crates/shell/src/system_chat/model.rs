@@ -7,7 +7,7 @@
 //!   `assistant_delta` / `assistant_persisted`) grow the turn's assistant
 //!   message.
 //! - **Tool calls** with their status: `tool/started` → running,
-//!   `tool/progress` → its message, `tool/completed` → done or failed.
+//!   `tool/progress` → its message, `tool/completed` → the reported outcome.
 //! - **Questions**: `user_question/requested` (the system agent's
 //!   `ask_user_question`), answered from the pane.
 //! - **Approvals** are NOT answered here: `approval/requested` becomes an
@@ -47,6 +47,35 @@ pub enum ToolStatus {
     Running,
     Done,
     Failed,
+    Cancelled,
+    Unknown,
+}
+
+impl ToolStatus {
+    fn from_history(row: &Value, name: &str, content: &str, prior: Self) -> Self {
+        // Octos records the retained completion as is_error. A missing
+        // outcome can also mean the call id was ambiguous.
+        if let Some(failed) = row["is_error"].as_bool() {
+            return if failed { Self::Failed } else { Self::Done };
+        }
+        // execution::cancelled_result pairs an unstarted sibling with a
+        // synthetic result. No tool/completed was emitted for that call.
+        let cancelled = content.strip_prefix("Tool '").and_then(|s| s.strip_suffix(
+            "' cancelled due to earlier sibling error in the same batch. Re-issue this call on the next turn if still needed."
+        ));
+        if cancelled.is_some_and(|tool| {
+            !tool.is_empty() && tool.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+                && tool_name(row).is_none_or(|reported| reported == tool)
+        }) {
+            return Self::Cancelled;
+        }
+        if matches!(name, "studio_bundle_check" | "studio.bundle_check" | "tool")
+            && content.starts_with("studio.bundle_check failed (host:")
+        {
+            return Self::Failed;
+        }
+        prior
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -423,8 +452,9 @@ impl ChatModel {
         self.changed();
     }
 
-    fn tool_mut(&mut self, call_id: &str) -> Option<&mut Item> {
-        self.items.iter_mut().rev().find(|i| matches!(i, Item::Tool { call_id: c, .. } if c == call_id))
+    fn tool_mut(&mut self, turn: &str, call_id: &str) -> Option<&mut Item> {
+        self.items.iter_mut().rev().find(|i| matches!(i,
+            Item::Tool { turn: Some(t), call_id: c, .. } if t == turn && c == call_id))
     }
 
     /// One notification for the system session. Returns what the driver
@@ -463,7 +493,7 @@ impl ChatModel {
             }
             "tool/progress" => {
                 let message = s("message");
-                if let Some(Item::Tool { detail, .. }) = self.tool_mut(&s("tool_call_id")) {
+                if let Some(Item::Tool { detail, .. }) = self.tool_mut(&turn, &s("tool_call_id")) {
                     if !message.is_empty() {
                         *detail = message;
                     }
@@ -471,21 +501,25 @@ impl ChatModel {
                 self.changed();
             }
             "tool/completed" => {
-                let ok = params.get("success").and_then(Value::as_bool).unwrap_or(true);
+                let outcome = match params["success"].as_bool() {
+                    Some(true) => ToolStatus::Done,
+                    Some(false) => ToolStatus::Failed,
+                    None => ToolStatus::Unknown,
+                };
                 let preview = s("output_preview");
                 let call_id = s("tool_call_id");
                 let name = s("tool_name");
-                match self.tool_mut(&call_id) {
+                match self.tool_mut(&turn, &call_id) {
                     Some(Item::Tool { status, detail, .. }) => {
-                        *status = if ok { ToolStatus::Done } else { ToolStatus::Failed };
-                        if !ok && !preview.is_empty() {
+                        *status = outcome;
+                        if *status == ToolStatus::Failed && !preview.is_empty() {
                             *detail = preview;
                         }
                     }
                     _ => self.items.push(Item::Tool {
                         call_id,
                         name,
-                        status: if ok { ToolStatus::Done } else { ToolStatus::Failed },
+                        status: outcome,
                         detail: String::new(),
                         turn: Some(turn),
                         seq: None,
@@ -627,7 +661,7 @@ impl ChatModel {
             }
             "tool_start" => {
                 let call_id = data["tool_call_id"].as_str().unwrap_or("").to_string();
-                if self.tool_mut(&call_id).is_none() {
+                if self.tool_mut(turn, &call_id).is_none() {
                     let name = data["name"].as_str().or_else(|| data["tool_name"].as_str()).unwrap_or("tool").to_string();
                     let item = Item::Tool { call_id, name, status: ToolStatus::Running, detail: String::new(), turn: Some(turn.to_string()), seq };
                     self.insert_ordered(item, seq);
@@ -636,20 +670,24 @@ impl ChatModel {
             }
             "tool_end" => {
                 let call_id = data["tool_call_id"].as_str().unwrap_or("").to_string();
-                let ok = matches!(data["status"].as_str(), None | Some("complete" | "completed" | "success" | "ok"));
+                let outcome = match data["status"].as_str() {
+                    Some("complete" | "completed" | "success" | "ok") => ToolStatus::Done,
+                    Some("skipped" | "aborted") => ToolStatus::Cancelled,
+                    Some("error" | "failed") => ToolStatus::Failed,
+                    _ => ToolStatus::Unknown,
+                };
                 let preview = data["output_preview"].as_str().unwrap_or("").to_string();
-                let status_now = if ok { ToolStatus::Done } else { ToolStatus::Failed };
-                match self.tool_mut(&call_id) {
+                match self.tool_mut(turn, &call_id) {
                     Some(Item::Tool { status, detail, .. }) => {
-                        *status = status_now;
-                        if !ok && !preview.is_empty() {
+                        *status = outcome;
+                        if *status == ToolStatus::Failed && !preview.is_empty() {
                             *detail = preview;
                         }
                     }
                     _ => {
                         let name = data["name"].as_str().or_else(|| data["tool_name"].as_str()).unwrap_or("tool").to_string();
-                        let detail = if ok { String::new() } else { preview };
-                        let item = Item::Tool { call_id, name, status: status_now, detail, turn: Some(turn.to_string()), seq };
+                        let detail = if outcome == ToolStatus::Failed { preview } else { String::new() };
+                        let item = Item::Tool { call_id, name, status: outcome, detail, turn: Some(turn.to_string()), seq };
                         self.insert_ordered(item, seq);
                     }
                 }
@@ -771,20 +809,17 @@ impl ChatModel {
             match role {
                 "user" => items.push(Item::Message { role: Role::User, text, turn, segment: None, seq: None, speaker: None }),
                 "assistant" if !text.trim().is_empty() => items.push(Item::Message { role: Role::Assistant, text, turn, segment: None, seq: None, speaker: None }),
-                "tool" => items.push(Item::Tool {
-                    call_id: row.get("tool_call_id").and_then(Value::as_str).unwrap_or("").to_string(),
-                    name: tools.name(row, turn.as_deref()),
-                    // Hydrate omits status. Don't redraw a failed Studio
-                    // check as successful when reopening the conversation.
-                    status: if content.starts_with("studio.bundle_check failed (host:") {
-                        ToolStatus::Failed
-                    } else {
-                        ToolStatus::Done
-                    },
-                    detail: String::new(),
-                    turn,
-                    seq: None,
-                }),
+                "tool" => {
+                    let (name, prior) = tools.resolve(row, turn.as_deref());
+                    items.push(Item::Tool {
+                        call_id: row.get("tool_call_id").and_then(Value::as_str).unwrap_or("").to_string(),
+                        status: ToolStatus::from_history(row, &name, content, prior),
+                        name,
+                        detail: String::new(),
+                        turn,
+                        seq: None,
+                    });
+                }
                 _ => {}
             }
         }
@@ -854,33 +889,36 @@ pub fn history_turn(row: &Value) -> Option<String> {
     row.get("turn_id").and_then(Value::as_str).or_else(|| row.get("thread_id").and_then(Value::as_str)).map(str::to_string)
 }
 
-/// What a reloaded history's tool rows are called. The rows carry no tool
-/// name: octos's `HydratedMessage` (the pinned revision) is `seq`, `role`,
-/// `content`, `thread_id`, `persisted_at` and the like, with no tool name or
-/// call id (the name is only on the assistant's tool call, which hydrate
-/// does not return), and the broker's merged history adds none. So a
-/// reloaded tool row keeps the name the transcript already showed for it
-/// (its live `tool/started`, or an earlier reload): a turn's tool rows, in
-/// order, when the transcript showed as many for that turn. A row's own
-/// `name` or `tool_name` comes first, should a kernel send one; a row the
-/// transcript never showed in full (another run's, a turn followed only in
-/// part) reads "tool".
-pub struct ToolNames {
-    /// The names the replaced transcript showed, per turn, in order.
-    shown: HashMap<String, Vec<String>>,
+fn tool_name(row: &Value) -> Option<&str> {
+    row["name"].as_str().or_else(|| row["tool_name"].as_str()).filter(|n| !n.is_empty())
+}
+
+struct ShownTool<'a> {
+    name: &'a str,
+    call_id: &'a str,
+    status: &'a ToolStatus,
+}
+
+/// Prefer a history row's own name. The pinned kernel sends `tool_name`
+/// when the matching call is still available. For older rows, keep the
+/// names already shown in this turn, in order, only if their count matches.
+/// Otherwise use "tool" to avoid borrowing a name from another call.
+pub struct ToolNames<'a> {
+    /// The calls the replaced transcript showed, per turn, in order.
+    shown: HashMap<&'a str, Vec<ShownTool<'a>>>,
     /// How many tool rows the history has per turn.
     rows: HashMap<String, usize>,
     /// How many of a turn's rows were named so far.
     named: HashMap<String, usize>,
 }
 
-impl ToolNames {
+impl<'a> ToolNames<'a> {
     /// For `rows` (the history) replacing `items` (the transcript).
-    pub fn new(items: &[Item], rows: &[Value]) -> ToolNames {
-        let mut shown: HashMap<String, Vec<String>> = HashMap::new();
+    pub fn new(items: &'a [Item], rows: &[Value]) -> Self {
+        let mut shown: HashMap<&str, Vec<ShownTool>> = HashMap::new();
         for item in items {
-            if let Item::Tool { name, turn: Some(turn), .. } = item {
-                shown.entry(turn.clone()).or_default().push(name.clone());
+            if let Item::Tool { name, call_id, status, turn: Some(turn), .. } = item {
+                shown.entry(turn).or_default().push(ShownTool { name, call_id, status });
             }
         }
         let mut per_turn: HashMap<String, usize> = HashMap::new();
@@ -894,17 +932,40 @@ impl ToolNames {
 
     /// The name of `row`, the next tool row of `turn`.
     pub fn name(&mut self, row: &Value, turn: Option<&str>) -> String {
-        let at = turn.map(|turn| {
-            let next = self.named.entry(turn.to_string()).or_default();
-            *next += 1;
-            *next - 1
-        });
-        let own = row.get("name").and_then(Value::as_str).or_else(|| row.get("tool_name").and_then(Value::as_str)).filter(|n| !n.is_empty());
-        let shown = match (turn, at) {
-            (Some(turn), Some(at)) => self.shown.get(turn).filter(|names| names.len() == self.rows.get(turn).copied().unwrap_or(0)).and_then(|names| names.get(at)),
-            _ => None,
+        self.resolve(row, turn).0
+    }
+
+    fn resolve(&mut self, row: &Value, turn: Option<&str>) -> (String, ToolStatus) {
+        let own = tool_name(row);
+        let fallback = || (own.unwrap_or("tool").to_string(), ToolStatus::Unknown);
+        let Some(turn) = turn.filter(|t| !t.is_empty()) else { return fallback() };
+        let Some(calls) = self.shown.get(turn) else { return fallback() };
+        let next = self.named.entry(turn.to_string()).or_default();
+        let at = *next;
+        *next += 1;
+
+        // IDs may repeat across turns. An explicit id must match a single
+        // call in this turn, even when history arrives in a different order.
+        let id = row["tool_call_id"].as_str().filter(|s| !s.is_empty());
+        let call = if let Some(id) = id {
+            let mut matching = calls.iter().filter(|c| c.call_id == id);
+            let first = matching.next();
+            first.filter(|_| matching.next().is_none())
+        } else if self.rows.get(turn) == Some(&calls.len()) {
+            calls.get(at)
+        } else {
+            None
         };
-        own.or(shown.map(String::as_str)).unwrap_or("tool").to_string()
+        let Some(call) = call.filter(|c| own.is_none_or(|name| name == c.name)) else { return fallback() };
+        // Older history lacks ids. A repeated tool with mixed outcomes is
+        // ambiguous even when the whole turn is present.
+        let ambiguous = id.is_none() && calls.iter().any(|c| c.name == call.name && c.status != call.status);
+        let status = if ambiguous || *call.status == ToolStatus::Running {
+            ToolStatus::Unknown
+        } else {
+            call.status.clone()
+        };
+        (call.name.to_string(), status)
     }
 }
 
