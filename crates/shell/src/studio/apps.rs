@@ -397,8 +397,6 @@ pub struct StudioApp {
     #[rust]
     pending: Option<Pending>,
     #[rust]
-    text_next: Option<String>,
-    #[rust]
     input_draw_pending: bool,
 }
 pub fn create(vm: &mut ScriptVm, instance_id: &str) -> WidgetRef {
@@ -637,13 +635,9 @@ impl StudioApp {
             });
         }
     }
-    fn instrument(&self, cx: &mut Cx) -> Value {
-        let tree = WidgetTree::default();
-        let card = self.view.widget(cx, ids!(card));
-        tree.set_root_widget(card.clone());
+    fn snapshot_widgets(cx: &Cx, tree: &WidgetTree) -> Vec<Value> {
         let mut names: HashMap<String, usize> = HashMap::new();
-        let widgets: Vec<Value> = tree
-            .snapshot(cx)
+        tree.snapshot(cx)
             .into_iter()
             .map(|w| {
                 let occurrence = names.entry(w.id.clone()).or_default();
@@ -666,7 +660,13 @@ impl StudioApp {
             "visible":w.visible,"enabled":w.enabled,"text":text,"value":value,
             "checked":w.checked,"selected":w.selected})
             })
-            .collect();
+            .collect()
+    }
+    fn instrument(&self, cx: &mut Cx) -> Value {
+        let tree = WidgetTree::default();
+        let card = self.view.widget(cx, ids!(card));
+        tree.set_root_widget(card.clone());
+        let widgets = Self::snapshot_widgets(cx, &tree);
         let mut geometry: Value =
             serde_json::from_str(&tree.geometry_json(cx)).unwrap_or(Value::Null);
         // ScrollYView is a View template, so its Rust type alone cannot tell
@@ -745,6 +745,79 @@ impl StudioApp {
         self.input_draw_pending = true;
         self.view.redraw(cx);
     }
+    fn enter_text(&mut self, cx: &mut Cx, id: &str, text: &str) -> Result<(), String> {
+        use makepad_widgets::makepad_platform::ime::TextInputContentType;
+
+        // A touch requests the system keyboard on the next draw. It can also
+        // let the previous field clear focus before a delayed paste arrives.
+        // Address the inspected field directly, without taking keyboard focus.
+        let card = self.view.widget(cx, ids!(card));
+        let vm = card
+            .borrow::<Splash>()
+            .and_then(|s| cx.script_ref_vm_id(&s.view.source))
+            .ok_or("studio_closed")?;
+        let tree = WidgetTree::default();
+        tree.set_root_widget(card);
+        let widgets = Self::snapshot_widgets(cx, &tree);
+        let target = select_widget(&widgets, id)?;
+        if target["type"] != "TextInput" {
+            return Err("studio_input_not_editable".into());
+        }
+        // The snapshot has selectors but no widget handles. Resolve the
+        // same name and clipped rectangle in this card only. Never guess
+        // the order of repeated controls or fall back to a focused field.
+        let mut fields = tree
+            .flat_tree(cx)
+            .into_iter()
+            .filter(|row| row.name == target["id"] && row.ty == "TextInput")
+            .map(|row| tree.widget(WidgetUid(row.uid)))
+            .filter(|widget| {
+                let area = widget.area();
+                if !area.is_valid(cx) {
+                    return false;
+                }
+                let r = area.clipped_rect(cx);
+                let rect = [r.pos.x, r.pos.y, r.size.x, r.size.y].map(|v| v.round() as i64);
+                target["rect"] == json!(rect)
+            });
+        let field = fields.next().ok_or("studio_widget_missing_or_ambiguous")?;
+        if fields.next().is_some() {
+            return Err("studio_widget_missing_or_ambiguous".into());
+        }
+        let mut input = field
+            .borrow_mut::<TextInput>()
+            .ok_or("studio_input_not_editable")?;
+        // Match the contained TextInput event policy even for a native edit.
+        let config = input.ime_config();
+        if config.is_read_only
+            || config.is_secure
+            || input.is_composing()
+            || matches!(
+                config.content_type,
+                TextInputContentType::Password
+                    | TextInputContentType::NewPassword
+                    | TextInputContentType::OneTimeCode
+            )
+        {
+            return Err("studio_input_not_editable".into());
+        }
+        if !text.is_empty() {
+            let selection = input.selection();
+            // Keep the native input filter, undo history and on_change handler.
+            widget_async::with_isolate(cx, vm, |cx| {
+                input.replace_range(
+                    cx,
+                    selection.start().index..selection.end().index,
+                    text,
+                    UndoGroup::New,
+                )
+            })
+            .map_err(|_| "studio_input_text_rejected")?;
+        }
+        drop(input);
+        self.redraw_after_input(cx);
+        Ok(())
+    }
     fn scroll(&mut self, cx: &mut Cx, id: &str, dy: f64) -> Result<(), String> {
         let abs = self.target(cx, id)?;
         let window_id = cx.windows.id_iter().next().ok_or("studio_no_window")?;
@@ -813,27 +886,12 @@ impl StudioApp {
         }
         let Some(p) = self.pending.take() else { return };
         if let Err(e) = valid(&p) {
-            self.text_next = None;
             finish(p, Err(e));
             return;
         }
         if self.draws < 2 {
             self.pending = Some(p);
             self.view.redraw(cx);
-            return;
-        }
-        if let Some(text) = self.text_next.take() {
-            self.dispatch(
-                cx,
-                &Event::TextInput(TextInputEvent {
-                    input: text,
-                    replace_last: false,
-                    was_paste: true,
-                    ..Default::default()
-                }),
-            );
-            self.redraw_after_input(cx);
-            finish(p, Ok(json!({"ok":true})));
             return;
         }
         match &p.request.action {
@@ -844,36 +902,21 @@ impl StudioApp {
                 text,
                 delta_y,
             } => {
-                if kind != "tap" && kind != "text" && kind != "scroll" {
-                    finish(p, Err("studio_input_kind".into()));
-                    return;
-                }
-                if kind == "text" && text.as_ref().is_none_or(|t| t.len() > 4096) {
-                    finish(p, Err("studio_input_text".into()));
-                    return;
-                }
-                let follow = (kind == "text").then(|| text.clone().unwrap());
-                let result = if kind == "scroll" {
-                    match delta_y {
+                let result = match kind.as_str() {
+                    "tap" => self.tap(cx, widget_id),
+                    "text" => match text {
+                        Some(text) if text.len() <= 4096 => self.enter_text(cx, widget_id, text),
+                        _ => Err("studio_input_text".into()),
+                    },
+                    "scroll" => match delta_y {
                         Some(dy) if dy.is_finite() && dy.abs() <= 2000.0 => {
                             self.scroll(cx, widget_id, *dy)
                         }
                         _ => Err("studio_input_scroll".into()),
-                    }
-                } else {
-                    self.tap(cx, widget_id)
+                    },
+                    _ => Err("studio_input_kind".into()),
                 };
-                match result {
-                    Err(e) => finish(p, Err(e)),
-                    Ok(()) => {
-                        if let Some(text) = follow {
-                            self.text_next = Some(text);
-                            self.pending = Some(p);
-                        } else {
-                            finish(p, Ok(json!({"ok":true})));
-                        }
-                    }
-                }
+                finish(p, result.map(|()| json!({"ok":true})));
             }
             Action::Inspect { .. } => {
                 if self.input_draw_pending {
@@ -1208,6 +1251,97 @@ mod tests {
         record_frame(&mut cx, &root);
     }
     #[test]
+    fn preview_text_edits_visible_fields_without_requesting_keyboard_focus() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let root = cx.with_vm(|vm| {
+            makepad_widgets::script_mod(vm);
+            super::script_mod(vm);
+            let value = script_eval!(vm,{use mod.widgets.* StudioApp{}});
+            WidgetRef::script_from_value(vm, value)
+        });
+        root.splash(&mut cx, ids!(card)).set_text(&mut cx, r#"
+            View{width: Fill height: Fill flow: Down
+                expense := TextInput{width: Fill height: 48}
+                amount := TextInput{width: Fill height: 48 is_numeric_only: true}
+                category := TextInput{width: Fill height: 48}
+                submitButton := Button{width: Fill height: 48 text: "Add"}
+                View{visible: false hidden := TextInput{width: Fill height: 48}}
+                locked := TextInput{width: Fill height: 48 is_read_only: true}
+                secret := TextInput{width: Fill height: 48 is_password: true}
+                code := TextInput{width: Fill height: 48 content_type: TextInputContentType.OneTimeCode}
+                View{width: Fill height: 48 row := TextInput{width: Fill height: 40}}
+                View{width: Fill height: 48 row := TextInput{width: Fill height: 40}}
+                View{width: Fill height: 650}
+                below := TextInput{width: Fill height: 48}
+            }
+        "#);
+        record_frame(&mut cx, &root);
+        record_frame(&mut cx, &root);
+        let spec = review_spec("expense-preview", "expenses", "review");
+        let mut app = root.borrow_mut::<StudioApp>().unwrap();
+        app.spec = Some(spec.clone());
+        let mut enter = |widget: &str, text: &str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.pending = Some(Pending {
+                request: Request {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    preview_live: Some(Arc::new(AtomicBool::new(true))),
+                    instance_id: spec.instance_id.clone(),
+                    owner: spec.owner.clone(),
+                    dev_tag: spec.dev_tag.clone(),
+                    action: Action::Input {
+                        widget_id: widget.into(),
+                        kind: "text".into(),
+                        text: Some(text.into()),
+                        delta_y: None,
+                    },
+                    reply: tx,
+                },
+                started: Instant::now(),
+                cancelled: Arc::new(AtomicBool::new(false)),
+            });
+            let actions = cx.capture_actions(|cx| app.pump(cx));
+            assert!(
+                cx.next_key_focus().is_empty(),
+                "{widget} requested keyboard focus"
+            );
+            rx.try_recv().unwrap().map(|_| actions)
+        };
+        for (id, text) in [
+            ("expense@0", "Coffee"),
+            ("amount", "5.10"),
+            ("category", "Food"),
+        ] {
+            let actions = enter(id, text).unwrap();
+            assert!(actions.iter().any(|action| matches!(
+                action.as_widget_action().cast(),
+                TextInputAction::Changed(value) if value == text
+            )));
+        }
+        assert!(enter("amount", "invalid").is_err());
+        assert!(enter("submitButton@0", "invalid").is_err());
+        for id in ["hidden", "below", "locked", "secret", "code", "row"] {
+            assert!(enter(id, "invalid").is_err(), "{id}");
+        }
+        enter("row@1", "second").unwrap();
+        assert!(app.input_draw_pending);
+        drop(app);
+        record_frame(&mut cx, &root);
+        let snapshot = root.borrow::<StudioApp>().unwrap().instrument(&mut cx);
+        let rows = snapshot["widgets"].as_array().unwrap();
+        for (id, text) in [
+            ("expense", "Coffee"),
+            ("amount", "5.10"),
+            ("category", "Food"),
+        ] {
+            assert_eq!(select_widget(rows, id).unwrap()["value"], text);
+        }
+        assert!(select_widget(rows, "submitButton@0").is_ok());
+        assert_eq!(select_widget(rows, "row@0").unwrap()["value"], "");
+        assert_eq!(select_widget(rows, "row@1").unwrap()["value"], "second");
+        assert!(!cx.hosted_ime_state().visible);
+    }
+    #[test]
     fn input_redraw_cannot_reuse_the_previous_completed_frame() {
         let mut cx = Cx::new(Box::new(|_, _| {}));
         let root = cx.with_vm(|vm| {
@@ -1222,8 +1356,8 @@ mod tests {
         let previous_draws = root.borrow::<StudioApp>().unwrap().draws;
         {
             let mut app = root.borrow_mut::<StudioApp>().unwrap();
-            // This is the production invalidation used by tap/scroll and the
-            // second (text delivery) event. A queued redraw is not a frame.
+            // Tap, scroll and text all use this invalidation. A queued
+            // redraw is not a frame.
             app.redraw_after_input(&mut cx);
             assert!(app.input_draw_pending);
             assert_eq!(app.draws, previous_draws);
@@ -1267,6 +1401,52 @@ mod tests {
         assert!(disposed);
         assert_eq!(rx.try_recv().unwrap().unwrap(), json!({"closed":true}));
     }
+    #[test]
+    fn shrinking_scrolled_list_requests_one_corrective_draw() {
+        // The list draws its children before it can measure their new size.
+        // Removing the last item must bring the first one back without a tap.
+        for (template, flow) in [("ScrollYView", "Down"), ("ScrollXView", "Right")] {
+            let mut cx = Cx::new(Box::new(|_, _| {}));
+            let root = cx.with_vm(|vm| {
+                makepad_widgets::script_mod(vm);
+                let value = script_eval!(vm, {use mod.prelude.widgets.* View{
+                    card := Splash{width: Fill height: Fill}
+                }});
+                WidgetRef::script_from_value(vm, value)
+            });
+            let source = format!(
+                "View{{width: Fill height: Fill
+                    list := {template}{{width: 100 height: 100 flow: {flow}
+                        first := View{{width: 100 height: 100}}
+                        last := View{{width: 100 height: 100}}
+                    }}
+                }}"
+            );
+            root.splash(&cx, ids!(card)).set_text(&mut cx, &source);
+            record_frame(&mut cx, &root);
+            let list = root.view(&cx, ids!(list));
+            list.set_scroll_pos(&mut cx, dvec2(100., 100.));
+            record_frame(&mut cx, &root);
+            assert_ne!(list.scroll_pos(), dvec2(0., 0.));
+            let first = root.widget(&cx, ids!(first));
+            let visible = |cx: &Cx| {
+                let size = first.area().clipped_rect(cx).size;
+                size.x > 0. && size.y > 0.
+            };
+            assert!(!visible(&cx));
+            root.widget(&cx, ids!(last)).set_visible(&mut cx, false);
+            cx.new_draw_event = DrawEvent::default();
+            record_frame(&mut cx, &root);
+            assert_eq!(list.scroll_pos(), dvec2(0., 0.));
+            let owner = first.area().draw_list_id().unwrap();
+            assert!(cx.new_draw_event.draw_lists.contains(&owner), "{template}");
+            cx.new_draw_event = DrawEvent::default();
+            record_frame(&mut cx, &root);
+            assert!(visible(&cx));
+            assert!(!cx.new_draw_event.will_redraw(), "redraw loop on {template}");
+        }
+    }
+
     fn record_frame(cx: &mut Cx, root: &WidgetRef) {
         let pass = DrawPass::new(cx);
         pass.set_size(cx, dvec2(390., 600.));

@@ -68,6 +68,20 @@ impl Bundle {
             "digest":self.digest,"source_modified":false,"admission":"local_developer",
             "capabilities":self.policy.capabilities,"publisher_signed":false})
     }
+
+    fn check_summary(&self, main_changed: Option<bool>) -> Value {
+        let mut summary = self.summary();
+        if let Some(changed) = main_changed {
+            summary["main_splash_changed_from_saved"] = json!(changed);
+            if !changed {
+                summary["hint"] = json!(
+                    "main.splash matches the saved revision. If a code change was requested, \
+                     re-read this folder's files, reapply the edit here and check again before opening."
+                );
+            }
+        }
+        summary
+    }
 }
 impl Drop for Bundle {
     fn drop(&mut self) {
@@ -353,9 +367,7 @@ fn scrub_splash(source: &str) -> Result<String, String> {
         } else if b == b'}' {
             depth -= 1;
             if depth < 0 {
-                return Err(format!(
-                    "main.splash: unexpected closing '}}' on line {line}"
-                ));
+                return Err(unexpected_closing_brace(&code, line));
             }
         }
         code.push(b as char);
@@ -368,6 +380,42 @@ fn scrub_splash(source: &str) -> Result<String, String> {
     }
 
     Ok(code)
+}
+
+// Indentation is only a repair hint after a syntax error. A one-line
+// View with a flow and a more deeply indented widget immediately below
+// often closed too soon. A previous repair may have removed its later '}'.
+fn unexpected_closing_brace(code: &str, line: usize) -> String {
+    let mut message = format!("main.splash: unexpected closing '}}' on line {line}");
+    let mut lines = code.lines().enumerate().filter(|(_, s)| !s.trim().is_empty()).peekable();
+    let mut suspects = Vec::new();
+    while let Some((i, raw)) = lines.next() {
+        let Some((kind, props)) = raw.trim().strip_suffix('}').and_then(|s| s.split_once('{')) else { continue };
+        if kind.trim_end() != "View" || props.contains(['{', '}'])
+            || !splash_tokens(props).windows(2).any(|w| w == ["flow", ":"])
+        {
+            continue;
+        }
+        let Some((_, child)) = lines.peek() else { break };
+        if child.len() - child.trim_start().len() <= raw.len() - raw.trim_start().len() {
+            continue;
+        }
+        match splash_tokens(child).as_slice() {
+            [name, "{", ..] | [_, ":", "=", name, "{", ..]
+                if name.starts_with(|c: char| c.is_ascii_uppercase()) => {}
+            _ => continue,
+        }
+        suspects.push(format!("line {}", i + 1));
+        if suspects.len() == 4 {
+            break;
+        }
+    }
+    if !suspects.is_empty() {
+        message.push_str(&format!(
+            "\nCheck for a View that may close before its indented children ({}).", suspects.join(", ")
+        ));
+    }
+    message
 }
 
 /// Fast static pre-eval lint on `main.splash` so common non-Splash syntax
@@ -1100,7 +1148,10 @@ pub fn execute(
                     makepad_widgets::SignalToUI::set_ui_signal();
                     return Ok(result);
                 }
-                return Ok(bundle.summary());
+                let main_changed = preview_id.as_ref().and_then(|_| {
+                    crate::studio_app::store::main_splash_changed(&call.turn_id, bundle.source.as_bytes())
+                });
+                return Ok(bundle.check_summary(main_changed));
             }
             "studio.uninstall" => {
                 let result = uninstall(call.args["app_id"].as_str().unwrap_or(""), &owner)?;
@@ -1552,6 +1603,22 @@ mod tests {
     }
 
     #[test]
+    fn preview_check_distinguishes_an_unchanged_seed_from_a_failed_check() {
+        let home = crate::app_storage::tests::Scratch::new("studio-check");
+        let src = home.0.join("src");
+        fixture(&src, |_| {});
+        let bundle = admit_snapshot(src, owner(), tag(), None).unwrap();
+        assert_eq!(bundle.check_summary(None), bundle.summary());
+        let unchanged = bundle.check_summary(Some(false));
+        assert_eq!(unchanged["admission"], "local_developer");
+        assert_eq!(unchanged["main_splash_changed_from_saved"], false);
+        assert!(unchanged["hint"].as_str().unwrap().contains("reapply"));
+        let edited = bundle.check_summary(Some(true));
+        assert_eq!(edited["main_splash_changed_from_saved"], true);
+        assert!(edited.get("hint").is_none());
+    }
+
+    #[test]
     fn creator_copy_preserves_the_admitted_tree_and_manifest() {
         let home = crate::app_storage::tests::Scratch::new("studio-project-copy");
         let source = home.0.join("source");
@@ -1978,6 +2045,50 @@ View{
             .err()
             .expect("changed snapshots must still fail integrity checks");
         assert!(error.contains("changed after admission"), "{error}");
+    }
+
+    #[test]
+    fn unexpected_closing_brace_points_back_to_a_closed_view_with_indented_children() {
+        let broken = r#"SolidView{
+    View{flow: Right} // stray brace
+        add := ButtonFlat{text: "Add }"}
+        ButtonFlat{text: "Clear"}
+    }
+    View{}
+}"#;
+        let reason = lint_splash_source(broken, true).unwrap_err();
+        assert_eq!(reason.lines().next(), Some("main.splash: unexpected closing '}' on line 7"));
+        assert!(reason.contains("indented children (line 2)"), "{reason}");
+        lint_splash_source(&broken.replace("Right}", "Right"), true).unwrap();
+
+        // One retry closed both the entry form and the list row prematurely.
+        let two = "View{flow: Down}\n    name := TextInput{}\n}\nView{flow: Right}\n    View{}\n}";
+        let reason = scrub_splash(&format!("SolidView{{\n{two}")).unwrap_err();
+        assert!(reason.contains("line 2") && reason.contains("line 5"), "{reason}");
+    }
+
+    #[test]
+    fn unexpected_closing_brace_also_hints_when_a_later_close_was_deleted() {
+        let broken = "View{flow: Down}\n    Label{}\nView{flow: Right}\n    ButtonFlat{}\n}";
+        let reason = scrub_splash(broken).unwrap_err();
+        assert!(reason.contains("line 1") && reason.contains("line 3"), "{reason}");
+    }
+
+    #[test]
+    fn unexpected_closing_brace_does_not_blame_siblings_comments_or_literals() {
+        let valid = r#"SolidView{
+    View{flow: Right}
+    Label{text: "View{flow: Down}"}
+    /* View{flow: Right}
+        Label{}
+    } */
+    View{flow: Down align: Align{y: 0.5}
+        Label{text: "}"}
+    }
+}"#;
+        lint_splash_source(valid, true).unwrap();
+        assert_eq!(scrub_splash(&format!("{valid}\n}}")).unwrap_err(),
+            "main.splash: unexpected closing '}' on line 11");
     }
 
     #[test]

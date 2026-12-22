@@ -178,6 +178,8 @@ mod tests {
         assert_eq!(names.len(), engine_skills().len() + usize::from(OFFERED));
         let body = FILES.iter().find(|(p, _)| *p == "SKILL.md").unwrap().1;
         assert!(body.len() <= 4096, "SKILL.md is {} bytes", body.len());
+        assert!(body.contains("empty folder") && body.contains("write_file"));
+        assert!(body.contains("saved copy"));
     }
 
     /// A skill's `## Tools` are exactly the system agent's own tools for its

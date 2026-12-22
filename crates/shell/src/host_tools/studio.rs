@@ -73,7 +73,7 @@ fn app_declaration(app: &str, name: &str) -> Value {
         "studio.bundle_check" => ("Stage and validate an offline main.splash developer bundle from your conversation workspace. bundle_path is a folder in that workspace holding manifest.json and main.splash (not the file itself). Computes and stamps the digest only on a private copy; never modifies source, signs a publisher release, or installs.",json!({"bundle_path":{"type":"string","minLength":1,"maxLength":1024,"description":"A folder in your workspace holding manifest.json and main.splash."}}),vec!["bundle_path"]),
         "studio.install" => ("Install an offline main.splash bundle locally as a developer app. Requires dev.studio.* id. It appears in Home while its developer grant remains valid; its own state persists across close/reopen. No catalog or publisher signature is created.",json!({"bundle_path":{"type":"string","minLength":1,"maxLength":1024}}),vec!["bundle_path"]),
         "studio.open" => ("Open a visible contained app. Supply exactly one of bundle_path (disposable preview state) or app_id (previous developer install, persistent app state). Returns an instance id after layout; inspect it before targeting input.",json!({"bundle_path":{"type":"string","minLength":1,"maxLength":1024},"app_id":{"type":"string","minLength":1,"maxLength":100}}),vec![]),
-        "studio.input" => ("Send a real tap or text event to a visible enabled widget in your Studio app instance. Use the widget id from inspect. Never targets another app or host UI.",json!({"instance_id":{"type":"string","minLength":1,"maxLength":100},"widget_id":{"type":"string","minLength":1,"maxLength":512},"action":{"type":"string","enum":["tap","text","scroll"]},"text":{"type":"string","maxLength":2048},"delta_y":{"type":"number","minimum":-2000,"maximum":2000}}),vec!["instance_id","widget_id","action"]),
+        "studio.input" => ("Tap, scroll or enter text using a visible, enabled selector from inspect in your Studio app instance. The text action edits the current selection in an editable TextInput without opening the keyboard. Never targets another app or host UI.",json!({"instance_id":{"type":"string","minLength":1,"maxLength":100},"widget_id":{"type":"string","minLength":1,"maxLength":512},"action":{"type":"string","enum":["tap","text","scroll"]},"text":{"type":"string","maxLength":2048},"delta_y":{"type":"number","minimum":-2000,"maximum":2000}}),vec!["instance_id","widget_id","action"]),
         "studio.inspect" => ("Inspect your Studio app. Pass exact visible selectors to studio.input. Follow next_offset with offset for more. Check snapshot.checks.label_contrast after adding rows. A layout pass cannot prove readability. Use path for the PNG and snapshot_path for full diagnostic JSON.",json!({"instance_id":{"type":"string","minLength":1,"maxLength":100},"offset":{"type":"integer","minimum":0}}),vec!["instance_id"]),
         "studio.uninstall" => ("Remove one of your own local developer installs: its receipt, snapshot, app data and owner record. Close its open instance first. Catalog apps are never touched.",json!({"app_id":{"type":"string","minLength":1,"maxLength":100}}),vec!["app_id"]),
         _ => ("Close your Studio app instance. Preview state is discarded; an installed app's state persists.",json!({"instance_id":{"type":"string","minLength":1,"maxLength":100}}),vec!["instance_id"]),
@@ -221,13 +221,29 @@ pub(super) fn authorized(app: &str, tag: &crate::dev_mode::DevTag) -> bool {
     crate::dev_mode::tag_valid(tag) && crate::dev_mode::grants_all(app)
 }
 
-pub(crate) fn preview_declarations() -> Vec<Value> {
-    PREVIEW_TOOLS.iter().map(|name| {
+/// Keep the current assignment visible even when earlier builds of this app
+/// are in the conversation. The host independently enforces the folder.
+pub(crate) fn preview_declarations(folder: &str) -> Vec<Value> {
+    PREVIEW_TOOLS.iter().map(|&name| {
         let mut tool = app_declaration(SYSTEM, name);
+        if matches!(name, "studio.bundle_check" | "studio.open") {
+            let task = if name == "studio.open" {
+                "Open this disposable preview after its bundle check passes. Inspect the returned instance before input."
+            } else {
+                tool["description"].as_str().unwrap()
+            };
+            tool["description"] = json!(format!(
+                "{task} Work on {folder}/manifest.json and {folder}/main.splash. Ignore paths and diagnostics from prior builds."
+            ));
+            tool["input_schema"]["properties"] = json!({
+                "bundle_path": {"type":"string", "enum":[folder]}
+            });
+            tool["input_schema"]["required"] = json!(["bundle_path"]);
+        }
         // Octos schedules reads before writes in a mixed batch. Stage the
         // preview in the same serial phase as write_file and edit_file so
         // validation sees preceding changes, including a repair and recheck.
-        if *name == "studio.bundle_check" {
+        if name == "studio.bundle_check" {
             tool["risk"] = json!("act");
         }
         tool

@@ -34,7 +34,7 @@
 //!   interrupt or the link's end closes it, and a call of a turn the person
 //!   stopped is refused (octos follow-up N1).
 
-use super::model::{ChatModel, Effect, Phase};
+use super::model::{ChatModel, ContextRecovery, Effect, Phase};
 use crate::ai_host::app_peers::host_tools::{self, HostToolCall, ToolOutcome, ToolReply};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -189,6 +189,8 @@ pub enum Command {
     SendNoted { text: String, note: TurnNote, turn: String },
     Interrupt,
     NewConversation,
+    /// One explicit request for this Studio failure. Never starts another turn.
+    CompactContext { turn: String },
     /// Answer the open question with one option or free text.
     Answer { question: String, count: usize, text: String, option: bool },
     /// The approval router's decision for one approval (never the pane's).
@@ -197,14 +199,36 @@ pub enum Command {
     SyncTools,
 }
 
+/// Preview tools have the same names across turns but different path schemas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToolSet {
+    names: Vec<String>,
+    preview_folder: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 enum Pending {
     Open,
     History { fallback: bool },
     Turn { turn: String },
+    CompactContext { turn: String },
     NewConversation,
-    Register { tools: Vec<String> },
+    Register { tools: ToolSet },
     Other(&'static str),
+}
+
+/// A successful RPC can still report an unsafe boundary, a rejected
+/// compaction, or a summary no shorter than the input.
+fn compaction_result(result: &Value) -> ContextRecovery {
+    use ContextRecovery::{Failed, Reduced, Unchanged};
+    if result["session_id"] != SYSTEM_SESSION { return Failed; }
+    if result["compacted"] == false { return Unchanged; }
+    if result["compacted"] != true || result["status"] != "installed" { return Failed; }
+    match (result["token_estimate_before"].as_u64(), result["token_estimate_after"].as_u64()) {
+        (Some(before), Some(after)) if after > 0 && after < before => Reduced,
+        (Some(_), Some(after)) if after > 0 => Unchanged,
+        _ => Failed,
+    }
 }
 
 /// The driver. [`Driver::step`] does one round: it is what the chat's
@@ -226,7 +250,7 @@ pub struct Driver {
     opened: bool,
     system_host: Box<dyn SystemHost>,
     /// The host tools registered on the system session over this link.
-    registered: Option<Vec<String>>,
+    registered: Option<ToolSet>,
     /// A registration is on its way.
     registering: bool,
     /// Wait for the kernel to acknowledge the restricted preview set before
@@ -234,7 +258,7 @@ pub struct Driver {
     waiting_for_tools: Option<(String, Value)>,
     /// The set the kernel refused on this link: not asked again until the
     /// set changes or the link does.
-    refused: Option<Vec<String>>,
+    refused: Option<ToolSet>,
     /// `peer/tool/result` fields from the relay's answers, for this link.
     outbox: Arc<Mutex<Vec<HostResult>>>,
     waker: Option<std::thread::Thread>,
@@ -284,7 +308,7 @@ impl Driver {
 
     /// The host tools registered on the system session now.
     pub fn registered_tools(&self) -> Option<&[String]> {
-        self.registered.as_deref()
+        self.registered.as_ref().map(|tools| tools.names.as_slice())
     }
 
     /// Register the granted host tools on this link when they differ from
@@ -293,26 +317,30 @@ impl Driver {
         if !self.opened || self.registering || self.link.is_none() {
             return;
         }
-        let decls = if self.model.active_preview().is_some() {
-            crate::host_tools::studio::preview_declarations()
+        let preview_folder = self.model.active_preview_folder();
+        let decls = if let Some(folder) = preview_folder {
+            crate::host_tools::studio::preview_declarations(folder)
         } else {
             self.system_host.declarations()
         };
-        let names: Vec<String> = decls.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
-        if self.refused.as_ref() == Some(&names) {
+        let tools = ToolSet {
+            names: decls.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect(),
+            preview_folder: preview_folder.map(str::to_owned),
+        };
+        if self.refused.as_ref() == Some(&tools) {
             return;
         }
         match &self.registered {
-            Some(held) if *held == names => return,
+            Some(held) if *held == tools => return,
             // Nothing registered and nothing to register.
-            None if names.is_empty() => return,
+            None if tools.names.is_empty() => return,
             _ => {}
         }
         self.registering = true;
         // `generic_tools` omitted: the system agent keeps its kernel tools.
         // No `host_token`: this is the host's own connection (octos#2657).
         let params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE, "tools": decls});
-        if !self.request(host_tools::REGISTER, params, Pending::Register { tools: names }) {
+        if !self.request(host_tools::REGISTER, params, Pending::Register { tools }) {
             self.registering = false;
         }
     }
@@ -322,7 +350,9 @@ impl Driver {
         let Some((turn, params)) = self.waiting_for_tools.take() else { return };
         if self.model.phase().running_turn() != Some(turn.as_str()) { return; }
         let preview_set = self.registered_tools().is_some_and(|names| names == crate::host_tools::studio::PREVIEW_TOOLS);
-        if preview_set != self.model.active_preview().is_some() {
+        let registered_folder = self.registered.as_ref().and_then(|tools| tools.preview_folder.as_deref());
+        let folder = self.model.active_preview_folder();
+        if preview_set != folder.is_some() || registered_folder != folder {
             self.model.start_rejected(&turn, "The assistant could not switch tools. Try again.");
             self.sync_tools();
             return;
@@ -482,6 +512,20 @@ impl Driver {
                     self.model.set_phase(Phase::Idle);
                 }
             }
+            // A tap is valid only on the same open, idle conversation. Never
+            // queue it for replay when a connection becomes available.
+            Command::CompactContext { turn } => {
+                if !self.opened || self.link.is_none() || self.model.clearing()
+                    || self.pending.values().any(|p| matches!(p, Pending::CompactContext { .. } | Pending::History { .. }))
+                {
+                    return;
+                }
+                if !self.model.begin_compaction(&turn) { return; }
+                let params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
+                if !self.request("session/compact", params, Pending::CompactContext { turn: turn.clone() }) {
+                    self.model.finish_compaction(&turn, ContextRecovery::Failed);
+                }
+            }
             other if !self.opened => {
                 // Not open yet: connect, and do it once the session is open.
                 self.wanted = true;
@@ -514,7 +558,9 @@ impl Driver {
                                 return;
                             }
                             Ok(PreviewSource::New) =>
-                                "Create a new app here using the app-studio skill and its template.",
+                                "This new app starts in an empty folder. Use the app-studio template as a reference. \
+                                 Create manifest.json and main.splash here with write_file before reading or editing them. \
+                                 If an initial read returns File not found, create the missing file in this same folder.",
                             Ok(PreviewSource::Saved) =>
                                 "Studio copied the saved revision of this same app into this folder. \
                                  Read both files here first. Use the app-studio skill to edit the copy in place, \
@@ -526,8 +572,10 @@ impl Driver {
                              assignments ended with their turns. The folder for this turn only is {folder}. \
                              Work exclusively in that folder. {task} Use workspace file tools on \
                              {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
-                             Style: {style}. Run studio.bundle_check then studio.open, \
-                             both with bundle_path \"{folder}\". Call render() only on views with their own on_render. \
+                             Style: {style}. Wait for studio.bundle_check to pass before calling studio.open \
+                             in a separate batch. Use bundle_path \"{folder}\" for both. On a brace error check \
+                             earlier Views for premature closure. Edit with unique context and recheck. \
+                             Call render() only on views with their own on_render. \
                              For lists, add a sample row and run studio.inspect before clearing it. Check \
                              snapshot.checks.label_contrast, fix low contrast and retest the populated list. \
                              If colors are unknown, say so. Layout alone cannot prove readability. \
@@ -608,7 +656,11 @@ impl Driver {
     fn drop_link(&mut self) {
         self.system_host.workspace_opened(None);
         self.link = None;
-        self.pending.clear();
+        for (_, request) in self.pending.drain() {
+            if let Pending::CompactContext { turn } = request {
+                self.model.finish_compaction(&turn, ContextRecovery::Failed);
+            }
+        }
         self.opened = false;
         // A host session set lives as long as its connection.
         self.registered = None;
@@ -796,14 +848,21 @@ impl Driver {
                 (Some(_), _) if !fallback => {
                     self.request("session/messages_page", json!({"session_id": SYSTEM_SESSION, "limit": 200}), Pending::History { fallback: true });
                 }
-                (Some(why), _) => self.model.notice(format!("Could not load the conversation: {why}")),
-                _ => {}
+                (Some(why), _) => self.model.history_unavailable(&why),
+                _ => self.model.history_unavailable("Missing history response."),
             },
             Pending::Turn { turn } => {
                 if let Some(why) = error_text {
                     self.model.start_rejected(&turn, &why);
                     self.sync_tools();
                 }
+            }
+            Pending::CompactContext { turn } => {
+                let state = match (error, result) {
+                    (None, Some(result)) => compaction_result(result),
+                    _ => ContextRecovery::Failed,
+                };
+                self.model.finish_compaction(&turn, state);
             }
             Pending::NewConversation => {
                 if let Some(why) = error_text {
@@ -819,7 +878,7 @@ impl Driver {
                     Some(why) => {
                         // A refusal does not prove the previous set was withdrawn.
                         self.refused = Some(tools.clone());
-                        self.model.notice(format!("The assistant could not be offered its granted tools ({}): {why}", tools.join(", ")));
+                        self.model.notice(format!("The assistant could not be offered its granted tools ({}): {why}", tools.names.join(", ")));
                     }
                 }
                 // The grant may have changed meanwhile.

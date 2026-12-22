@@ -4,7 +4,7 @@
 //! through the router, and the command-execution switch.
 
 use super::grants::{self, CommandGesture, GrantStore};
-use super::model::{ApprovalState, ChatModel, Effect, Item, Phase, Role, ToolStatus};
+use super::model::{ApprovalState, ChatModel, ContextRecovery, Effect, Item, Phase, Role, ToolStatus};
 use super::session::{Closed, Command, Connector, Driver, Link, Recv, SystemHost, Unavailable, SYSTEM_SESSION};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -20,6 +20,7 @@ struct Script {
     inbox: VecDeque<String>,
     /// History `session/hydrate` answers with.
     history: Value,
+    history_unavailable: bool,
     /// Close the link at the next receive (a kernel restart).
     close: Option<Closed>,
     connects: usize,
@@ -29,6 +30,7 @@ struct Script {
     open_error: Option<String>,
     /// Reject the next `turn/start` before a prompt reaches history.
     start_error: Option<String>,
+    compact_reply: Value,
     opened_workspace: Option<String>,
 }
 
@@ -62,7 +64,14 @@ impl Link for FakeLink {
                 Some(e) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": e}}),
                 None => json!({"jsonrpc": "2.0", "id": id, "result": {"opened": {"session_id": SYSTEM_SESSION, "workspace_root": s.opened_workspace}}}),
             },
+            "session/hydrate" | "session/messages_page" if s.history_unavailable =>
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "history unavailable"}}),
             "session/hydrate" => json!({"jsonrpc": "2.0", "id": id, "result": {"messages": s.history.clone()}}),
+            "session/compact" => {
+                let mut reply = s.compact_reply.clone();
+                reply["id"] = id;
+                reply
+            }
             "turn/start" if s.start_error.is_some() => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": s.start_error.take()}}),
             _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
         };
@@ -103,7 +112,7 @@ impl SystemHost for Grants {
         use super::session::PreviewSource;
         match folder {
             "studio-test" => Ok(PreviewSource::New),
-            "studio-revision" => Ok(PreviewSource::Saved),
+            "studio-revision" | "studio-next" => Ok(PreviewSource::Saved),
             _ => panic!("unexpected test folder {folder}"),
         }
     }
@@ -297,7 +306,7 @@ fn history_replaces_the_transcript_and_keeps_what_is_still_open() {
     m.load_history(&json!([
         {"seq": 1, "role": "user", "content": "hello"},
         {"seq": 2, "role": "assistant", "content": "Hi there."},
-        {"seq": 3, "role": "tool", "content": "{}", "name": "read_file"},
+        {"seq": 3, "role": "tool", "content": "{}", "name": "read_file", "is_error": false},
         {"seq": 4, "role": "system", "content": "ignored"},
     ]));
     assert_eq!(text_of(&m, Role::User), ["hello"]);
@@ -324,6 +333,180 @@ fn start_preview(d: &mut Driver) {
         },
     });
     settle(d);
+}
+
+// Octos truncates the provider body at 200 characters, then appends lane details.
+const STUDIO_CONTEXT_ERROR: &str = r#"HTTP 400 - {
+  "error": {
+    "code": "context_length_exceeded",
+    "message": "Your input exceeds the context window of this model. Please adjust your input and try again.",
+    "param": "input",
+    "type": " [lanes: API error (test): context window exceeded]"#;
+
+fn context_failure() -> (Driver, Fake) {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    fake.notify("turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
+    settle(&mut d);
+    (d, fake)
+}
+
+#[test]
+fn studio_context_failure_hides_provider_details_and_never_retries() {
+    let (d, fake) = context_failure();
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Available));
+    assert_eq!(super::progress_for(&d.model, "build", false), super::TurnProgress::Context {
+        turn: "build".into(), state: ContextRecovery::Available,
+    });
+    assert!(d.model.turn_failed("build"));
+    assert!(matches!(d.model.items.last(), Some(Item::Notice(text))
+        if text.contains("context") && !text.contains("HTTP") && !text.contains("lanes")));
+    assert_eq!(fake.sent("turn/start").len(), 1);
+    assert!(fake.sent("session/compact").is_empty());
+}
+
+fn compact() -> Command {
+    Command::CompactContext { turn: "build".into() }
+}
+
+fn installed() -> Value {
+    json!({"result": {
+        "session_id": SYSTEM_SESSION, "status": "installed", "compacted": true,
+        "token_estimate_before": 4000, "token_estimate_after": 1500,
+    }})
+}
+
+#[test]
+fn studio_context_reduction_is_explicit_single_use_and_keeps_the_transcript() {
+    let (mut d, fake) = context_failure();
+    let before = d.model.items.clone();
+    fake.s().compact_reply = installed();
+    d.command(Command::CompactContext { turn: "other".into() });
+    assert!(fake.sent("session/compact").is_empty());
+    d.command(compact());
+    d.command(compact());
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Pending));
+    settle(&mut d);
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Reduced));
+    fake.notify("turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
+    settle(&mut d);
+    d.command(compact());
+    assert_eq!(fake.sent("session/compact"), vec![json!({
+        "session_id":SYSTEM_SESSION, "profile_id":super::session::SYSTEM_PROFILE
+    })]);
+    assert_eq!(fake.sent("turn/start").len(), 1);
+    assert_eq!(d.model.items, before);
+    assert!(d.model.turn_failed("build"));
+}
+
+#[test]
+fn studio_context_requires_the_latest_owned_preview_and_exact_provider_code() {
+    for message in [
+        "context_length_exceeded",
+        r#"HTTP 400 - {"error":{"code":"context_length_exceeded_other"}}"#,
+        r#"HTTP 400 - {"error":{"message":"context_length_exceeded","code":"max_tokens"}}"#,
+    ] {
+        let (mut d, fake) = opened();
+        start_preview(&mut d);
+        fake.notify("turn/error", json!({"turn_id":"build","message":message}));
+        settle(&mut d);
+        d.command(compact());
+        assert_eq!(d.model.context_recovery("build"), None);
+        assert!(fake.sent("session/compact").is_empty());
+    }
+    let mut m = ChatModel::new();
+    m.start_turn("chat", "hello");
+    m.apply("turn/error", &json!({"turn_id":"chat", "code":"context_length_exceeded"}));
+    assert_eq!(m.context_recovery("chat"), None);
+    m.start_turn("preview", "build");
+    m.begin_preview("preview", "studio-test".into(), "dev.studio.test".into());
+    m.apply("projection/envelope", &json!({"turn_id":"preview", "payload":{
+        "type":"turn_terminal","data":{"outcome":"errored","error":{"code":"context_length_exceeded"}}
+    }}));
+    assert_eq!(m.context_recovery("preview"), Some(ContextRecovery::Available));
+    m.apply("turn/started", &json!({"turn_id":"external"}));
+    m.apply("turn/error", &json!({"turn_id":"external", "message":STUDIO_CONTEXT_ERROR}));
+    assert_eq!(m.context_recovery("external"), None);
+    assert_eq!(m.context_recovery("preview"), None);
+}
+
+#[test]
+fn studio_context_checks_rpc_success_and_reduction_before_reporting_it() {
+    use ContextRecovery::{Failed, Unchanged};
+    for (reply, expected) in [
+        (json!({"error":{"message":"private RPC details"}}), Failed),
+        (json!({"result":{"session_id":SYSTEM_SESSION, "compacted":false, "status":"failed",
+            "reason":"no_safe_semantic_boundary"}}), Unchanged),
+        ({ let mut r = installed(); r["result"]["token_estimate_after"] = json!(4000); r }, Unchanged),
+        ({ let mut r = installed(); r["result"]["token_estimate_after"] = Value::Null; r }, Failed),
+        ({ let mut r = installed(); r["result"]["session_id"] = json!("other"); r }, Failed),
+        ({ let mut r = installed(); r["result"]["status"] = json!("failed"); r }, Failed),
+    ] {
+        let (mut d, fake) = context_failure();
+        let before = d.model.items.clone();
+        fake.s().compact_reply = reply;
+        d.command(compact());
+        settle(&mut d);
+        assert_eq!(d.model.context_recovery("build"), Some(expected));
+        assert_eq!(d.model.items, before);
+        assert_eq!(fake.sent("turn/start").len(), 1);
+    }
+}
+
+#[test]
+fn studio_context_never_queues_across_disconnects_or_reuses_a_stale_reply() {
+    let (mut d, fake) = context_failure();
+    d.command(Command::Close);
+    d.command(compact());
+    assert_eq!(fake.s().connects, 1);
+    d.command(Command::Open);
+    settle(&mut d);
+    assert!(fake.sent("session/compact").is_empty());
+
+    let (mut d, fake) = context_failure();
+    fake.s().compact_reply = installed();
+    d.command(compact());
+    fake.s().close = Some(Closed { restarted:true, why:"restart".into() });
+    d.step(Duration::ZERO);
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Failed));
+
+    let (mut d, fake) = context_failure();
+    fake.s().compact_reply = installed();
+    d.command(compact());
+    d.command(Command::NewConversation);
+    settle(&mut d);
+    assert_eq!(d.model.context_recovery("build"), None);
+    d.command(compact());
+    assert_eq!(fake.sent("session/compact").len(), 1);
+}
+
+#[test]
+fn studio_context_rechecks_the_latest_turn_across_a_history_refresh() {
+    let (mut d, fake) = context_failure();
+    fake.s().history = json!([{"role":"user","thread_id":"build","content":"Build a counter"}]);
+    d.command(Command::Open);
+    settle(&mut d);
+    assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Available));
+
+    // Another client used the same session while the pane was disconnected.
+    d.command(Command::Close);
+    fake.s().history = json!([{"role":"user","thread_id":"newer","content":"A different turn"}]);
+    d.command(Command::Open);
+    d.step(Duration::ZERO); // open acknowledged, history still in flight
+    d.command(compact());
+    settle(&mut d);
+    d.command(compact());
+    assert!(fake.sent("session/compact").is_empty());
+    assert_eq!(d.model.context_recovery("build"), None);
+
+    let (mut d, fake) = context_failure();
+    d.command(Command::Close);
+    fake.s().history_unavailable = true;
+    d.command(Command::Open);
+    settle(&mut d);
+    d.command(compact());
+    assert!(fake.sent("session/compact").is_empty());
+    assert_eq!(d.model.context_recovery("build"), None);
 }
 
 #[test]
@@ -528,10 +711,87 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
     let input = request["input"][0]["text"].as_str().unwrap();
     assert_eq!(crate::agents::strip_note(input), "Build a counter");
     assert!(!input.contains("apps with an agent:"));
+    assert!(input.contains("Wait for studio.bundle_check to pass before calling studio.open"));
+    assert!(input.contains("unique context"));
     for term in ["app-studio", "studio-test", "dev.studio.test", "main.splash", "manifest.json", "studio.bundle_check", "studio.open", "bundle_path", "studio.input", "studio.inspect", "on_render", "saved state", "set_text"] {
         assert!(input.contains(term), "missing {term}");
     }
     assert_eq!(text_of(&d.model, Role::User), ["Build a counter"]);
+}
+
+#[test]
+fn studio_refinement_waits_for_its_own_folder_even_when_tool_names_match() {
+    let (mut d, fake) = opened();
+    let refine = |turn: &str, folder: &str| Command::SendNoted {
+        text: "Update the heading".into(), turn: turn.into(),
+        note: super::session::TurnNote::StudioPreview {
+            folder: folder.into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+        },
+    };
+    d.command(refine("first", "studio-revision"));
+    d.command(Command::Interrupt);
+    d.command(refine("second", "studio-next"));
+    d.step(Duration::ZERO); // The first registration succeeded after Stop.
+    assert!(fake.sent("turn/start").is_empty());
+    let registrations = fake.sent("peer/tools/register");
+    assert_eq!(registrations.len(), 2);
+    for (registration, folder) in registrations.iter().zip(["studio-revision", "studio-next"]) {
+        assert!(registration.get("generic_tools").is_none());
+        for tool in &registration["tools"].as_array().unwrap()[..2] {
+            let schema = &tool["input_schema"];
+            assert_eq!(schema["required"], json!(["bundle_path"]));
+            assert_eq!(schema["properties"]["bundle_path"]["enum"], json!([folder]));
+            assert!(schema["properties"].get("app_id").is_none());
+            assert!(tool["description"].as_str().unwrap().contains(&format!("{folder}/main.splash")));
+        }
+    }
+    // Refusal of the new registration must not start it with the old schema.
+    {
+        let mut s = fake.s();
+        let ack: Value = serde_json::from_str(&s.inbox.pop_front().unwrap()).unwrap();
+        s.inbox.push_back(json!({"id":ack["id"],"error":{"message":"denied"}}).to_string());
+    }
+    settle(&mut d);
+    assert!(fake.sent("turn/start").is_empty());
+    assert!(d.model.turn_failed("second"));
+    d.command(refine("retry", "studio-next"));
+    settle(&mut d);
+    assert_eq!(fake.sent("turn/start")[0]["turn_id"], "retry");
+}
+
+#[test]
+fn studio_refinement_recovers_from_a_stale_path_without_reusing_old_diagnostics() {
+    let (mut d, fake) = opened();
+    d.model.load_history(&json!([{"seq":1, "role":"user", "content":"Keep this chat"}]));
+    for (turn, folder) in [("first", "studio-revision"), ("second", "studio-next")] {
+        d.command(Command::SendNoted {
+            text: "Update the heading".into(), turn: turn.into(),
+            note: super::session::TurnNote::StudioPreview {
+                folder: folder.into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
+            },
+        });
+        settle(&mut d);
+        if turn == "first" {
+            d.model.preview_check_result(turn, &json!({"ok":false, "error":{"kind":"studio_app_failed",
+                "message":"main.splash: unexpected closing '}' on line 42"}}));
+            fake.notify("turn/completed", json!({"turn_id":turn}));
+            settle(&mut d);
+        }
+    }
+    studio_call(&fake, "second", "stale", "studio.bundle_check", json!({"bundle_path":"studio-revision"}));
+    settle(&mut d);
+    assert!(d.effects.is_empty());
+    let refused = &fake.sent("peer/tool/result")[0]["error"];
+    assert_eq!(refused["kind"], "studio_preview_only");
+    let message = refused["message"].as_str().unwrap();
+    for hint in ["studio-next/main.splash", "studio-next/manifest.json", "reapply", "did not run"] {
+        assert!(message.contains(hint), "{message}");
+    }
+    assert!(!message.contains("studio-revision") && !message.contains("line 42"));
+    studio_call(&fake, "second", "current", "studio.bundle_check", json!({"bundle_path":"studio-next"}));
+    settle(&mut d);
+    assert!(matches!(d.effects.as_slice(), [Effect::ToolCall { call, .. }] if call.call_id == "current"));
+    assert_eq!(text_of(&d.model, Role::User), ["Keep this chat", "Update the heading", "Update the heading"]);
 }
 
 #[test]
@@ -554,6 +814,15 @@ fn studio_refinement_uses_the_saved_copy_in_its_own_turn_folder() {
     let second = sent[1]["input"][0]["text"].as_str().unwrap();
     assert!(first.contains("for this turn only"));
     assert!(!first.contains("copied the saved revision"));
+    // A fresh folder has no input files. A read of either destination may
+    // return File not found, even when Studio prepared the folder correctly.
+    for term in ["empty folder", "write_file", "File not found", "studio-test/manifest.json", "studio-test/main.splash"] {
+        assert!(first.contains(term), "new preview missing {term}");
+    }
+    assert!(!first.contains("Read both files here first"));
+    assert!(!second.contains("empty folder"));
+    assert!(!second.contains("File not found"));
+    assert!(second.contains("Read both files here first"));
     assert!(second.contains("copied the saved revision"));
     assert!(second.contains("for this turn only"));
     assert!(second.contains("studio-revision/main.splash"));
@@ -575,6 +844,8 @@ fn studio_checks_distinguish_unrelated_errors_skipped_tests_and_repairs() {
     for (results, expected) in [
         (vec![brace(129), brace(130), brace(131), passed()],
             vec!["closing brace on line 129", "closing brace on line 130", "closing brace on line 131", "Passed"]),
+        (vec![rejected("main.splash: unexpected closing '}' on line 228\nCheck for a View that may close before its indented children (line 193). sensitive details")],
+            vec!["Unexpected closing brace on line 228."]),
         (vec![passed()], vec!["Passed", "No rejection was recorded"]),
         (vec![rejected(wrap), passed()], vec!["Rejected", "Label has no direct wrap property", "Passed"]),
         (vec![], vec!["No bundle check result was recorded"]),
@@ -785,7 +1056,142 @@ fn history_keeps_redacted_failures_with_their_own_turns() {
     assert!(!m.items.iter().any(|i| matches!(i, Item::Notice(_))), "new conversations forget old failures");
 }
 
-/// `session/hydrate`'s rows carry no tool name, so a reloaded tool row read
+#[test]
+fn studio_tool_outcomes_need_completion_evidence() {
+    let mut m = ChatModel::new();
+    m.start_turn("t1", "Build a tracker");
+    m.apply("tool/completed", &json!({"turn_id":"t1", "tool_call_id":"missing", "tool_name":"studio_open"}));
+    for (id, status) in [("skip","skipped"), ("stop","aborted"), ("unknown",""), ("done","complete")] {
+        m.apply("projection/envelope", &json!({"turn_id":"t1", "payload":{"type":"tool_end",
+            "data":{"tool_call_id":id, "status":status}}}));
+    }
+    m.apply("turn/completed", &json!({"turn_id":"t1"}));
+    let rows: Vec<_> = m.items.iter().filter_map(|row| match row {
+        Item::Tool { status, .. } => Some(status.clone()),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [Unknown, Cancelled, Cancelled, Unknown, Done]);
+}
+
+#[test]
+fn studio_tool_outcomes_survive_reopening_assistant() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    fake.notify("tool/started", json!({"turn_id":"build", "tool_call_id":"check", "tool_name":"studio_bundle_check"}));
+    fake.notify("tool/completed", json!({"turn_id":"build", "tool_call_id":"check", "success":false}));
+    // The serial dispatcher never started the sibling. Only the hydrated
+    // transcript has its synthetic result, without an is_error flag.
+    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    settle(&mut d);
+    let cancelled = "Tool 'studio_open' cancelled due to earlier sibling error in the same batch. Re-issue this call on the next turn if still needed.";
+    fake.s().history = json!([
+        {"role":"tool", "thread_id":"build", "tool_call_id":"check", "tool_name":"studio_bundle_check", "is_error":true, "content":"rejected"},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"open", "tool_name":"studio_open", "content":cancelled},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"edit", "tool_name":"edit_file", "is_error":true, "content":"Found 2 occurrences"},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"read", "tool_name":"read_file", "is_error":false, "content":cancelled},
+        {"role":"tool", "thread_id":"build", "tool_call_id":"other", "tool_name":"read_file", "content":cancelled},
+    ]);
+    d.command(Command::Open);
+    settle(&mut d);
+    let rows: Vec<_> = d.model.items.iter().filter_map(|row| match row {
+        Item::Tool { name, status, .. } => Some((name.as_str(), status.clone())),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [
+        ("studio_bundle_check", Failed), ("studio_open", Cancelled), ("edit_file", Failed),
+        ("read_file", Done), ("read_file", Unknown),
+    ]);
+    assert!(d.model.preview_instance("build").is_none());
+}
+
+#[test]
+fn legacy_tool_history_preserves_completed_studio_calls_in_the_same_turn() {
+    let (mut d, fake) = opened();
+    start_preview(&mut d);
+    for (id, name, success) in [
+        ("a", "read_file", true), ("b", "edit_file", false),
+        ("c", "studio_bundle_check", true), ("d", "studio_open", true),
+    ] {
+        fake.notify("tool/started", json!({"turn_id":"build", "tool_call_id":id, "tool_name":name}));
+        fake.notify("tool/completed", json!({"turn_id":"build", "tool_call_id":id, "success":success}));
+    }
+    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    settle(&mut d);
+    fake.s().history = json!([
+        {"role":"tool", "thread_id":"build", "content":"Expense tracker"},
+        {"role":"tool", "thread_id":"build", "content":"Found 2 occurrences"},
+        {"role":"tool", "thread_id":"build", "content":"checked"},
+        {"role":"tool", "thread_id":"build", "content":"opened"},
+        {"role":"tool", "thread_id":"other", "content":"opened", "tool_name":"studio_open", "tool_call_id":"d"},
+    ]);
+    for _ in 0..2 {
+        d.command(Command::Open);
+        settle(&mut d);
+        let rows: Vec<_> = d.model.items.iter().filter_map(|item| match item {
+            Item::Tool {name, status, ..} => Some((name.as_str(), status.clone())),
+            _ => None,
+        }).collect();
+        use ToolStatus::*;
+        assert_eq!(rows, [
+            ("read_file", Done), ("edit_file", Failed), ("studio_bundle_check", Done),
+            ("studio_open", Done), ("studio_open", Unknown),
+        ]);
+    }
+}
+
+#[test]
+fn legacy_tool_history_matches_call_ids_within_their_turn_only() {
+    let mut m = ChatModel::new();
+    for (turn, id, ok) in [("a","x",false), ("a","y",true), ("b","x",true)] {
+        m.apply("tool/completed", &json!({"turn_id":turn, "tool_name":"edit_file", "tool_call_id":id, "success":ok}));
+    }
+    m.load_history(&json!([
+        {"role":"tool", "thread_id":"a", "tool_call_id":"y", "tool_name":"edit_file"},
+        {"role":"tool", "thread_id":"a", "tool_call_id":"x", "tool_name":"edit_file"},
+        {"role":"tool", "thread_id":"b", "tool_call_id":"x", "tool_name":"edit_file"},
+    ]));
+    let rows: Vec<_> = m.items.iter().filter_map(|item| match item {
+        Item::Tool {status, ..} => Some(status.clone()),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [Done, Failed, Done]);
+}
+
+#[test]
+fn legacy_tool_history_never_promotes_unmatched_or_cancelled_rows() {
+    let mut m = ChatModel::new();
+    let cancelled = "Tool 'studio_open' cancelled due to earlier sibling error in the same batch. Re-issue this call on the next turn if still needed.";
+    for turn in ["one", "two", "three", "four", "five"] {
+        m.apply("tool/completed", &json!({"turn_id":turn, "tool_name":"studio_open", "tool_call_id":turn, "success":true}));
+    }
+    for (id, ok) in [("a", false), ("b", true)] {
+        m.apply("tool/completed", &json!({"turn_id":"mixed", "tool_name":"edit_file", "tool_call_id":id, "success":ok}));
+    }
+    m.apply("tool/started", &json!({"turn_id":"active", "tool_name":"read_file", "tool_call_id":"running"}));
+    m.load_history(&json!([
+        {"role":"tool", "thread_id":"one", "content":cancelled},
+        {"role":"tool", "thread_id":"two", "content":"partial"},
+        {"role":"tool", "thread_id":"two", "content":cancelled},
+        {"role":"tool", "thread_id":"three", "tool_name":"edit_file", "content":"other tool"},
+        {"role":"tool", "thread_id":"four", "tool_call_id":"one", "content":"other call"},
+        {"role":"tool", "thread_id":"five", "is_error":true, "content":"rejected"},
+        {"role":"tool", "content":"no turn"},
+        {"role":"tool", "thread_id":"mixed", "tool_name":"edit_file", "content":"first"},
+        {"role":"tool", "thread_id":"mixed", "tool_name":"edit_file", "content":"second"},
+        {"role":"tool", "thread_id":"active", "tool_call_id":"running", "content":"waiting"},
+    ]));
+    let rows: Vec<_> = m.items.iter().filter_map(|item| match item {
+        Item::Tool {status, ..} => Some(status.clone()),
+        _ => None,
+    }).collect();
+    use ToolStatus::*;
+    assert_eq!(rows, [Cancelled, Unknown, Cancelled, Unknown, Unknown, Failed, Unknown, Unknown, Unknown, Unknown]);
+}
+
+/// Older `session/hydrate` rows carried no tool name, so a reloaded tool row read
 /// "⚙ tool · done" where the live one had said "peer_send_input". It keeps
 /// the name the chat showed for the same turn's call (octos stamps each row
 /// a turn persists with `thread_id` = the turn id), across reloads; a turn
@@ -801,7 +1207,7 @@ fn a_reload_keeps_the_tool_names_the_chat_showed() {
     // A turn the chat followed only in part: one of its two calls.
     m.apply("tool/started", &json!({"turn_id": "t2", "tool_call_id": "c3", "tool_name": "web_fetch"}));
     m.apply("tool/completed", &json!({"turn_id": "t2", "tool_call_id": "c3", "tool_name": "web_fetch", "success": true}));
-    // The rows octos's session/hydrate returns for them: no name, no call id.
+    // Older session/hydrate rows sent neither a name nor a call id.
     let row = |seq: u64, role: &str, content: &str, thread: &str| json!({"seq": seq, "role": role, "content": content, "thread_id": thread, "persisted_at": "2026-10-02T05:56:00Z"});
     let history = json!([
         row(0, "user", "an earlier run's request", "t0"),

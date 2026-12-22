@@ -409,6 +409,8 @@ pub fn tool_line(name: &str, status: &ToolStatus) -> String {
         ToolStatus::Running => format!("{doing}\u{2026}"),
         ToolStatus::Done => done,
         ToolStatus::Failed => failed,
+        ToolStatus::Cancelled => format!("{doing} · cancelled"),
+        ToolStatus::Unknown => format!("{doing} · result unknown"),
     }
 }
 
@@ -1414,7 +1416,8 @@ impl ShellSystemChat {
                     let glyph = match status {
                         ToolStatus::Running => StatusGlyph::Running,
                         ToolStatus::Done => StatusGlyph::Done,
-                        ToolStatus::Failed => StatusGlyph::Failed,
+                        ToolStatus::Failed | ToolStatus::Cancelled => StatusGlyph::Failed,
+                        ToolStatus::Unknown => StatusGlyph::Idle,
                     };
                     self.mac_status_lines(cx, &mut lines, &tool_line(name, status), glyph, lead, width);
                 }
@@ -2792,6 +2795,8 @@ mod tests {
     fn tools_and_approvals_read_as_plain_words() {
         assert_eq!(tool_line("web_search", &ToolStatus::Running), "Searching the web\u{2026}");
         assert_eq!(tool_line("web_search", &ToolStatus::Done), "Searched the web");
+        assert_eq!(tool_line("studio_open", &ToolStatus::Cancelled), "Using a tool · cancelled");
+        assert_eq!(tool_line("web_search", &ToolStatus::Unknown), "Searching the web · result unknown");
         assert_eq!(tool_line("mcp_x_y", &ToolStatus::Done), "Used a tool");
         assert_eq!(tool_line("news.share_story", &ToolStatus::Done), "Used News");
         assert_eq!(tool_line("os.mail.send", &ToolStatus::Failed), "Couldn\u{2019}t use Mail");

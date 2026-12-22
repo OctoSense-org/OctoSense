@@ -9,7 +9,7 @@ pub(crate) use generated::follow_up;
 #[cfg(unix)]
 pub(crate) use generated::refinement_files;
 #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-pub(crate) use generated::{capture_generated, record_contrast};
+pub(crate) use generated::{capture_generated, main_splash_changed, record_contrast};
 
 use super::templates::{
     find_style_variant, find_template, generate_listing, generate_manifest,
