@@ -185,6 +185,10 @@ mod ready {
             seed["main.splash"],
             fs::read(saved.join("main.splash")).unwrap()
         );
+        let main = &seed["main.splash"];
+        assert_eq!(next.main_splash_changed(&turn, main), None, "earlier turn");
+        assert_eq!(next.main_splash_changed(&next.turn, main), Some(false));
+        assert_eq!(next.main_splash_changed(&next.turn, b"View{}"), Some(true));
         assert_eq!(seed["art/icon.png"], vec![0, 1, 255]);
         next.capture(
             root,

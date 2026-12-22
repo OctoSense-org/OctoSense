@@ -40,6 +40,8 @@ pub(super) struct Route {
     project: String,
     app_id: String,
     request: Request,
+    #[cfg(unix)]
+    saved_main_hash: Option<String>,
     can_continue: bool,
     applied: bool,
 }
@@ -163,6 +165,8 @@ pub(super) fn begin(root: &Path, p: &mut StudioProject) -> Result<Route, String>
         project: p.id.clone(),
         app_id: p.app_id.clone(),
         request: req,
+        #[cfg(unix)]
+        saved_main_hash: None,
         can_continue: true,
         applied: false,
     })
@@ -183,12 +187,17 @@ type Files = std::collections::BTreeMap<String, Vec<u8>>;
 // rolled-back workspace must never be the input to the next refinement.
 #[cfg(unix)]
 pub(crate) fn refinement_files(folder: &str) -> Result<Files, String> {
-    let current = CURRENT.lock().unwrap();
+    let mut current = CURRENT.lock().unwrap();
     let route = current
-        .as_ref()
+        .as_mut()
         .filter(|r| r.folder == folder)
         .ok_or(STALE)?;
     route.seed(&projects_root())
+}
+
+#[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+pub(crate) fn main_splash_changed(turn: &str, source: &[u8]) -> Option<bool> {
+    CURRENT.lock().unwrap().as_ref()?.main_splash_changed(turn, source)
 }
 
 impl Route {
@@ -217,15 +226,27 @@ impl Route {
     }
 
     #[cfg(unix)]
-    fn seed(&self, root: &Path) -> Result<Files, String> {
+    fn seed(&mut self, root: &Path) -> Result<Files, String> {
         let p = on_disk(&project_dir(root, &self.project))?;
         if !matches(&p, &self.request) {
             return Err(STALE.into());
         }
         if has_generated(&p) {
-            return files(&checked_source(root, &p)?);
+            let seed = files(&checked_source(root, &p)?)?;
+            // Compare against the exact copy prepared for this request, never
+            // another workspace or a later revision on disk.
+            self.saved_main_hash = seed.get("main.splash").map(|bytes| hash(bytes));
+            return Ok(seed);
         }
         Ok(Files::new())
+    }
+
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    fn main_splash_changed(&self, turn: &str, source: &[u8]) -> Option<bool> {
+        if self.applied || self.turn != turn || self.request.id != turn {
+            return None;
+        }
+        Some(self.saved_main_hash.as_ref()? != &hash(source))
     }
 
     fn follow_up(&mut self, previous: Option<&str>, next: &str) {

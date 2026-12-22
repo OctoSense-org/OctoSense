@@ -197,13 +197,20 @@ pub enum Command {
     SyncTools,
 }
 
+/// Preview tools have the same names across turns but different path schemas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToolSet {
+    names: Vec<String>,
+    preview_folder: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 enum Pending {
     Open,
     History { fallback: bool },
     Turn { turn: String },
     NewConversation,
-    Register { tools: Vec<String> },
+    Register { tools: ToolSet },
     Other(&'static str),
 }
 
@@ -226,7 +233,7 @@ pub struct Driver {
     opened: bool,
     system_host: Box<dyn SystemHost>,
     /// The host tools registered on the system session over this link.
-    registered: Option<Vec<String>>,
+    registered: Option<ToolSet>,
     /// A registration is on its way.
     registering: bool,
     /// Wait for the kernel to acknowledge the restricted preview set before
@@ -234,7 +241,7 @@ pub struct Driver {
     waiting_for_tools: Option<(String, Value)>,
     /// The set the kernel refused on this link: not asked again until the
     /// set changes or the link does.
-    refused: Option<Vec<String>>,
+    refused: Option<ToolSet>,
     /// `peer/tool/result` fields from the relay's answers, for this link.
     outbox: Arc<Mutex<Vec<HostResult>>>,
     waker: Option<std::thread::Thread>,
@@ -284,7 +291,7 @@ impl Driver {
 
     /// The host tools registered on the system session now.
     pub fn registered_tools(&self) -> Option<&[String]> {
-        self.registered.as_deref()
+        self.registered.as_ref().map(|tools| tools.names.as_slice())
     }
 
     /// Register the granted host tools on this link when they differ from
@@ -293,26 +300,30 @@ impl Driver {
         if !self.opened || self.registering || self.link.is_none() {
             return;
         }
-        let decls = if self.model.active_preview().is_some() {
-            crate::host_tools::studio::preview_declarations()
+        let preview_folder = self.model.active_preview_folder();
+        let decls = if let Some(folder) = preview_folder {
+            crate::host_tools::studio::preview_declarations(folder)
         } else {
             self.system_host.declarations()
         };
-        let names: Vec<String> = decls.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
-        if self.refused.as_ref() == Some(&names) {
+        let tools = ToolSet {
+            names: decls.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect(),
+            preview_folder: preview_folder.map(str::to_owned),
+        };
+        if self.refused.as_ref() == Some(&tools) {
             return;
         }
         match &self.registered {
-            Some(held) if *held == names => return,
+            Some(held) if *held == tools => return,
             // Nothing registered and nothing to register.
-            None if names.is_empty() => return,
+            None if tools.names.is_empty() => return,
             _ => {}
         }
         self.registering = true;
         // `generic_tools` omitted: the system agent keeps its kernel tools.
         // No `host_token`: this is the host's own connection (octos#2657).
         let params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE, "tools": decls});
-        if !self.request(host_tools::REGISTER, params, Pending::Register { tools: names }) {
+        if !self.request(host_tools::REGISTER, params, Pending::Register { tools }) {
             self.registering = false;
         }
     }
@@ -322,7 +333,9 @@ impl Driver {
         let Some((turn, params)) = self.waiting_for_tools.take() else { return };
         if self.model.phase().running_turn() != Some(turn.as_str()) { return; }
         let preview_set = self.registered_tools().is_some_and(|names| names == crate::host_tools::studio::PREVIEW_TOOLS);
-        if preview_set != self.model.active_preview().is_some() {
+        let registered_folder = self.registered.as_ref().and_then(|tools| tools.preview_folder.as_deref());
+        let folder = self.model.active_preview_folder();
+        if preview_set != folder.is_some() || registered_folder != folder {
             self.model.start_rejected(&turn, "The assistant could not switch tools. Try again.");
             self.sync_tools();
             return;
@@ -821,7 +834,7 @@ impl Driver {
                     Some(why) => {
                         // A refusal does not prove the previous set was withdrawn.
                         self.refused = Some(tools.clone());
-                        self.model.notice(format!("The assistant could not be offered its granted tools ({}): {why}", tools.join(", ")));
+                        self.model.notice(format!("The assistant could not be offered its granted tools ({}): {why}", tools.names.join(", ")));
                     }
                 }
                 // The grant may have changed meanwhile.

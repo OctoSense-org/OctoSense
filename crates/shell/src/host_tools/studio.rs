@@ -221,8 +221,27 @@ pub(super) fn authorized(app: &str, tag: &crate::dev_mode::DevTag) -> bool {
     crate::dev_mode::tag_valid(tag) && crate::dev_mode::grants_all(app)
 }
 
-pub(crate) fn preview_declarations() -> Vec<Value> {
-    PREVIEW_TOOLS.iter().map(|name| app_declaration(SYSTEM, name)).collect()
+/// Keep the current assignment visible even when earlier builds of this app
+/// are in the conversation. The host independently enforces the folder.
+pub(crate) fn preview_declarations(folder: &str) -> Vec<Value> {
+    PREVIEW_TOOLS.iter().map(|&name| {
+        let mut tool = app_declaration(SYSTEM, name);
+        if matches!(name, "studio.bundle_check" | "studio.open") {
+            let task = if name == "studio.open" {
+                "Open this disposable preview after its bundle check passes. Inspect the returned instance before input."
+            } else {
+                tool["description"].as_str().unwrap()
+            };
+            tool["description"] = json!(format!(
+                "{task} Work on {folder}/manifest.json and {folder}/main.splash. Ignore paths and diagnostics from prior builds."
+            ));
+            tool["input_schema"]["properties"] = json!({
+                "bundle_path": {"type":"string", "enum":[folder]}
+            });
+            tool["input_schema"]["required"] = json!(["bundle_path"]);
+        }
+        tool
+    }).collect()
 }
 
 #[derive(Default)]
