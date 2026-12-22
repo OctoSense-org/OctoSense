@@ -558,7 +558,9 @@ impl Driver {
                                 return;
                             }
                             Ok(PreviewSource::New) =>
-                                "Create a new app here using the app-studio skill and its template.",
+                                "This new app starts in an empty folder. Use the app-studio template as a reference. \
+                                 Create manifest.json and main.splash here with write_file before reading or editing them. \
+                                 If an initial read returns File not found, create the missing file in this same folder.",
                             Ok(PreviewSource::Saved) =>
                                 "Studio copied the saved revision of this same app into this folder. \
                                  Read both files here first. Use the app-studio skill to edit the copy in place, \
