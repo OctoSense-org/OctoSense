@@ -362,6 +362,25 @@ fn studio_preview_uses_a_temporary_tool_set_on_a_cold_connection() {
 
 #[test]
 #[cfg(all(unix, dev_mode, any(feature = "app-hub", native_mobile)))]
+fn studio_preview_registers_validation_in_the_same_serial_phase_as_file_writes() {
+    let (mut d, fake, _) = driver_with(Grants::default());
+    start_preview(&mut d);
+    let registrations = fake.sent("peer/tools/register");
+    let tools = registrations.iter().find_map(|params| {
+        params["tools"].as_array().filter(|tools| tools.iter().any(|t| t["name"] == "studio.bundle_check"))
+    }).expect("preview registration");
+    let check = tools.iter().find(|t| t["name"] == "studio.bundle_check").unwrap();
+    // The kernel runs reads first, even if both writes precede the check.
+    assert_eq!(check["risk"], "act");
+    assert_eq!(check["background"], false);
+    assert_eq!(check["shareable"], false);
+    assert!(tools.iter().any(|t| t["name"] == "studio.inspect" && t["risk"] == "read"));
+    let ordinary = crate::host_tools::studio::declarations("system");
+    assert!(ordinary.iter().any(|t| t["name"] == "studio.bundle_check" && t["risk"] == "read"));
+}
+
+#[test]
+#[cfg(all(unix, dev_mode, any(feature = "app-hub", native_mobile)))]
 fn studio_preview_never_sends_the_idea_if_registration_fails() {
     let (mut d, fake) = opened();
     d.command(Command::SendNoted {

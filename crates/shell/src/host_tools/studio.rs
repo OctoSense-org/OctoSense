@@ -222,7 +222,16 @@ pub(super) fn authorized(app: &str, tag: &crate::dev_mode::DevTag) -> bool {
 }
 
 pub(crate) fn preview_declarations() -> Vec<Value> {
-    PREVIEW_TOOLS.iter().map(|name| app_declaration(SYSTEM, name)).collect()
+    PREVIEW_TOOLS.iter().map(|name| {
+        let mut tool = app_declaration(SYSTEM, name);
+        // Octos schedules reads before writes in a mixed batch. Stage the
+        // preview in the same serial phase as write_file and edit_file so
+        // validation sees preceding changes, including a repair and recheck.
+        if *name == "studio.bundle_check" {
+            tool["risk"] = json!("act");
+        }
+        tool
+    }).collect()
 }
 
 #[derive(Default)]

@@ -268,7 +268,7 @@ flowchart LR
 
 开发者模式覆盖当前调用方时，App Studio 会向已有的系统或应用 Agent 提供 Shell 所有的工具。[工具声明与执行器](../crates/shell/src/host_tools/studio.rs)沿用宿主工具的 relay、审计与取消路径。系统调用使用 `session/open` 确认的 workspace；应用调用使用 broker 确认的 peer workspace，人类对话进一步限定到自己的 `contexts/<id>/`。工具参数不能替换调用身份，也不能选择任意输出目录。
 
-项目构建从 [dispatch_ai_refinement](../crates/shell/src/studio_app/store.rs) 开始。通过版本、模型和会话检查后，`queue_studio_preview` 为本地轮次分配新目录。驱动等待内核注册五个宿主工具后再发送创意。中继和执行器将 `studio.bundle_check` 和 `studio.open` 限定在该目录及指定应用 ID 下。`studio.inspect`、`studio.input` 和 `studio.close` 只能操作本轮已就绪的预览实例。构建结束或中断后，自动操作权限失效，并恢复普通对话的工具列表。构建不会开启开发者模式。内核文件工具保留原有工作区和权限。
+项目构建从 [dispatch_ai_refinement](../crates/shell/src/studio_app/store.rs) 开始。通过版本、模型和会话检查后，`queue_studio_preview` 为本地轮次分配新目录。驱动等待内核注册五个宿主工具后再发送创意。本轮将 `studio.bundle_check` 声明为操作，以便内核按顺序执行文件写入、编辑和校验。混合批次中的读取会先于所有写入执行。独立校验仍声明为读取。中继和执行器将 `studio.bundle_check` 和 `studio.open` 限定在该目录及指定应用 ID 下。`studio.inspect`、`studio.input` 和 `studio.close` 只能操作本轮已就绪的预览实例。构建结束或中断后，自动操作权限失效，并恢复普通对话的工具列表。构建不会开启开发者模式。内核文件工具保留原有工作区和权限。
 
 每次明确发起构建时，Studio 都会创建新目录。宿主会告知 Assistant 本轮使用的目录，以及其中是否已复制了保存的版本。修改已有应用时，从这些文件开始，避免复用已放弃的改动。应用发出就绪信号后，[宿主](../crates/shell/src/host_tools/studio_bundles.rs)检查本地系统会话的轮次、目录、应用 ID 和草稿标识，将通过准入的应用包复制到[项目审阅区](../crates/shell/src/studio_app/store/generated.rs)。另行授予开发者权限后，紧接着的用户追问也可以在同一目录、同一应用 ID 下提出新版本。单独的聊天回复不会改变项目。
 
