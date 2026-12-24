@@ -4,7 +4,7 @@
     "base_revision": "d653bc4493619ab979ccff165cf48c0c63b77d19",
     "patch": "tools/runtime-patches/makepad-settings.patch",
     "sha256": "3a79cddddc89dc4d064a9f0bdd17dc8111dcab9c796a334d95f61ecb9d5011aa",
-    "tree": "3906942eaf9122c8ae862847c4899ced94329cb4",
+    "tree": "ed974d8c4a0950f887ea455fca9b2666062319ee",
     "product_fixes": [
       "Settings integration: Android IME synchronization, accessibility and reduced motion, GLES program-cache validation, obscured-gesture cancellation and scroll-position observation.",
       "Contained-app isolation and secret-input restrictions come from the pinned upstream runtime; the Settings overlay preserves those gates.",
@@ -72,7 +72,8 @@
       "OpenHarmony performance: 120Hz XComponent/NativeVSync expected frame rate + DVSync pacing, HarmonyOS KernelEnhanceKit QoS thread boost, touch-move coalescing, post-paint VM GC, PerfMonitor channels, and TBDR depth/stencil glInvalidateFramebuffer.",
       "OpenHarmony/Android GLES texture readback: resolve core eglGetCurrentContext from libEGL before falling back to eglGetProcAddress, matching poll_texture_fences.",
       "OpenHarmony microphone capture: implement CxMediaApi audio input via dynamic libohaudio.so (OH_AudioCapturer) with API 20+ and API 10 callback support.",
-      "Redraw the owning list when layout clamps its scroll position after content shrinks."
+      "Redraw the owning list when layout clamps its scroll position after content shrinks.",
+      "OpenHarmony embedded WebView (SystemBrowser): bridge CxOsOp::*SystemBrowser to ArkWeb <Web> overlays with BrowserPolicy validation, enableWebAVSession(false) to avoid OH7 AVSession pause loops, and guard WebReader's visibility watchdog against hiding before a draw cycle runs."
     ],
     "stacked": [
       {
@@ -310,6 +311,10 @@
       {
         "patch": "tools/runtime-patches/makepad-scroll-clamp-redraw.patch",
         "sha256": "42c723f32f3f3b5357f3f9211d21ff73de2ea2cecaa3dce2b7985937f7445f56"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-system-browser.patch",
+        "sha256": "60dd66273bcee436aed1b7b247cc66b26a4012588ee49fe50bef2f128bd78cb2"
       }
     ]
   }

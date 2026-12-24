@@ -1,0 +1,1012 @@
+diff --git a/platform/src/os/linux/open_harmony/oh_callbacks.rs b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+index 8949905c6..08d16801f 100644
+--- a/platform/src/os/linux/open_harmony/oh_callbacks.rs
++++ b/platform/src/os/linux/open_harmony/oh_callbacks.rs
+@@ -233,6 +233,124 @@ pub fn handle_capture_saved(path: String, ok: bool, uri: String) -> napi_ohos::R
+     Ok(())
+ }
+ 
++/// JSON-encoded SystemBrowser commands waiting for ArkTS to apply to its `<Web>` overlays.
++static SYSTEM_BROWSER_CMDS: Mutex<std::collections::VecDeque<String>> =
++    Mutex::new(std::collections::VecDeque::new());
++
++pub(crate) fn json_escape(s: &str) -> String {
++    let mut out = String::with_capacity(s.len() + 2);
++    out.push('"');
++    for ch in s.chars() {
++        match ch {
++            '"' => out.push_str(r#"\""#),
++            '\\' => out.push_str(r#"\\"#),
++            '\n' => out.push_str(r#"\n"#),
++            '\r' => out.push_str(r#"\r"#),
++            '\t' => out.push_str(r#"\t"#),
++            '\u{08}' => out.push_str(r#"\b"#),
++            '\u{0C}' => out.push_str(r#"\f"#),
++            '\u{2028}' => out.push_str(r#"\u2028"#),
++            '\u{2029}' => out.push_str(r#"\u2029"#),
++            c if (c as u32) < 0x20 => {
++                use std::fmt::Write;
++                let _ = write!(out, "\\u{:04x}", c as u32);
++            }
++            c => out.push(c),
++        }
++    }
++    out.push('"');
++    out
++}
++
++pub(crate) fn queue_system_browser_cmd(cmd_json: String) {
++    if let Ok(mut q) = SYSTEM_BROWSER_CMDS.lock() {
++        q.push_back(cmd_json);
++    }
++}
++
++/// ArkTS drains all queued SystemBrowser commands in one JSON array.
++#[napi]
++pub fn take_system_browser_commands() -> napi_ohos::Result<String> {
++    let items: Vec<String> = SYSTEM_BROWSER_CMDS
++        .lock()
++        .map(|mut q| q.drain(..).collect())
++        .unwrap_or_default();
++    if items.is_empty() {
++        return Ok(String::new());
++    }
++    Ok(format!("[{}]", items.join(",")))
++}
++
++#[napi]
++pub fn handle_system_browser_navigation(
++    browser_id: String,
++    url: String,
++    title: String,
++    loading: bool,
++    error: String,
++) -> napi_ohos::Result<()> {
++    if let Ok(browser_id) = browser_id.parse::<u64>() {
++        send_from_ohos_message(FromOhosMessage::SystemBrowserNavigation {
++            browser_id,
++            url,
++            title,
++            loading,
++            error: (!error.is_empty()).then_some(error),
++        });
++    }
++    Ok(())
++}
++
++#[napi]
++pub fn handle_system_browser_page_error(
++    browser_id: String,
++    code: i32,
++    description: String,
++    url: String,
++) -> napi_ohos::Result<()> {
++    if let Ok(browser_id) = browser_id.parse::<u64>() {
++        send_from_ohos_message(FromOhosMessage::SystemBrowserPageError {
++            browser_id,
++            code,
++            description,
++            url,
++        });
++    }
++    Ok(())
++}
++
++#[napi]
++pub fn handle_system_browser_policy_blocked(
++    browser_id: String,
++    description: String,
++) -> napi_ohos::Result<()> {
++    if let Ok(browser_id) = browser_id.parse::<u64>() {
++        send_from_ohos_message(FromOhosMessage::SystemBrowserPolicyBlocked {
++            browser_id,
++            description,
++        });
++    }
++    Ok(())
++}
++
++#[napi]
++pub fn handle_system_browser_invoke(
++    browser_id: String,
++    call_id: f64,
++    tool: String,
++    args: String,
++) -> napi_ohos::Result<()> {
++    if let Ok(browser_id) = browser_id.parse::<u64>() {
++        send_from_ohos_message(FromOhosMessage::SystemBrowserInvoke {
++            browser_id,
++            call_id: call_id as i64,
++            tool,
++            args,
++        });
++    }
++    Ok(())
++}
++
+ #[napi]
+ pub fn handle_avoid_area(top: f64, right: f64, bottom: f64, left: f64) -> napi_ohos::Result<()> {
+     send_from_ohos_message(FromOhosMessage::AvoidArea {
+@@ -581,5 +699,32 @@ pub enum FromOhosMessage {
+         bottom: f64,
+         left: f64,
+     },
++    /// ArkWeb main-frame navigation begin/end callback.
++    SystemBrowserNavigation {
++        browser_id: u64,
++        url: String,
++        title: String,
++        loading: bool,
++        error: Option<String>,
++    },
++    /// ArkWeb main-frame load or renderer error.
++    SystemBrowserPageError {
++        browser_id: u64,
++        code: i32,
++        description: String,
++        url: String,
++    },
++    /// ArkWeb blocked a navigation under the app's policy.
++    SystemBrowserPolicyBlocked {
++        browser_id: u64,
++        description: String,
++    },
++    /// A WebCard's `octos_native.invoke(callId, tool, args)` JS bridge call.
++    SystemBrowserInvoke {
++        browser_id: u64,
++        call_id: i64,
++        tool: String,
++        args: String,
++    },
+ }
+ //TODO DIP
+diff --git a/platform/src/os/linux/open_harmony/open_harmony.rs b/platform/src/os/linux/open_harmony/open_harmony.rs
+index 0a7171a8d..530b95c88 100644
+--- a/platform/src/os/linux/open_harmony/open_harmony.rs
++++ b/platform/src/os/linux/open_harmony/open_harmony.rs
+@@ -154,6 +154,7 @@ fn main_loop(&mut self, from_ohos_rx: mpsc::Receiver<FromOhosMessage>) {
+                         super::oh_callbacks::request_vsync();
+                     }
+                     self.handle_drawing();
++                    self.handle_platform_ops();
+                 }
+                 Ok(FromOhosMessage::Wake) => {
+                     self.handle_all_pending_messages(&from_ohos_rx, None);
+@@ -167,6 +168,7 @@ fn main_loop(&mut self, from_ohos_rx: mpsc::Receiver<FromOhosMessage>) {
+                             super::oh_callbacks::request_vsync();
+                         }
+                         self.handle_drawing();
++                        self.handle_platform_ops();
+                     }
+                 }
+                 Err(mpsc::RecvTimeoutError::Timeout) => {
+@@ -457,6 +459,56 @@ fn handle_message(&mut self, msg: FromOhosMessage) {
+                     self.ohos_publish_safe_area();
+                 }
+             }
++            FromOhosMessage::SystemBrowserNavigation {
++                browser_id,
++                url,
++                title,
++                loading,
++                error,
++            } => {
++                Cx::post_action(crate::event::NativeSystemBrowserNavigation {
++                    browser_id,
++                    url,
++                    title,
++                    loading,
++                    error,
++                });
++            }
++            FromOhosMessage::SystemBrowserPageError {
++                browser_id,
++                code,
++                description,
++                url,
++            } => {
++                Cx::post_action(crate::event::NativeSystemBrowserPageError {
++                    browser_id,
++                    code,
++                    description,
++                    url,
++                });
++            }
++            FromOhosMessage::SystemBrowserPolicyBlocked {
++                browser_id,
++                description,
++            } => {
++                Cx::post_action(crate::event::NativeSystemBrowserPolicyBlocked {
++                    browser_id,
++                    description,
++                });
++            }
++            FromOhosMessage::SystemBrowserInvoke {
++                browser_id,
++                call_id,
++                tool,
++                args,
++            } => {
++                Cx::post_action(crate::event::NativeSystemBrowserInvoke {
++                    browser_id,
++                    call_id,
++                    tool,
++                    args,
++                });
++            }
+             FromOhosMessage::Touch(mut touches, trusted) => {
+                 let time = touches[0].time;
+                 let window = &mut self.windows[CxWindowPool::id_zero()];
+@@ -874,6 +926,7 @@ pub(crate) fn handle_repaint(&mut self) {
+ 
+     fn handle_platform_ops(&mut self) -> EventFlow {
+         let mut created_geom_changes: Vec<WindowGeomChangeEvent> = Vec::new();
++        let mut flush_system_browsers = false;
+         while let Some(op) = self.platform_ops.pop_front() {
+             //crate::log!("============ handle_platform_ops");
+             match op {
+@@ -1043,11 +1096,164 @@ fn handle_platform_ops(&mut self) -> EventFlow {
+                 CxOsOp::AttachCameraNativePreview { .. }
+                 | CxOsOp::UpdateCameraNativePreview { .. }
+                 | CxOsOp::DetachCameraNativePreview { .. } => {}
++                CxOsOp::SpawnSystemBrowser {
++                    browser_id,
++                    url,
++                    navigable,
++                } => {
++                    let target = if url.is_empty() { "about:blank" } else { url.as_str() };
++                    match crate::system_browser::BrowserPolicy::reader(target, navigable) {
++                        Ok(_) => {
++                            self.os.system_browser_rects.remove(&browser_id);
++                            queue_system_browser_cmd(format!(
++                                r#"{{"op":"spawn","id":"{}","url":{},"navigable":{}}}"#,
++                                browser_id.0,
++                                json_escape(target),
++                                navigable
++                            ));
++                            flush_system_browsers = true;
++                        }
++                        Err(reason) => {
++                            crate::error!("ohos: SpawnSystemBrowser rejected: {reason}");
++                            Cx::post_action(crate::event::NativeSystemBrowserPageError {
++                                browser_id: browser_id.0,
++                                code: -1,
++                                description: reason.to_string(),
++                                url,
++                            });
++                        }
++                    }
++                }
++                CxOsOp::SpawnAuthBrowser { browser_id, .. } => {
++                    crate::error!("ohos: embedded auth browser is not supported on OpenHarmony");
++                    Cx::post_action(crate::event::NativeAuthBrowserEvent {
++                        browser_id: browser_id.0,
++                        kind: "error".into(),
++                        url: String::new(),
++                    });
++                }
++                CxOsOp::UpdateSystemBrowser {
++                    browser_id,
++                    area,
++                    visible,
++                } => {
++                    let rect = area.clipped_rect(self);
++                    let rect = self.windows[CxWindowPool::id_zero()]
++                        .layout_rect_to_physical_pixels(rect);
++                    let left = rect.pos.x.round() as i32;
++                    let top = rect.pos.y.round() as i32;
++                    let right = (rect.pos.x + rect.size.x).round() as i32;
++                    let bottom = (rect.pos.y + rect.size.y).round() as i32;
++                    let state = (left, top, right, bottom, visible);
++                    if self.os.system_browser_rects.get(&browser_id) != Some(&state) {
++                        self.os.system_browser_rects.insert(browser_id, state);
++                        queue_system_browser_cmd(format!(
++                            r#"{{"op":"update","id":"{}","left":{},"top":{},"right":{},"bottom":{},"visible":{}}}"#,
++                            browser_id.0, left, top, right, bottom, visible
++                        ));
++                        flush_system_browsers = true;
++                    }
++                }
++                CxOsOp::DetachSystemBrowser { browser_id } => {
++                    self.os.system_browser_rects.remove(&browser_id);
++                    queue_system_browser_cmd(format!(
++                        r#"{{"op":"detach","id":"{}"}}"#,
++                        browser_id.0
++                    ));
++                    flush_system_browsers = true;
++                }
++                CxOsOp::CloseSystemBrowser { browser_id } => {
++                    self.os.system_browser_rects.remove(&browser_id);
++                    queue_system_browser_cmd(format!(
++                        r#"{{"op":"close","id":"{}"}}"#,
++                        browser_id.0
++                    ));
++                    flush_system_browsers = true;
++                }
++                CxOsOp::SetSystemBrowserUrl {
++                    browser_id,
++                    url,
++                    replace,
++                } => match crate::system_browser::BrowserPolicy::reader(&url, true) {
++                    Ok(_) => {
++                        queue_system_browser_cmd(format!(
++                            r#"{{"op":"set_url","id":"{}","url":{},"replace":{}}}"#,
++                            browser_id.0,
++                            json_escape(&url),
++                            replace
++                        ));
++                        flush_system_browsers = true;
++                    }
++                    Err(reason) => {
++                        crate::error!("ohos: SetSystemBrowserUrl rejected: {reason}");
++                        Cx::post_action(crate::event::NativeSystemBrowserPageError {
++                            browser_id: browser_id.0,
++                            code: -1,
++                            description: reason.to_string(),
++                            url,
++                        });
++                    }
++                },
++                CxOsOp::SetSystemBrowserHtml {
++                    browser_id,
++                    html,
++                    base_url,
++                } => {
++                    let base = if base_url.is_empty() {
++                        "https://octos-one.app/"
++                    } else {
++                        base_url.as_str()
++                    };
++                    match crate::system_browser::BrowserPolicy::reader(base, true) {
++                        Ok(_) => {
++                            queue_system_browser_cmd(format!(
++                                r#"{{"op":"set_html","id":"{}","html":{},"base_url":{}}}"#,
++                                browser_id.0,
++                                json_escape(&html),
++                                json_escape(base)
++                            ));
++                            flush_system_browsers = true;
++                        }
++                        Err(reason) => {
++                            crate::error!("ohos: SetSystemBrowserHtml rejected: {reason}");
++                            Cx::post_action(crate::event::NativeSystemBrowserPageError {
++                                browser_id: browser_id.0,
++                                code: -1,
++                                description: reason.to_string(),
++                                url: base_url,
++                            });
++                        }
++                    }
++                }
++                CxOsOp::EvalSystemBrowserJs { browser_id, js } => {
++                    queue_system_browser_cmd(format!(
++                        r#"{{"op":"eval_js","id":"{}","js":{}}}"#,
++                        browser_id.0,
++                        json_escape(&js)
++                    ));
++                    flush_system_browsers = true;
++                }
++                CxOsOp::SystemBrowserHistoryGo { browser_id, delta } => {
++                    queue_system_browser_cmd(format!(
++                        r#"{{"op":"history_go","id":"{}","delta":{}}}"#,
++                        browser_id.0, delta
++                    ));
++                    flush_system_browsers = true;
++                }
+                 e => {
+                     crate::error!("Not implemented on this platform: CxOsOp::{:?}", e);
+                 }
+             }
+         }
++        if flush_system_browsers {
++            if let Some(arkts) = self.os.arkts_obj.as_mut() {
++                let _ = arkts.call_js_function(
++                    "flushSystemBrowserCommands",
++                    0,
++                    std::ptr::null_mut(),
++                );
++            }
++        }
+         for ev in created_geom_changes {
+             self.call_event_handler(&Event::WindowGeomChange(ev));
+         }
+@@ -1100,6 +1306,9 @@ pub struct CxOs {
+     pub(crate) pending_permissions: Vec<(Permission, i32)>,
+     /// System bar avoid areas in physical pixels (the window is edge to edge).
+     pub(crate) native_safe_area_insets: SafeAreaInsets,
++    /// Last physical-pixel rect & visibility pushed per SystemBrowser overlay,
++    /// so unchanged frames do not round-trip to the ArkTS UI thread.
++    pub(crate) system_browser_rects: std::collections::HashMap<LiveId, (i32, i32, i32, i32, bool)>,
+     pub(crate) start_time: Instant,
+     pub(crate) perf_swap_us: u64,
+     pub(crate) display: Option<CxOhosDisplay>,
+@@ -1291,6 +1500,7 @@ fn default() -> Self {
+             timers: Default::default(),
+             pending_permissions: Vec::new(),
+             native_safe_area_insets: SafeAreaInsets::default(),
++            system_browser_rects: std::collections::HashMap::new(),
+             raw_file: None,
+             arkts_obj: None,
+             last_ime_config: None,
+@@ -1409,6 +1619,10 @@ fn ohos_message_name(message: &FromOhosMessage) -> &'static str {
+         FromOhosMessage::PermissionResult { .. } => "PermissionResult",
+         FromOhosMessage::CaptureSaved { .. } => "CaptureSaved",
+         FromOhosMessage::AvoidArea { .. } => "AvoidArea",
++        FromOhosMessage::SystemBrowserNavigation { .. } => "SystemBrowserNavigation",
++        FromOhosMessage::SystemBrowserPageError { .. } => "SystemBrowserPageError",
++        FromOhosMessage::SystemBrowserPolicyBlocked { .. } => "SystemBrowserPolicyBlocked",
++        FromOhosMessage::SystemBrowserInvoke { .. } => "SystemBrowserInvoke",
+     }
+ }
+ 
+@@ -1428,4 +1642,10 @@ fn flat_pairs_come_out_in_order_with_escapes() {
+         );
+         assert!(super::flat_json_string_pairs("{}").is_empty());
+     }
++
++    #[test]
++    fn system_browser_json_escape_handles_quotes_newlines_and_controls() {
++        let escaped = super::json_escape("a\"b\\c\nd\re\tf\u{0007}\u{2028}");
++        assert_eq!(escaped, r#""a\"b\\c\nd\re\tf\u0007\u2028""#);
++    }
+ }
+diff --git a/tools/open_harmony/deveco/entry/src/main/cpp/types/libentry/Index.d.ts b/tools/open_harmony/deveco/entry/src/main/cpp/types/libentry/Index.d.ts
+index acc79305a..aae42b3b8 100644
+--- a/tools/open_harmony/deveco/entry/src/main/cpp/types/libentry/Index.d.ts
++++ b/tools/open_harmony/deveco/entry/src/main/cpp/types/libentry/Index.d.ts
+@@ -3,3 +3,8 @@ export const handleInsertTextEvent: (text:String) => void;
+ export const handleDeleteLeftEvent: (length: number) => void
+ export const handleKeyboardStatus: (isOpen:boolean, keyboardHeight:number) => void;
+ export const handleLocation: (lat: number, lon: number, accuracy: number) => void;
++export const takeSystemBrowserCommands: () => string;
++export const handleSystemBrowserNavigation: (browserId: string, url: string, title: string, loading: boolean, error: string) => void;
++export const handleSystemBrowserPageError: (browserId: string, code: number, description: string, url: string) => void;
++export const handleSystemBrowserPolicyBlocked: (browserId: string, description: string) => void;
++export const handleSystemBrowserInvoke: (browserId: string, callId: number, tool: string, args: string) => void;
+diff --git a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+index 77854c9d6..e42a22c1a 100644
+--- a/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
++++ b/tools/open_harmony/deveco/entry/src/main/ets/makepad/makepad.ets
+@@ -24,6 +24,28 @@ export interface MakepadXComponentInterface{
+   handleAvoidArea(top: number, right: number, bottom: number, left: number): void;
+   takeCaptureToSave(): string;
+   handleCaptureSaved(path: string, ok: boolean, uri: string): void;
++  takeSystemBrowserCommands(): string;
++  handleSystemBrowserNavigation(browserId: string, url: string, title: string, loading: boolean, error: string): void;
++  handleSystemBrowserPageError(browserId: string, code: number, description: string, url: string): void;
++  handleSystemBrowserPolicyBlocked(browserId: string, description: string): void;
++  handleSystemBrowserInvoke(browserId: string, callId: number, tool: string, args: string): void;
++}
++
++export interface SystemBrowserCommand {
++  op: string;
++  id: string;
++  url?: string;
++  html?: string;
++  base_url?: string;
++  js?: string;
++  navigable?: boolean;
++  replace?: boolean;
++  left?: number;
++  top?: number;
++  right?: number;
++  bottom?: number;
++  visible?: boolean;
++  delta?: number;
+ }
+ 
+ 
+@@ -339,6 +361,41 @@ export class ArkGlue{
+     })
+   }
+ 
++  private systemBrowserHandler: ((cmds: Array<SystemBrowserCommand>) => void) | undefined = undefined;
++  private pendingSystemBrowserCommands: Array<SystemBrowserCommand> = [];
++
++  setSystemBrowserHandler(handler: ((cmds: Array<SystemBrowserCommand>) => void) | undefined): void {
++    this.systemBrowserHandler = handler;
++    if (handler !== undefined && this.pendingSystemBrowserCommands.length > 0) {
++      const batch = this.pendingSystemBrowserCommands;
++      this.pendingSystemBrowserCommands = [];
++      handler(batch);
++    }
++  }
++
++  // Called from Rust via CxOsOp::*SystemBrowser without JS arguments.
++  flushSystemBrowserCommands(): void {
++    const raw = this.xComponentContext?.takeSystemBrowserCommands() ?? '';
++    if (raw.length === 0) {
++      return;
++    }
++    try {
++      const parsed = JSON.parse(raw) as Array<SystemBrowserCommand>;
++      if (!Array.isArray(parsed) || parsed.length === 0) {
++        return;
++      }
++      if (this.systemBrowserHandler !== undefined) {
++        this.systemBrowserHandler(parsed);
++      } else {
++        for (const cmd of parsed) {
++          this.pendingSystemBrowserCommands.push(cmd);
++        }
++      }
++    } catch (err) {
++      console.error('MakepadWeb failed to parse commands: ' + JSON.stringify(err));
++    }
++  }
++
+ }
+ 
+ export interface XComponentAttrs {
+diff --git a/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets b/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
+index 6fbc94c1a..164b7f220 100644
+--- a/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
++++ b/tools/open_harmony/deveco/entry/src/main/ets/pages/Index.ets
+@@ -1,6 +1,235 @@
+-import {ArkGlue, MakepadXComponentInterface, XComponentAttrs} from '../makepad/makepad';
++import {ArkGlue, MakepadXComponentInterface, SystemBrowserCommand, XComponentAttrs} from '../makepad/makepad';
+ 
+ import inputDevice from '@ohos.multimodalInput.inputDevice';
++import { webview } from '@kit.ArkWeb';
++
++function stripUrlFragment(url: string): string {
++  const hash = url.indexOf('#');
++  return hash >= 0 ? url.slice(0, hash) : url;
++}
++
++function isAllowedWebScheme(url: string): boolean {
++  const lower = url.toLowerCase();
++  return lower.startsWith('https://') || lower.startsWith('http://') || lower === 'about:blank';
++}
++
++function isSameDocument(expected: string, actual: string): boolean {
++  if (expected.length === 0) {
++    return false;
++  }
++  const a = stripUrlFragment(expected).replace(/\/$/, '');
++  const b = stripUrlFragment(actual).replace(/\/$/, '');
++  return a === b;
++}
++
++class OctosNativeBridge {
++  private browserId: string;
++
++  constructor(browserId: string) {
++    this.browserId = browserId;
++  }
++
++  invoke(callId: number, tool: string, args: string): void {
++    ArkGlue.getInstance().xComponentContext?.handleSystemBrowserInvoke(
++      this.browserId, callId, tool, args);
++  }
++}
++
++@Observed
++class SystemBrowserState {
++  id: string;
++  controller: webview.WebviewController = new webview.WebviewController();
++  initialUrl: string;
++  allowedUrl: string;
++  navigable: boolean;
++  left: number = 0;
++  top: number = 0;
++  right: number = 1;
++  bottom: number = 1;
++  visible: boolean = false;
++  fullscreen: boolean = false;
++  fullscreenHandler: FullScreenExitHandler | undefined = undefined;
++  private attached: boolean = false;
++  private bridgeRegistered: boolean = false;
++  private pendingOps: Array<SystemBrowserCommand> = [];
++
++  constructor(id: string, url: string, navigable: boolean) {
++    this.id = id;
++    this.initialUrl = url.length > 0 ? url : 'about:blank';
++    this.allowedUrl = this.initialUrl;
++    this.navigable = navigable;
++  }
++
++  enqueueOrRun(cmd: SystemBrowserCommand): void {
++    if (!this.attached) {
++      this.pendingOps.push(cmd);
++      return;
++    }
++    this.runCommand(cmd);
++  }
++
++  onAttached(): void {
++    this.attached = true;
++    const ops = this.pendingOps;
++    this.pendingOps = [];
++    for (const cmd of ops) {
++      this.runCommand(cmd);
++    }
++  }
++
++  private ensureBridge(): void {
++    if (this.bridgeRegistered) {
++      return;
++    }
++    this.bridgeRegistered = true;
++    try {
++      const bridge = new OctosNativeBridge(this.id);
++      this.controller.registerJavaScriptProxy(bridge, 'octos_native', ['invoke']);
++    } catch (err) {
++      console.error('MakepadWeb registerJavaScriptProxy failed: ' + JSON.stringify(err));
++    }
++  }
++
++  private runCommand(cmd: SystemBrowserCommand): void {
++    try {
++      if (cmd.op === 'set_url') {
++        const url = cmd.url ?? '';
++        if (url.length > 0) {
++          this.allowedUrl = url;
++          this.controller.loadUrl(url);
++        }
++      } else if (cmd.op === 'set_html') {
++        const html = cmd.html ?? '';
++        const base = (cmd.base_url !== undefined && cmd.base_url.length > 0)
++          ? cmd.base_url : 'https://octos-one.app/';
++        this.ensureBridge();
++        this.allowedUrl = base;
++        this.controller.loadData(html, 'text/html', 'UTF-8', base, base);
++      } else if (cmd.op === 'eval_js') {
++        const js = cmd.js ?? '';
++        if (js.length > 0) {
++          this.controller.runJavaScript(js).catch((err: Object) => {
++            console.warn('MakepadWeb eval_js failed: ' + JSON.stringify(err));
++          });
++        }
++      } else if (cmd.op === 'history_go') {
++        const delta = cmd.delta ?? 0;
++        if (delta !== 0 && this.controller.accessStep(delta)) {
++          this.controller.backOrForward(delta);
++        }
++      }
++    } catch (err) {
++      console.error('MakepadWeb command ' + cmd.op + ' failed: ' + JSON.stringify(err));
++    }
++  }
++}
++
++@Component
++struct SystemBrowserOverlay {
++  @ObjectLink browser: SystemBrowserState;
++
++  private pxToVp(px: number): number {
++    return this.getUIContext().px2vp(px);
++  }
++
++  build() {
++    Web({ src: this.browser.initialUrl, controller: this.browser.controller })
++      .javaScriptAccess(true)
++      .domStorageAccess(true)
++      .databaseAccess(true)
++      .imageAccess(true)
++      .onlineImageAccess(true)
++      .mediaPlayGestureAccess(false)
++      .enableWebAVSession(false)
++      .mixedMode(MixedMode.Compatible)
++      .zoomAccess(true)
++      .overviewModeAccess(false)
++      .fileAccess(false)
++      .geolocationAccess(false)
++      .backgroundColor('#101418')
++      .onControllerAttached(() => {
++        console.info('MakepadWeb attached id=' + this.browser.id + ' url=' + this.browser.initialUrl);
++        this.browser.onAttached();
++      })
++      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
++        const req = event.data;
++        if (!req || !req.isMainFrame()) {
++          return false;
++        }
++        const url = req.getRequestUrl() ?? '';
++        if (url.length === 0 || url === 'about:blank') {
++          return false;
++        }
++        if (!isAllowedWebScheme(url)) {
++          console.info('MakepadWeb scheme blocked id=' + this.browser.id + ' url=' + url);
++          ArkGlue.getInstance().xComponentContext?.handleSystemBrowserPolicyBlocked(
++            this.browser.id, 'The embedded browser blocked a disallowed navigation or operation');
++          return true;
++        }
++        if (this.browser.navigable || isSameDocument(this.browser.allowedUrl, url)) {
++          return false;
++        }
++        console.info('MakepadWeb navigation blocked id=' + this.browser.id + ' url=' + url);
++        ArkGlue.getInstance().xComponentContext?.handleSystemBrowserPolicyBlocked(
++          this.browser.id, 'The embedded browser blocked a disallowed navigation or operation');
++        return true;
++      })
++      .onPageBegin((event: OnPageBeginEvent) => {
++        const url = event?.url ?? '';
++        ArkGlue.getInstance().xComponentContext?.handleSystemBrowserNavigation(
++          this.browser.id, url, '', true, '');
++      })
++      .onPageEnd((event: OnPageEndEvent) => {
++        const url = event?.url ?? '';
++        let title = '';
++        try {
++          title = this.browser.controller.getTitle() ?? '';
++        } catch (_) {}
++        ArkGlue.getInstance().xComponentContext?.handleSystemBrowserNavigation(
++          this.browser.id, url, title, false, '');
++      })
++      .onErrorReceive((event: OnErrorReceiveEvent) => {
++        if (!event?.request || !event.request.isMainFrame()) {
++          return;
++        }
++        const code = event.error?.getErrorCode() ?? -1;
++        // Chromium ERR_ABORTED (-3) occurs on superseded or blocked loads.
++        if (code === -3) {
++          return;
++        }
++        const url = event.request.getRequestUrl() ?? '';
++        const info = event.error?.getErrorInfo() ?? 'page load failed';
++        console.warn('MakepadWeb page error id=' + this.browser.id + ' code=' + code + ' info=' + info + ' url=' + url);
++        ArkGlue.getInstance().xComponentContext?.handleSystemBrowserPageError(
++          this.browser.id, code, info, url);
++      })
++      .onRenderExited((event: OnRenderExitedEvent) => {
++        const reason = event?.renderExitReason ?? -1;
++        console.warn('MakepadWeb render exited id=' + this.browser.id + ' reason=' + reason);
++        ArkGlue.getInstance().xComponentContext?.handleSystemBrowserPageError(
++          this.browser.id, -1000, 'renderer process exited (' + reason + ')', '');
++      })
++      .onFullScreenEnter((event: FullScreenEnterEvent) => {
++        this.browser.fullscreenHandler = event.handler;
++        this.browser.fullscreen = true;
++      })
++      .onFullScreenExit(() => {
++        this.browser.fullscreenHandler = undefined;
++        this.browser.fullscreen = false;
++      })
++      .position(this.browser.fullscreen
++        ? { x: 0, y: 0 }
++        : { x: this.pxToVp(this.browser.left), y: this.pxToVp(this.browser.top) })
++      .width(this.browser.fullscreen
++        ? '100%'
++        : this.pxToVp(Math.max(1, this.browser.right - this.browser.left)))
++      .height(this.browser.fullscreen
++        ? '100%'
++        : this.pxToVp(Math.max(1, this.browser.bottom - this.browser.top)))
++      .visibility(this.browser.visible ? Visibility.Visible : Visibility.None)
++      .hitTestBehavior(this.browser.visible ? HitTestMode.Default : HitTestMode.None)
++  }
++}
+ 
+ @Entry
+ @Component
+@@ -11,10 +240,110 @@ struct Index {
+     type: XComponentType.SURFACE,
+     libraryname: 'entry',
+   }
++  @State browsers: Array<SystemBrowserState> = [];
+ 
+   private deviceGeneration: number = 0;
+   private devicesChanged = (): void => { this.refreshTouchscreens(); };
+ 
++  aboutToAppear(): void {
++    ArkGlue.getInstance().setSystemBrowserHandler((cmds: Array<SystemBrowserCommand>) => {
++      this.applySystemBrowserCommands(cmds);
++    });
++  }
++
++  aboutToDisappear(): void {
++    ArkGlue.getInstance().setSystemBrowserHandler(undefined);
++  }
++
++  onBackPress(): boolean {
++    for (const browser of this.browsers) {
++      if (browser.fullscreen) {
++        try {
++          browser.fullscreenHandler?.exitFullScreen();
++        } catch (_) {}
++        browser.fullscreen = false;
++        browser.fullscreenHandler = undefined;
++        return true;
++      }
++    }
++    return false;
++  }
++
++  private findBrowser(id: string): SystemBrowserState | undefined {
++    for (const browser of this.browsers) {
++      if (browser.id === id) {
++        return browser;
++      }
++    }
++    return undefined;
++  }
++
++  private ensureBrowser(id: string, url: string, navigable: boolean): SystemBrowserState {
++    const existing = this.findBrowser(id);
++    if (existing !== undefined) {
++      existing.navigable = navigable;
++      return existing;
++    }
++    const created = new SystemBrowserState(id, url, navigable);
++    this.browsers.push(created);
++    return created;
++  }
++
++  private applySystemBrowserCommands(cmds: Array<SystemBrowserCommand>): void {
++    for (const cmd of cmds) {
++      if (cmd.op === 'spawn') {
++        const url = cmd.url ?? 'about:blank';
++        const navigable = cmd.navigable === true;
++        const existing = this.findBrowser(cmd.id);
++        if (existing !== undefined) {
++          existing.navigable = navigable;
++          if (url.length > 0 && url !== 'about:blank') {
++            existing.enqueueOrRun({ op: 'set_url', id: cmd.id, url: url });
++          }
++        } else {
++          this.browsers.push(new SystemBrowserState(cmd.id, url, navigable));
++        }
++      } else if (cmd.op === 'update') {
++        const browser = this.findBrowser(cmd.id);
++        if (browser !== undefined) {
++          const prevVisible = browser.visible;
++          const nextVisible = cmd.visible === true;
++          browser.left = cmd.left ?? browser.left;
++          browser.top = cmd.top ?? browser.top;
++          browser.right = cmd.right ?? browser.right;
++          browser.bottom = cmd.bottom ?? browser.bottom;
++          browser.visible = nextVisible;
++          if (prevVisible !== nextVisible) {
++            console.info('MakepadWeb visibility id=' + browser.id + ' visible=' + nextVisible
++              + ' rect=' + browser.left + ',' + browser.top + ',' + browser.right + ',' + browser.bottom);
++          }
++        }
++      } else if (cmd.op === 'detach') {
++        const browser = this.findBrowser(cmd.id);
++        if (browser !== undefined) {
++          browser.visible = false;
++        }
++      } else if (cmd.op === 'close') {
++        const idx = this.browsers.findIndex((b: SystemBrowserState) => b.id === cmd.id);
++        if (idx >= 0) {
++          const closing = this.browsers[idx];
++          if (closing.fullscreen) {
++            try { closing.fullscreenHandler?.exitFullScreen(); } catch (_) {}
++          }
++          this.browsers.splice(idx, 1);
++        }
++      } else if (cmd.op === 'set_url' || cmd.op === 'set_html') {
++        const browser = this.ensureBrowser(cmd.id, 'about:blank', false);
++        browser.enqueueOrRun(cmd);
++      } else if (cmd.op === 'eval_js' || cmd.op === 'history_go') {
++        const browser = this.findBrowser(cmd.id);
++        if (browser !== undefined) {
++          browser.enqueueOrRun(cmd);
++        }
++      }
++    }
++  }
++
+   private refreshTouchscreens(): void {
+     const generation = ++this.deviceGeneration;
+     this.xComponentContext?.setLocalTouchscreens([]);
+@@ -43,7 +372,7 @@ struct Index {
+   }
+ 
+   build() {
+-    Row() {
++    Stack({ alignContent: Alignment.TopStart }) {
+       Column() {
+         XComponent(this.xComponentAttrs)
+           .focusable(true)
+@@ -51,6 +380,7 @@ struct Index {
+             this.xComponentContext = xComponentContext as MakepadXComponentInterface;
+             ArkGlue.getInstance().xComponentContext = this.xComponentContext;
+             ArkGlue.getInstance().pushAvoidArea();
++            ArkGlue.getInstance().flushSystemBrowserCommands();
+             this.xComponentContext.useArkuiTouchEdges(true);
+             try {
+               inputDevice.on('change', this.devicesChanged);
+@@ -70,7 +400,13 @@ struct Index {
+       // Its enclosing column receives the original bubbling ArkUI TouchEvent.
+       .onTouch((event: TouchEvent) => { this.sendTouchEdge(event); })
+       .width('100%')
++      .height('100%')
++
++      ForEach(this.browsers, (browser: SystemBrowserState) => {
++        SystemBrowserOverlay({ browser: browser })
++      }, (browser: SystemBrowserState) => browser.id)
+     }
++    .width('100%')
+     .height('100%')
+   }
+ }
+\ No newline at end of file
+diff --git a/widgets/src/web_reader.rs b/widgets/src/web_reader.rs
+index 2c356cb23..8993d4dba 100644
+--- a/widgets/src/web_reader.rs
++++ b/widgets/src/web_reader.rs
+@@ -435,6 +435,8 @@ pub struct WebReader {
+     #[rust]
+     drawn: bool,
+     #[rust]
++    watchdog_redraw_id: u64,
++    #[rust]
+     failed: bool,
+ }
+ 
+@@ -541,6 +543,7 @@ fn open_on_platform(&mut self, cx: &mut Cx, url: &str, platform: &str) -> bool {
+         self.open = true;
+         self.overlay_visible = true;
+         self.drawn = true;
++        self.watchdog_redraw_id = cx.redraw_id();
+         self.start_watchdog(cx);
+         self.view.redraw(cx);
+         true
+@@ -586,6 +589,7 @@ pub fn open_auth(&mut self, cx: &mut Cx, url: &str, callback: &str) -> bool {
+         self.auth_mode = true;
+         self.open = true;
+         self.drawn = true;
++        self.watchdog_redraw_id = cx.redraw_id();
+         self.start_watchdog(cx);
+         self.view.redraw(cx);
+         true
+@@ -756,12 +760,19 @@ fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+             && !FRONT.with(|front| front.borrow().counts)
+         {
+             // Drawn since the last tick: ask for the redraw the next one
+-            // looks for. Not drawn: the tile is off screen; hide.
++            // looks for. Not drawn after a draw cycle actually ran: the tile
++            // is off screen; hide. If no draw cycle has run since the request
++            // (e.g. a main-thread stall delayed VSync or repeating timer ticks
++            // caught up back-to-back), keep waiting instead of falsely hiding
++            // an on-screen web view.
+             if self.drawn {
+                 self.drawn = false;
++                self.watchdog_redraw_id = cx.redraw_id();
+                 self.view.redraw(cx);
+-            } else {
++            } else if cx.redraw_id() != self.watchdog_redraw_id {
+                 self.hide_overlay(cx);
++            } else {
++                self.view.redraw(cx);
+             }
+         }
+         if let Event::Actions(actions) = event {
+@@ -962,4 +973,36 @@ fn a_dropped_reader_closes_its_web_view() {
+         assert!(OPENED.with(|opened| opened.borrow().values().all(|ids| !ids.contains(&id))));
+         assert!(WATCHDOGS.with(|timers| timers.borrow().is_empty()));
+     }
++
++    #[test]
++    fn watchdog_does_not_hide_until_a_draw_cycle_runs_without_the_reader() {
++        let mut cx = Cx::new(Box::new(|_, _| {}));
++        FRONT.with(|front| *front.borrow_mut() = Front::default());
++        let mut reader = cx.with_vm(|vm| {
++            crate::script_mod(vm);
++            let value = vm.eval(script! { use mod.widgets.* WebReader {} });
++            WebReader::script_from_value(vm, value)
++        });
++        assert!(reader.open_on_platform(&mut cx, "https://example.test/", "linux"));
++        let timer = reader.timer.expect("watchdog timer started");
++        let tick = Event::Timer(TimerEvent { timer_id: timer.0, time: Some(0.5) });
++        let mut scope = Scope::empty();
++
++        // First tick arms the check and requests a redraw.
++        reader.handle_event(&mut cx, &tick, &mut scope);
++        assert!(reader.overlay_visible);
++        assert!(!reader.drawn);
++
++        // Second tick arrives before any draw cycle ran (e.g. main-thread stall):
++        // must keep the overlay visible instead of flashing/pausing media.
++        reader.handle_event(&mut cx, &tick, &mut scope);
++        assert!(reader.overlay_visible);
++
++        // Once a draw cycle runs without drawing this reader, the next tick hides it.
++        cx.redraw_id += 1;
++        reader.handle_event(&mut cx, &tick, &mut scope);
++        assert!(!reader.overlay_visible);
++
++        reader.close(&mut cx);
++    }
+ }
