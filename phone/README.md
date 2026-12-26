@@ -532,4 +532,4 @@ the device validation.
 State lives under `~/.octosense` on desktop and in the app's data directory on
 Android; `OCTOSENSE_HOME` relocates it.
 
-On a OnePlus 8T or OnePlus 13 running OpenHarmony 7, the Home packager accepts `--portable-hap` for a smaller download and the system gallery save dialog. [OpenHarmony build instructions](../rom/docs/home-build.md#openharmony-home)
+On a OnePlus 8T, OnePlus 13, or OnePlus 15 running OpenHarmony 7, the Home packager accepts `--portable-hap` for a smaller download and the system gallery save dialog. [OpenHarmony build instructions](../rom/docs/home-build.md#openharmony-home)
