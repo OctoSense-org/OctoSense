@@ -305,4 +305,4 @@ cargo run --release -p octosense-home --features mobile-only -- --test-action is
 
 状态数据在桌面电脑上保存在 `~/.octosense` 下，在 Android 上保存在应用的数据目录中；可通过 `OCTOSENSE_HOME` 改变其位置。
 
-在运行 OpenHarmony 7 的一加 8T 或一加 13 上，使用 `--portable-hap` 打包 Home 可以减小安装包，并通过系统对话框将拍摄结果保存到图库。[OpenHarmony 构建说明](../rom/docs/home-build.md#openharmony-home)
+在运行 OpenHarmony 7 的一加 8T、一加 13 或一加 15 上，使用 `--portable-hap` 打包 Home 可以减小安装包，并通过系统对话框将拍摄结果保存到图库。[OpenHarmony 构建说明](../rom/docs/home-build.md#openharmony-home)
