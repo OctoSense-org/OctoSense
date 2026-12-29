@@ -13,8 +13,9 @@ Paths stay inside the app's private jail (`..` escapes and symlinks are refused)
 | `fs.mkdir(path)` / `fs.remove(path)` | `nil` (recursive mkdir / file or empty dir) |
 
 Store state in one JSON file: `fs.write("state.json", state.to_json())` and
-`fs.read("state.json").parse_json()`. `parse_json()` never throws and invalid
-JSON may not be `nil` — validate expected fields before assigning.
+`fs.read("state.json").parse_json()`. `parse_json()` never throws and corrupt/empty
+JSON can return `{}` (missing fields throw on dot access) — wrap field reads in
+`try { … } catch { nil }`.
 
 ## Deferred load + refresh rule
 
@@ -28,8 +29,8 @@ fn refresh(){ ui.total.set_text("" + count) }
 fn save(){ fs.write("state.json", {count: count}.to_json()) }
 fn load(){
     if fs.exists("state.json") {
-        let s = fs.read("state.json").parse_json()
-        if s != nil && s.count != nil { count = s.count }
+        let v = try { fs.read("state.json").parse_json().count } catch { nil }
+        if v != nil { count = v }
     }
     refresh()
 }
