@@ -720,6 +720,62 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
 }
 
 #[test]
+fn studio_project_switch_and_long_sessions_compact_context_and_isolate_instructions() {
+    let (mut d, fake) = opened();
+    let run_preview = |d: &mut Driver, fake: &Fake, turn: &str, folder: &str, app_id: &str| {
+        d.command(Command::SendNoted {
+            text: format!("Build {app_id}"),
+            turn: turn.into(),
+            note: super::session::TurnNote::StudioPreview {
+                folder: folder.into(),
+                app_id: app_id.into(),
+                style: "Simple".into(),
+            },
+        });
+        settle(d);
+        fake.notify("turn/completed", json!({"turn_id": turn}));
+        settle(d);
+    };
+
+    // First build on project A does not trigger an unnecessary compaction.
+    run_preview(&mut d, &fake, "t1", "studio-test", "dev.studio.alpha");
+    assert!(fake.sent("session/compact").is_empty());
+    let first_input = fake.sent("turn/start")[0]["input"][0]["text"].as_str().unwrap().to_string();
+    assert!(!first_input.contains("Project switch:"));
+    assert!(first_input.contains("view_image"));
+
+    // A follow-up refinement on the same project keeps recent context uncompacted.
+    run_preview(&mut d, &fake, "t2", "studio-revision", "dev.studio.alpha");
+    assert!(fake.sent("session/compact").is_empty());
+
+    // Switching to a different project compacts first and adds a boundary marker,
+    // still starting the turn cleanly even if compaction declines.
+    fake.s().compact_reply = json!({"result":{"session_id":SYSTEM_SESSION,"compacted":false,"status":"failed"}});
+    run_preview(&mut d, &fake, "t3", "studio-next", "dev.studio.beta");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+    let beta_req = fake.sent("turn/start").into_iter().find(|r| r["turn_id"] == "t3").unwrap();
+    let beta_input = beta_req["input"][0]["text"].as_str().unwrap();
+    assert!(beta_input.contains("Project switch:"), "{beta_input}");
+    assert_eq!(crate::agents::strip_note(beta_input), "Build dev.studio.beta");
+
+    // /new resets tracking so the next project starts cleanly without a redundant compact.
+    d.command(Command::NewConversation);
+    settle(&mut d);
+    fake.notify("turn/completed", json!({"turn_id": fake.sent("turn/start").last().unwrap()["turn_id"]}));
+    settle(&mut d);
+    run_preview(&mut d, &fake, "t4", "studio-test", "dev.studio.gamma");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+
+    // Consecutive turns on the same project auto-compact on turn 7 (after 6 uncompacted).
+    for n in 2..=6 {
+        run_preview(&mut d, &fake, &format!("g{n}"), "studio-revision", "dev.studio.gamma");
+    }
+    assert_eq!(fake.sent("session/compact").len(), 1);
+    run_preview(&mut d, &fake, "g7", "studio-next", "dev.studio.gamma");
+    assert_eq!(fake.sent("session/compact").len(), 2);
+}
+
+#[test]
 fn studio_refinement_waits_for_its_own_folder_even_when_tool_names_match() {
     let (mut d, fake) = opened();
     let refine = |turn: &str, folder: &str| Command::SendNoted {

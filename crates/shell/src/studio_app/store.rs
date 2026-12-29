@@ -1167,6 +1167,20 @@ pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) ->
     Ok(generated::dispatch(route, trimmed, style))
 }
 
+/// Route an open-app voice refinement through the tracked Studio preview
+/// pipeline whenever `app_id` belongs to a Studio project on disk. Returns
+/// `Ok(None)` for standalone developer apps not managed as a Studio project.
+pub fn dispatch_ai_refinement_by_app_id(
+    app_id: &str,
+    instruction: &str,
+) -> Result<Option<String>, String> {
+    let mut projects = load_all_projects();
+    let Some(project) = projects.iter_mut().find(|p| p.app_id == app_id) else {
+        return Ok(None);
+    };
+    dispatch_ai_refinement(project, instruction).map(Some)
+}
+
 fn infer_title_from_idea(idea: &str) -> String {
     let lower = idea.to_lowercase();
     if lower.contains("paris") || lower.contains("seine") || lower.contains("eiffel") || idea.contains("巴黎") {

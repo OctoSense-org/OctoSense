@@ -81,7 +81,7 @@ fn app_declaration(app: &str, name: &str) -> Value {
     // The system agent has the app-studio skill (`skill`); the first live run
     // showed it needs telling before it writes a bundle.
     let description = if name == "studio.bundle_check" && app == SYSTEM && skill::OFFERED {
-        format!("{description} Read the app-studio skill first (SKILL.md, then reference.md in parts): main.splash is Splash, not Swift or JavaScript.")
+        format!("{description} Read the app-studio skill first (SKILL.md, then only the topic file you need: syntax.md, widgets.md, storage.md, recipes.md): main.splash is Splash, not Swift or JavaScript.")
     } else {
         description.to_owned()
     };
@@ -114,6 +114,10 @@ pub mod skill {
     pub const FILES: &[(&str, &str)] = &[
         ("SKILL.md", include_str!("studio_skill/SKILL.md")),
         ("reference.md", include_str!("studio_skill/reference.md")),
+        ("syntax.md", include_str!("studio_skill/syntax.md")),
+        ("widgets.md", include_str!("studio_skill/widgets.md")),
+        ("storage.md", include_str!("studio_skill/storage.md")),
+        ("recipes.md", include_str!("studio_skill/recipes.md")),
         ("template/main.splash", include_str!("studio_skill/template/main.splash")),
         ("template/manifest.json", include_str!("studio_skill/template/manifest.json")),
     ];

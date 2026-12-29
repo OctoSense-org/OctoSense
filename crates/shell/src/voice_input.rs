@@ -343,8 +343,11 @@ pub(crate) fn studio_refine_note(app_id: &str, title: &str) -> String {
     format!(
         "[Voice refinement for open Studio app \"{title}\" ({app_id})] \
          The user spoke this request while viewing the live app on screen. \
-         Inspect the current app with studio_inspect, apply the requested visual or functional changes, \
-         re-inspect and verify >= 95/100 UX quality with zero layout findings, then install/reopen the updated app."
+         Inspect the current app with studio.inspect, apply the requested visual or functional changes, \
+         run studio.bundle_check until it passes, reopen with studio.open, test populated state with \
+         studio.input and studio.inspect (plus view_image when available) verifying >= 95/100 UX quality \
+         with zero snapshot.checks.findings errors, verified label_contrast, and zero runtime_errors, \
+         then install/reopen the updated app via studio.install."
     )
 }
 
@@ -703,8 +706,14 @@ fn deliver_transcript(
                     true,
                 ));
             }
-            let note = studio_refine_note(&app_id, &title);
-            crate::system_chat::send_with_note(text, &note);
+            match crate::studio_app::store::dispatch_ai_refinement_by_app_id(&app_id, text) {
+                Ok(Some(_turn)) => {}
+                Ok(None) => {
+                    let note = studio_refine_note(&app_id, &title);
+                    crate::system_chat::send_with_note(text, &note);
+                }
+                Err(why) => return Some((why, true)),
+            }
             let preview: String = text.chars().take(48).collect();
             let ellipsis = if text.chars().count() > 48 { "\u{2026}" } else { "" };
             Some((format!("Sent to {title}: \"{preview}{ellipsis}\""), false))
@@ -1027,7 +1036,9 @@ mod tests {
         assert!(prompt.contains("Hydrate"));
         assert!(prompt.contains("dev.studio.hydrate"));
         let note = studio_refine_note("dev.studio.hydrate", "Hydrate");
-        assert!(note.contains("studio_inspect"));
+        assert!(note.contains("studio.inspect"));
+        assert!(!note.contains("studio_inspect"));
+        assert!(note.contains("studio.bundle_check"));
         assert!(note.contains("95/100"));
         assert!(note.contains("dev.studio.hydrate"));
     }

@@ -206,12 +206,18 @@ struct ToolSet {
     preview_folder: Option<String>,
 }
 
+/// Compact the shared system session proactively after this many consecutive
+/// Studio preview turns on the same project so long refinement loops do not
+/// silently grow into a context-window overflow.
+const STUDIO_AUTO_COMPACT_EVERY: u32 = 6;
+
 #[derive(Clone, Debug)]
 enum Pending {
     Open,
     History { fallback: bool },
     Turn { turn: String },
     CompactContext { turn: String },
+    StudioAutoCompact,
     NewConversation,
     Register { tools: ToolSet },
     Other(&'static str),
@@ -256,6 +262,14 @@ pub struct Driver {
     /// Wait for the kernel to acknowledge the restricted preview set before
     /// sending the idea, including when ordinary registration is in flight.
     waiting_for_tools: Option<(String, Value)>,
+    /// Most recent Studio preview `app_id` executed in this session, used to
+    /// isolate context when switching projects.
+    last_studio_app_id: Option<String>,
+    /// Consecutive Studio preview turns since the last compaction or reset.
+    studio_turns_since_compact: u32,
+    /// Best-effort pre-turn `session/compact` in flight before sending a new
+    /// project's turn.
+    compacting_before_turn: bool,
     /// The set the kernel refused on this link: not asked again until the
     /// set changes or the link does.
     refused: Option<ToolSet>,
@@ -286,6 +300,9 @@ impl Driver {
             registered: None,
             registering: false,
             waiting_for_tools: None,
+            last_studio_app_id: None,
+            studio_turns_since_compact: 0,
+            compacting_before_turn: false,
             refused: None,
             outbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -346,7 +363,7 @@ impl Driver {
     }
 
     fn start_registered_turn(&mut self) {
-        if self.registering { return; }
+        if self.registering || self.compacting_before_turn { return; }
         let Some((turn, params)) = self.waiting_for_tools.take() else { return };
         if self.model.phase().running_turn() != Some(turn.as_str()) { return; }
         let preview_set = self.registered_tools().is_some_and(|names| names == crate::host_tools::studio::PREVIEW_TOOLS);
@@ -549,6 +566,7 @@ impl Driver {
                     crate::studio_app::store::follow_up(self.model.last_prompt_turn(), &turn);
                 }
                 self.model.start_turn(&turn, &text);
+                let mut auto_compact_studio = false;
                 let note = match note {
                     TurnNote::Chat(note) => note,
                     TurnNote::StudioPreview { folder, app_id, style } => {
@@ -566,9 +584,29 @@ impl Driver {
                                  Read both files here first. Use the app-studio skill to edit the copy in place, \
                                  keeping the app ID and all behavior outside the requested change.",
                         };
+                        let switched_project = self
+                            .last_studio_app_id
+                            .as_deref()
+                            .is_some_and(|prev| prev != app_id);
+                        auto_compact_studio = switched_project
+                            || self.studio_turns_since_compact >= STUDIO_AUTO_COMPACT_EVERY;
+                        self.last_studio_app_id = Some(app_id.clone());
+                        if auto_compact_studio {
+                            self.studio_turns_since_compact = 0;
+                        } else {
+                            self.studio_turns_since_compact += 1;
+                        }
+                        let boundary = if switched_project {
+                            format!(
+                                "Project switch: you are now building a different app ({app_id}) in fresh folder {folder}; \
+                                 ignore code, paths, widgets and app IDs from earlier projects in this conversation. "
+                            )
+                        } else {
+                            String::new()
+                        };
                         let note = format!(
                             "{} \
-                             Studio prepares a fresh working folder for each build of an app. Earlier folder \
+                             {boundary}Studio prepares a fresh working folder for each build of an app. Earlier folder \
                              assignments ended with their turns. The folder for this turn only is {folder}. \
                              Work exclusively in that folder. {task} Use workspace file tools on \
                              {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
@@ -577,7 +615,9 @@ impl Driver {
                              earlier Views for premature closure. Edit with unique context and recheck. \
                              Call render() only on views with their own on_render. \
                              For lists, add a sample row and run studio.inspect before clearing it. Check \
-                             snapshot.checks.label_contrast, fix low contrast and retest the populated list. \
+                             snapshot.checks.findings, snapshot.checks.label_contrast, and any runtime_errors; \
+                             when view_image is available, visually verify the populated studio.inspect PNG path too. \
+                             Fix low contrast, layout findings, and runtime errors, then retest the populated state. \
                              If colors are unknown, say so. Layout alone cannot prove readability. \
                              After loading saved state, refresh every affected label with set_text or render its \
                              owning view before the first tap. Reuse that refresh after edits. \
@@ -600,6 +640,12 @@ impl Driver {
                 self.sync_tools();
                 if self.opened {
                     self.waiting_for_tools = Some((turn, params));
+                    if auto_compact_studio && !self.compacting_before_turn && self.link.is_some() {
+                        let compact = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
+                        if self.request("session/compact", compact, Pending::StudioAutoCompact) {
+                            self.compacting_before_turn = true;
+                        }
+                    }
                     self.start_registered_turn();
                 }
             }
@@ -625,6 +671,8 @@ impl Driver {
                     return;
                 }
                 self.model.clear();
+                self.last_studio_app_id = None;
+                self.studio_turns_since_compact = 0;
                 let turn = new_turn_id();
                 self.model.own_turn(&turn);
                 let params = json!({"session_id": SYSTEM_SESSION, "turn_id": turn, "input": [{"kind": "text", "text": "/new"}]});
@@ -666,6 +714,7 @@ impl Driver {
         self.registered = None;
         self.registering = false;
         self.waiting_for_tools = None;
+        self.compacting_before_turn = false;
         self.refused = None;
         self.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.end_calls();
@@ -862,7 +911,16 @@ impl Driver {
                     (None, Some(result)) => compaction_result(result),
                     _ => ContextRecovery::Failed,
                 };
+                if state == ContextRecovery::Reduced {
+                    self.studio_turns_since_compact = 0;
+                }
                 self.model.finish_compaction(&turn, state);
+            }
+            Pending::StudioAutoCompact => {
+                // Best-effort isolation: proceed with the queued preview turn
+                // whether compaction reduced context, declined, or failed.
+                self.compacting_before_turn = false;
+                self.start_registered_turn();
             }
             Pending::NewConversation => {
                 if let Some(why) = error_text {

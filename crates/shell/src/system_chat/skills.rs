@@ -178,6 +178,11 @@ mod tests {
         assert_eq!(names.len(), engine_skills().len() + usize::from(OFFERED));
         let body = FILES.iter().find(|(p, _)| *p == "SKILL.md").unwrap().1;
         assert!(body.len() <= 4096, "SKILL.md is {} bytes", body.len());
+        for (path, text) in FILES {
+            if path.ends_with(".md") {
+                assert!(text.len() <= 4096, "{path} is {} bytes (exceeds single 4 KiB read)", text.len());
+            }
+        }
         assert!(body.contains("empty folder") && body.contains("write_file"));
         assert!(body.contains("saved copy"));
     }
