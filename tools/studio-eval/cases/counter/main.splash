@@ -1,0 +1,54 @@
+let count = 0
+
+fn save(){
+    fs.write("state.json", {count: count}.to_json())
+}
+
+fn refresh(){
+    ui.total.set_text("" + count)
+}
+
+fn load(){
+    if fs.exists("state.json") {
+        let loaded = try {
+            let saved = fs.read("state.json").parse_json()
+            saved.count
+        } catch { nil }
+        if loaded != nil {
+            let v = ("" + loaded).trim().to_f64()
+            if v == v { count = round(v) }
+        }
+    }
+    refresh()
+}
+
+fn inc(){ count += 1; save(); refresh() }
+fn dec(){ count -= 1; save(); refresh() }
+fn reset_count(){ count = 0; save(); refresh() }
+
+start_timeout(0.05, || load())
+
+let ActionBtn = ButtonFlat{
+    width: Fill height: 48
+    draw_bg +: {color: #x2563eb color_hover: #x1d4ed8 color_down: #x1e40af border_radius: 12.0}
+    draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 16}}
+}
+
+SolidView{width: Fill height: Fill flow: Down padding: 20 spacing: 16 draw_bg.color: #xf4f5f7
+    Label{text: "Counter" draw_text +: {color: #x0f172a text_style: theme.font_bold{font_size: 28}}}
+    RoundedView{width: Fill height: 180 flow: Down align: Align{x: 0.5 y: 0.5} padding: 16 spacing: 8
+        draw_bg +: {color: #x0f172a border_radius: 18.0}
+        Label{text: "CURRENT VALUE" draw_text +: {color: #x94a3b8 text_style: theme.font_bold{font_size: 12}}}
+        total := Label{text: "0" draw_text +: {color: #xf8fafc text_style: theme.font_bold{font_size: 52}}}
+    }
+    View{width: Fill height: Fit flow: Right spacing: 10
+        dec_btn := ActionBtn{text: "-1" on_click: || dec()}
+        inc_btn := ActionBtn{text: "+1" on_click: || inc()}
+    }
+    reset_btn := ButtonFlat{
+        width: Fill height: 48 text: "Reset"
+        draw_bg +: {color: #xffffff color_hover: #xe2e8f0 color_down: #xcbd5e1 border_radius: 12.0 border_size: 1.0 border_color: #xdbe2ea}
+        draw_text +: {color: #x0f172a text_style: theme.font_bold{font_size: 15}}
+        on_click: || reset_count()
+    }
+}

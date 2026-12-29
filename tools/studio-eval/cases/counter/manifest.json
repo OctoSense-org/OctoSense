@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "dev.studio.eval-counter",
+  "name": "Eval Counter",
+  "version": "0.1.0",
+  "capabilities": ["storage"]
+}

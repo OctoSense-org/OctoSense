@@ -1,0 +1,13 @@
+{
+  "name": "habit_grid",
+  "brief": "Build a dark-mode habit grid with GestureView cards, SDF uniform icon shader, streak counter, and persistence.",
+  "storage_file": "habits.json",
+  "seed_storage": "{\"a\":true,\"b\":false,\"c\":false}",
+  "expected_after_load": { "id": "streak_lbl", "equals": "1 / 3 done" },
+  "steps": [
+    { "action": "tap", "widget": "habit_1" },
+    { "action": "assert_text", "widget": "streak_lbl", "equals": "2 / 3 done" },
+    { "action": "tap", "widget": "reset_btn" },
+    { "action": "assert_text", "widget": "streak_lbl", "equals": "0 / 3 done" }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "dev.studio.eval-timer",
+  "name": "Eval Focus Timer",
+  "version": "0.1.0",
+  "capabilities": ["storage"]
+}

@@ -1,0 +1,97 @@
+let preset_mins = 25
+let remaining = 1500
+let running = false
+let timer_id = nil
+
+fn fmt_clock(secs){
+    let m = floor(secs / 60)
+    let s = secs % 60
+    let ms = if m < 10 { "0" + m } else { "" + m }
+    let ss = if s < 10 { "0" + s } else { "" + s }
+    return ms + ":" + ss
+}
+
+fn save(){
+    fs.write("timer.json", {preset_mins: preset_mins}.to_json())
+}
+
+fn refresh(){
+    ui.clock_lbl.set_text(fmt_clock(remaining))
+    ui.status_lbl.set_text(if running { "Focusing" } else { "Paused" })
+    ui.toggle_btn.set_text(if running { "Pause" } else { "Start" })
+}
+
+fn load(){
+    if fs.exists("timer.json") {
+        let loaded = try {
+            let s = fs.read("timer.json").parse_json()
+            s.preset_mins
+        } catch { nil }
+        if loaded != nil {
+            let v = ("" + loaded).trim().to_f64()
+            if v >= 1 && v <= 180 {
+                preset_mins = round(v)
+                remaining = preset_mins * 60
+            }
+        }
+    }
+    refresh()
+}
+
+fn step_clock(){
+    if !running { return }
+    if remaining > 0 { remaining -= 1 }
+    if remaining == 0 {
+        running = false
+        stop_timer(timer_id)
+        timer_id = nil
+    }
+    refresh()
+}
+
+fn set_preset(mins){
+    if timer_id != nil { stop_timer(timer_id); timer_id = nil }
+    running = false
+    preset_mins = mins
+    remaining = mins * 60
+    save()
+    refresh()
+}
+
+fn toggle_run(){
+    if running {
+        running = false
+        if timer_id != nil { stop_timer(timer_id); timer_id = nil }
+    } else {
+        running = true
+        timer_id = start_interval(1.0, || step_clock())
+    }
+    refresh()
+}
+
+start_timeout(0.05, || load())
+
+let Chip = ButtonFlat{
+    width: Fill height: 48
+    draw_bg +: {color: #x151e28 color_hover: #x263545 border_radius: 12.0 border_size: 1.0 border_color: #x263545}
+    draw_text +: {color: #xf1f5f9 text_style: theme.font_bold{font_size: 15}}
+}
+
+SolidView{width: Fill height: Fill flow: Down padding: 20 spacing: 16 draw_bg.color: #x0c1118
+    RoundedView{width: Fill height: 200 flow: Down align: Align{x: 0.5 y: 0.5} padding: 16 spacing: 10
+        draw_bg +: {color: #x121d24 border_radius: 20.0}
+        status_lbl := Label{text: "Paused" draw_text +: {color: #x22d3ee text_style: theme.font_bold{font_size: 14}}}
+        clock_lbl := Label{text: "25:00" draw_text +: {color: #xf1f5f9 text_style: theme.font_bold{font_size: 54}}}
+    }
+    View{width: Fill height: Fit flow: Right spacing: 8
+        p15 := Chip{text: "15m" on_click: || set_preset(15)}
+        p25 := Chip{text: "25m" on_click: || set_preset(25)}
+        p45 := Chip{text: "45m" on_click: || set_preset(45)}
+    }
+    toggle_btn := ButtonFlat{
+        width: Fill height: 52 text: "Start"
+        draw_bg +: {color: #x10b981 color_hover: #x059669 border_radius: 14.0}
+        draw_text +: {color: #x052e16 text_style: theme.font_bold{font_size: 17}}
+        on_click: || toggle_run()
+    }
+}

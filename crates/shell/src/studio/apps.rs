@@ -685,7 +685,7 @@ impl StudioApp {
             widget_async::with_isolate(cx, vm, |cx| {
                 cx.with_vm(|vm| {
                     for row in &rows {
-                        if name_counts.get(&row.name) != Some(&1) {
+                        if row.ty == "Splash" || name_counts.get(&row.name) != Some(&1) {
                             continue;
                         }
                         let source = tree.widget(WidgetUid(row.uid)).script_source();
@@ -1025,6 +1025,8 @@ fn select_widget<'a>(widgets: &'a [Value], id: &str) -> Result<&'a Value, String
     Ok(first)
 }
 mod contrast;
+#[cfg(test)]
+mod eval_suite;
 
 /// Pure measured checks on Makepad's actual ink/clip rectangles; no model score.
 fn check_geometry(geometry: &Value) -> Value {

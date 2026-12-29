@@ -1,0 +1,14 @@
+{
+  "name": "task_planner",
+  "brief": "Build a task planner with text input, dynamic scrollable CRUD list, wrapping titles, and persistence.",
+  "storage_file": "tasks.json",
+  "seed_storage": "{\"items\":[{\"id\":1,\"title\":\"Ship review\",\"done\":false}],\"next_id\":2}",
+  "expected_after_load": { "id": "count_lbl", "equals": "1 tasks" },
+  "steps": [
+    { "action": "text", "widget": "task_input", "text": "Verify long wrapping task title inside scroll list" },
+    { "action": "tap", "widget": "add_btn" },
+    { "action": "assert_text", "widget": "count_lbl", "equals": "2 tasks" },
+    { "action": "tap", "widget": "clear_btn" },
+    { "action": "assert_text", "widget": "count_lbl", "equals": "0 tasks" }
+  ]
+}

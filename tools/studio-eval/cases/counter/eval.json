@@ -1,0 +1,15 @@
+{
+  "name": "counter",
+  "brief": "Build an offline counter with +1, -1, Reset, and persistent storage.",
+  "storage_file": "state.json",
+  "seed_storage": "{\"count\":7}",
+  "expected_after_load": { "id": "total", "equals": "7" },
+  "steps": [
+    { "action": "tap", "widget": "inc_btn" },
+    { "action": "assert_text", "widget": "total", "equals": "8" },
+    { "action": "tap", "widget": "dec_btn" },
+    { "action": "assert_text", "widget": "total", "equals": "7" },
+    { "action": "tap", "widget": "reset_btn" },
+    { "action": "assert_text", "widget": "total", "equals": "0" }
+  ]
+}

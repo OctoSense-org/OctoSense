@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "dev.studio.eval-habits",
+  "name": "Eval Habit Grid",
+  "version": "0.1.0",
+  "capabilities": ["storage"]
+}

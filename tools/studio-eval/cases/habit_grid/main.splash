@@ -1,0 +1,91 @@
+let done_a = false
+let done_b = false
+let done_c = false
+
+fn completed_count(){
+    let n = 0
+    if done_a { n += 1 }
+    if done_b { n += 1 }
+    if done_c { n += 1 }
+    return n
+}
+
+fn save(){
+    fs.write("habits.json", {a: done_a b: done_b c: done_c}.to_json())
+}
+
+fn refresh(){
+    ui.streak_lbl.set_text("" + completed_count() + " / 3 done")
+    ui.st_a.set_text(if done_a { "Done" } else { "Tap" })
+    ui.st_b.set_text(if done_b { "Done" } else { "Tap" })
+    ui.st_c.set_text(if done_c { "Done" } else { "Tap" })
+}
+
+fn load(){
+    if fs.exists("habits.json") {
+        let loaded = try {
+            let s = fs.read("habits.json").parse_json()
+            if s.a == true { done_a = true }
+            if s.b == true { done_b = true }
+            if s.c == true { done_c = true }
+            true
+        } catch { false }
+        let _ = loaded
+    }
+    refresh()
+}
+
+fn toggle_a(){ done_a = !done_a; save(); refresh() }
+fn toggle_b(){ done_b = !done_b; save(); refresh() }
+fn toggle_c(){ done_c = !done_c; save(); refresh() }
+fn reset_all(){ done_a = false; done_b = false; done_c = false; save(); refresh() }
+
+start_timeout(0.05, || load())
+
+SolidView{width: Fill height: Fill flow: Down padding: 16 spacing: 14 draw_bg.color: #x0b1024
+    RoundedView{width: Fill height: Fit flow: Down padding: 18 spacing: 8
+        draw_bg +: {color: #x161c3d border_radius: 18.0}
+        Label{text: "Daily Habits" draw_text +: {color: #x94a3b8 text_style: theme.font_bold{font_size: 13}}}
+        streak_lbl := Label{text: "0 / 3 done" draw_text +: {color: #xf8fafc text_style: theme.font_bold{font_size: 32}}}
+    }
+    View{width: Fill height: Fit flow: Down spacing: 10
+        habit_0 := GestureView{width: Fill height: 68 on_tap: |x, y| toggle_a()
+            RoundedView{width: Fill height: Fill flow: Right padding: 14 spacing: 12 align: Align{y: 0.5}
+                draw_bg +: {color: #x1a2244 border_radius: 14.0 border_size: 1.0 border_color: #x2e3b6e}
+                View{width: 36 height: 36 show_bg: true draw_bg +: {
+                    tint: uniform(#x164e63) fg: uniform(#x38bdf8)
+                    pixel: fn() {
+                        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                        sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 10.0)
+                        sdf.fill(self.tint)
+                        sdf.circle(18.0, 18.0, 8.0)
+                        sdf.fill(self.fg)
+                        return sdf.result
+                    }
+                }}
+                Label{width: Fill text: "Hydrate" draw_text +: {color: #xf8fafc text_style: theme.font_bold{font_size: 16}}}
+                st_a := Label{text: "Tap" draw_text +: {color: #x38bdf8 text_style: theme.font_bold{font_size: 14}}}
+            }
+        }
+        habit_1 := GestureView{width: Fill height: 68 on_tap: |x, y| toggle_b()
+            RoundedView{width: Fill height: Fill flow: Right padding: 14 spacing: 12 align: Align{y: 0.5}
+                draw_bg +: {color: #x1a2244 border_radius: 14.0 border_size: 1.0 border_color: #x2e3b6e}
+                Label{width: Fill text: "Read 20m" draw_text +: {color: #xf8fafc text_style: theme.font_bold{font_size: 16}}}
+                st_b := Label{text: "Tap" draw_text +: {color: #x34d399 text_style: theme.font_bold{font_size: 14}}}
+            }
+        }
+        habit_2 := GestureView{width: Fill height: 68 on_tap: |x, y| toggle_c()
+            RoundedView{width: Fill height: Fill flow: Right padding: 14 spacing: 12 align: Align{y: 0.5}
+                draw_bg +: {color: #x1a2244 border_radius: 14.0 border_size: 1.0 border_color: #x2e3b6e}
+                Label{width: Fill text: "Walk 5k" draw_text +: {color: #xf8fafc text_style: theme.font_bold{font_size: 16}}}
+                st_c := Label{text: "Tap" draw_text +: {color: #x34d399 text_style: theme.font_bold{font_size: 14}}}
+            }
+        }
+    }
+    reset_btn := ButtonFlat{
+        width: Fill height: 48 text: "Reset Day"
+        draw_bg +: {color: #x1a2244 border_radius: 12.0 border_size: 1.0 border_color: #x2e3b6e}
+        draw_text +: {color: #xfb7185 text_style: theme.font_bold{font_size: 15}}
+        on_click: || reset_all()
+    }
+}

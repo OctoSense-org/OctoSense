@@ -1,0 +1,107 @@
+let entries = []
+
+fn parse_cents(raw){
+    let v = raw.trim().replace("$", "").replace(",", "").to_f64()
+    if !(v > 0) { return -1 }
+    return round(v * 100)
+}
+
+fn format_cents(cents){
+    let a = abs(cents)
+    let rem = a % 100
+    let pad = if rem < 10 { "0" + rem } else { "" + rem }
+    return (if cents < 0 { "-$" } else { "$" }) + floor(a / 100) + "." + pad
+}
+
+fn total_cents(){
+    let sum = 0
+    for e in entries { sum += e.cents }
+    return sum
+}
+
+fn save(){
+    fs.write("expenses.json", {entries: entries}.to_json())
+}
+
+fn refresh(){
+    ui.total_lbl.set_text(format_cents(total_cents()))
+    ui.list.render()
+}
+
+fn load(){
+    if fs.exists("expenses.json") {
+        let loaded = try {
+            let saved = fs.read("expenses.json").parse_json()
+            let arr = saved.entries
+            if arr != nil && arr.len() >= 0 { entries = arr }
+            true
+        } catch { false }
+        let _ = loaded
+    }
+    refresh()
+}
+
+fn add_expense(){
+    let title = ui.title_in.text().trim()
+    let cents = parse_cents(ui.amount_in.text())
+    if title.len() == 0 || cents <= 0 { return }
+    entries.push({title: title cents: cents})
+    ui.title_in.set_text("")
+    ui.amount_in.set_text("")
+    save()
+    refresh()
+}
+
+fn clear_expenses(){
+    entries = []
+    save()
+    refresh()
+}
+
+start_timeout(0.05, || load())
+
+SolidView{width: Fill height: Fill flow: Down padding: 16 spacing: 12 draw_bg.color: #xfbf6ee
+    RoundedView{width: Fill height: Fit flow: Down padding: 18 spacing: 8
+        draw_bg +: {color: #x4d1f47 border_radius: 16.0}
+        Label{text: "Total Spend" draw_text +: {color: #xfde68a text_style: theme.font_bold{font_size: 13}}}
+        total_lbl := Label{text: "$0.00" draw_text +: {color: #xfff7ed text_style: theme.font_bold{font_size: 36}}}
+    }
+    View{width: Fill height: Fit flow: Right spacing: 8
+        title_in := TextInput{
+            width: Fill height: 48 empty_text: "Item"
+            draw_bg +: {color: #xfffffd border_radius: 10.0 border_size: 1.0 border_color: #xe6d8c5}
+            draw_text +: {color: #x1f1916}
+        }
+        amount_in := TextInput{
+            width: 110 height: 48 empty_text: "0.00"
+            draw_bg +: {color: #xfffffd border_radius: 10.0 border_size: 1.0 border_color: #xe6d8c5}
+            draw_text +: {color: #x1f1916}
+        }
+        add_btn := ButtonFlat{
+            width: 72 height: 48 text: "Add"
+            draw_bg +: {color: #xb4533c color_hover: #x9a3412 border_radius: 10.0}
+            draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 15}}
+            on_click: || add_expense()
+        }
+    }
+    RoundedView{width: Fill height: Fill padding: 12
+        draw_bg +: {color: #xfffffd border_radius: 14.0 border_size: 1.0 border_color: #xe6d8c5}
+        list := ScrollYView{width: Fill height: Fill flow: Down spacing: 8 on_render: || {
+            if entries.len() == 0 {
+                Label{text: "No expenses recorded." draw_text +: {color: #x6e5f55 text_style: theme.font_regular{font_size: 15}}}
+            }
+            for e in entries {
+                View{width: Fill height: Fit flow: Right padding: 8
+                    Label{width: Fill height: Fit flow: Flow.Right { wrap: true } text: e.title draw_text +: {color: #x1f1916 text_style: theme.font_regular{font_size: 15}}}
+                    Label{text: format_cents(e.cents) draw_text +: {color: #x1f1916 text_style: theme.font_bold{font_size: 15}}}
+                }
+            }
+        }}
+    }
+    clear_btn := ButtonFlat{
+        width: Fill height: 48 text: "Clear"
+        draw_bg +: {color: #xfffffd border_radius: 12.0 border_size: 1.0 border_color: #xe6d8c5}
+        draw_text +: {color: #xc43c35 text_style: theme.font_bold{font_size: 15}}
+        on_click: || clear_expenses()
+    }
+}
