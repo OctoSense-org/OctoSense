@@ -681,11 +681,81 @@ impl StudioApp {
             .borrow::<Splash>()
             .and_then(|s| cx.script_ref_vm_id(&s.view.source));
         let mut scroll_y = Vec::new();
+        let mut overlay_views = Vec::new();
+        let mut control_candidates: Vec<(String, String, ScriptObject, [i64; 4])> = Vec::new();
+        let mut control_colors: Vec<(String, String, [i64; 4], Option<String>, Option<String>)> =
+            Vec::new();
+        let mut zero_size_nodes: Vec<Value> = Vec::new();
+        let script_color_argb = |vm: &ScriptVm, obj: ScriptObject, field: LiveId| -> Option<String> {
+            let draw = vm.bx.heap.value(obj, field.into(), NoTrap).as_object()?;
+            let c = vm.bx.heap.value(draw, id!(color).into(), NoTrap).as_color()?;
+            let v = Vec4f::from_u32(c);
+            let b = |f: f32| (f.clamp(0.0, 1.0) * 255.0).round() as u32;
+            Some(format!(
+                "#{:02x}{:02x}{:02x}{:02x}",
+                b(v.w),
+                b(v.x),
+                b(v.y),
+                b(v.z)
+            ))
+        };
+        for row in &rows {
+            if row.ty == "Splash" {
+                continue;
+            }
+            let widget = tree.widget(WidgetUid(row.uid));
+            if row.ty == "View"
+                && name_counts.get(&row.name) == Some(&1)
+                && widget
+                    .borrow::<makepad_widgets::view::View>()
+                    .is_some_and(|v| matches!(v.layout.flow, Flow::Overlay))
+            {
+                overlay_views.push(row.name.clone());
+            }
+            let area = widget.area();
+            if area.is_valid(cx) {
+                let r = area.rect_union(cx, false);
+                if (r.size.x <= 0.0 || r.size.y <= 0.0)
+                    && (matches!(
+                        row.ty.as_str(),
+                        "Button" | "TextInput" | "GestureView" | "CheckBox"
+                    ) || (row.ty == "Label" && !widget.text().trim().is_empty()))
+                {
+                    zero_size_nodes.push(json!({
+                        "i": -1,
+                        "parent": -1,
+                        "id": row.name,
+                        "kind": row.ty,
+                        "x": r.pos.x.round() as i64,
+                        "y": r.pos.y.round() as i64,
+                        "w": r.size.x.round() as i64,
+                        "h": r.size.y.round() as i64,
+                        "cw": 0,
+                        "ch": 0,
+                        "text": widget.text().trim()
+                    }));
+                } else if r.size.x > 0.0
+                    && r.size.y > 0.0
+                    && matches!(row.ty.as_str(), "Button" | "TextInput")
+                {
+                    let source = widget.script_source();
+                    if source != ScriptObject::ZERO {
+                        let rect = [
+                            r.pos.x.round() as i64,
+                            r.pos.y.round() as i64,
+                            r.size.x.round() as i64,
+                            r.size.y.round() as i64,
+                        ];
+                        control_candidates.push((row.ty.clone(), row.name.clone(), source, rect));
+                    }
+                }
+            }
+        }
         if let Some(vm) = vm {
             widget_async::with_isolate(cx, vm, |cx| {
                 cx.with_vm(|vm| {
                     for row in &rows {
-                        if name_counts.get(&row.name) != Some(&1) {
+                        if row.ty == "Splash" || name_counts.get(&row.name) != Some(&1) {
                             continue;
                         }
                         let source = tree.widget(WidgetUid(row.uid)).script_source();
@@ -709,21 +779,66 @@ impl StudioApp {
                             }
                         }
                     }
+                    for (ty, name, source, rect) in &control_candidates {
+                        let fg = script_color_argb(vm, *source, id!(draw_text));
+                        let bg = script_color_argb(vm, *source, id!(draw_bg));
+                        if fg.is_some() || bg.is_some() {
+                            control_colors.push((ty.clone(), name.clone(), *rect, fg, bg));
+                        }
+                    }
                 })
             });
         }
         if let Some(nodes) = geometry["widgets"].as_array_mut() {
-            for node in nodes {
+            let mut matched = vec![false; control_colors.len()];
+            for node in nodes.iter_mut() {
                 let is_scroll = node["id"]
                     .as_str()
                     .is_some_and(|name| scroll_y.iter().any(|id| id == name));
                 if is_scroll {
                     node["scroll_y"] = json!(true);
                 }
+                let is_overlay = node["id"]
+                    .as_str()
+                    .is_some_and(|name| overlay_views.iter().any(|id| id == name));
+                if is_overlay {
+                    node["overlay"] = json!(true);
+                }
+                if let (Some(kind), Some(id), Some(x), Some(y), Some(w), Some(h)) = (
+                    node["kind"].as_str(),
+                    node["id"].as_str(),
+                    node["x"].as_i64(),
+                    node["y"].as_i64(),
+                    node["w"].as_i64(),
+                    node["h"].as_i64(),
+                ) {
+                    if let Some((idx, (_, _, _, fg, bg))) = control_colors
+                        .iter()
+                        .enumerate()
+                        .find(|(idx, (ty, name, rect, _, _))| {
+                            !matched[*idx] && ty == kind && name == id && *rect == [x, y, w, h]
+                        })
+                    {
+                        matched[idx] = true;
+                        if node.get("fg").is_none() {
+                            if let Some(fg) = fg {
+                                node["fg"] = json!(fg);
+                            }
+                        }
+                        if node.get("bg").is_none() {
+                            if let Some(bg) = bg {
+                                node["bg"] = json!(bg);
+                            }
+                        }
+                    }
+                }
             }
+            nodes.extend(zero_size_nodes);
         }
         let checks = check_geometry(&geometry);
-        json!({"widgets":widgets,"geometry":geometry,"tree":tree.compact_dump(cx),"checks":checks})
+        // Put `checks` first so reading the prefix of snapshot_path sees layout
+        // and contrast findings immediately within the model's read budget.
+        json!({"checks":checks,"widgets":widgets,"geometry":geometry,"tree":tree.compact_dump(cx)})
     }
     fn target(&self, cx: &mut Cx, id: &str) -> Result<DVec2, String> {
         let snapshot = self.instrument(cx);
@@ -801,16 +916,12 @@ impl StudioApp {
         {
             return Err("studio_input_not_editable".into());
         }
-        if !text.is_empty() {
-            let selection = input.selection();
-            // Keep the native input filter, undo history and on_change handler.
+        let current_len = input.text().len();
+        if !text.is_empty() || current_len > 0 {
+            // Replace the entire field contents (including clearing on "") while
+            // keeping the native input filter, undo history and on_change handler.
             widget_async::with_isolate(cx, vm, |cx| {
-                input.replace_range(
-                    cx,
-                    selection.start().index..selection.end().index,
-                    text,
-                    UndoGroup::New,
-                )
+                input.replace_range(cx, 0..current_len, text, UndoGroup::New)
             })
             .map_err(|_| "studio_input_text_rejected")?;
         }
@@ -1038,21 +1149,100 @@ fn check_geometry(geometry: &Value) -> Value {
     if let Some(nodes) = geometry["widgets"].as_array() {
         let by_index: HashMap<i64, &Value> = nodes
             .iter()
-            .filter_map(|node| node["i"].as_i64().map(|i| (i, node)))
+            .filter_map(|node| node["i"].as_i64().filter(|&i| i >= 0).map(|i| (i, node)))
             .collect();
+        let mut by_parent: HashMap<i64, Vec<&Value>> = HashMap::new();
         for node in nodes {
             let n = |key: &str| node[key].as_f64().unwrap_or(0.0);
             let kind = node["kind"].as_str().unwrap_or("");
-            if (kind.contains("Label") || kind.contains("TextInput"))
+            let is_text_or_interactive = matches!(kind, "Button" | "TextInput" | "GestureView" | "CheckBox")
+                || kind.contains("Button")
+                || kind.contains("TextInput")
+                || kind.contains("GestureView")
+                || (kind.contains("Label")
+                    && node["text"].as_str().is_some_and(|s| !s.trim().is_empty()));
+            if is_text_or_interactive && (n("w") <= 0. || n("h") <= 0.) {
+                findings.push(json!({
+                    "code":"zero_size_widget","severity":"error",
+                    "id":node["id"],"kind":kind,
+                    "w":n("w").round() as i64,"h":n("h").round() as i64
+                }));
+                continue;
+            }
+            if (kind.contains("Label") || kind.contains("TextInput") || kind.contains("Button"))
                 && node["text"].as_str().is_some_and(|s| !s.is_empty())
                 && (n("cw") + 1. < n("w") || n("ch") + 1. < n("h"))
                 && !scroll_explains_clip(node, &by_index)
             {
-                findings.push(json!({"code":"text_clipped","severity":"error","id":node["id"]}));
+                let mut finding = json!({
+                    "code":"text_clipped","severity":"error",
+                    "id":node["id"],"kind":kind,
+                    "w":n("w").round() as i64,"h":n("h").round() as i64,
+                    "cw":n("cw").round() as i64,"ch":n("ch").round() as i64
+                });
+                if let Some(i) = node["i"].as_i64().filter(|&i| i >= 0) {
+                    finding["i"] = json!(i);
+                }
+                findings.push(finding);
             }
-            if kind.contains("Button") && (n("w") < 44. || n("h") < 44.) {
-                findings
-                    .push(json!({"code":"small_tap_target","severity":"warning","id":node["id"]}));
+            if (kind.contains("Button")
+                || kind.contains("TextInput")
+                || kind.contains("GestureView"))
+                && (n("w") < 44. || n("h") < 44.)
+            {
+                findings.push(json!({
+                    "code":"small_tap_target","severity":"warning",
+                    "id":node["id"],"kind":kind,
+                    "w":n("w").round() as i64,"h":n("h").round() as i64
+                }));
+            }
+            if (kind.contains("Label") || kind.contains("Button") || kind.contains("TextInput"))
+                && node.get("cx").and_then(Value::as_f64).is_some()
+                && node.get("cy").and_then(Value::as_f64).is_some()
+                && n("cw") > 0.
+                && n("ch") > 0.
+            {
+                if let Some(parent) = node["parent"].as_i64().filter(|&p| p >= 0) {
+                    if !by_index
+                        .get(&parent)
+                        .is_some_and(|p| p["overlay"] == true)
+                    {
+                        by_parent.entry(parent).or_default().push(node);
+                    }
+                }
+            }
+        }
+        let mut overlaps = 0usize;
+        let mut parent_ids: Vec<i64> = by_parent.keys().copied().collect();
+        parent_ids.sort_unstable();
+        'outer: for parent in parent_ids {
+            let siblings = &by_parent[&parent];
+            for i in 0..siblings.len() {
+                for j in (i + 1)..siblings.len() {
+                    let a = siblings[i];
+                    let b = siblings[j];
+                    let ax0 = a["cx"].as_f64().unwrap_or(0.0);
+                    let ay0 = a["cy"].as_f64().unwrap_or(0.0);
+                    let ax1 = ax0 + a["cw"].as_f64().unwrap_or(0.0);
+                    let ay1 = ay0 + a["ch"].as_f64().unwrap_or(0.0);
+                    let bx0 = b["cx"].as_f64().unwrap_or(0.0);
+                    let by0 = b["cy"].as_f64().unwrap_or(0.0);
+                    let bx1 = bx0 + b["cw"].as_f64().unwrap_or(0.0);
+                    let by1 = by0 + b["ch"].as_f64().unwrap_or(0.0);
+                    let ow = ax1.min(bx1) - ax0.max(bx0);
+                    let oh = ay1.min(by1) - ay0.max(by0);
+                    if ow >= 4.0 && oh >= 4.0 {
+                        findings.push(json!({
+                            "code":"sibling_overlap","severity":"warning",
+                            "id":a["id"],"other_id":b["id"],
+                            "overlap_w":ow.round() as i64,"overlap_h":oh.round() as i64
+                        }));
+                        overlaps += 1;
+                        if overlaps >= 8 {
+                            break 'outer;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1583,5 +1773,103 @@ mod tests {
             )["pass"],
             true
         );
+    }
+
+    #[test]
+    fn check_geometry_detects_button_clipping_zero_size_small_inputs_and_sibling_overlap() {
+        let report = check_geometry(&json!({"widgets":[
+            {"i":1,"parent":0,"id":"row","kind":"View","x":0,"y":0,"w":300,"h":100,"cx":0,"cy":0,"cw":300,"ch":100},
+            {"i":2,"parent":1,"id":"save","kind":"Button","text":"Save Changes","x":0,"y":0,"w":120,"h":48,"cx":0,"cy":0,"cw":60,"ch":48},
+            {"i":3,"parent":1,"id":"ghost","kind":"TextInput","text":"","x":0,"y":50,"w":0,"h":44,"cx":0,"cy":50,"cw":0,"ch":0},
+            {"i":4,"parent":1,"id":"search","kind":"TextInput","text":"ok","x":10,"y":10,"w":100,"h":32,"cx":10,"cy":10,"cw":100,"ch":32},
+            {"i":5,"parent":1,"id":"cardTap","kind":"GestureView","x":120,"y":10,"w":40,"h":40,"cx":120,"cy":10,"cw":40,"ch":40}
+        ]}));
+        assert_eq!(report["pass"], false);
+        let findings = report["findings"].as_array().unwrap();
+        assert!(findings.iter().any(|f| f["code"] == "text_clipped" && f["id"] == "save"));
+        assert!(findings.iter().any(|f| f["code"] == "zero_size_widget" && f["id"] == "ghost"));
+        assert!(findings.iter().any(|f| f["code"] == "small_tap_target" && f["id"] == "search"));
+        assert!(findings.iter().any(|f| f["code"] == "small_tap_target" && f["id"] == "cardTap"));
+        assert!(findings.iter().any(|f| f["code"] == "sibling_overlap" && f["id"] == "save" && f["other_id"] == "search"));
+
+        // Intentional flow: Overlay parents suppress sibling_overlap warnings.
+        let overlay = check_geometry(&json!({"widgets":[
+            {"i":1,"parent":0,"id":"hero","kind":"View","overlay":true,"x":0,"y":0,"w":200,"h":100,"cx":0,"cy":0,"cw":200,"ch":100},
+            {"i":2,"parent":1,"id":"a","kind":"Label","text":"A","x":0,"y":0,"w":80,"h":48,"cx":0,"cy":0,"cw":80,"ch":48},
+            {"i":3,"parent":1,"id":"b","kind":"Label","text":"B","x":10,"y":10,"w":80,"h":48,"cx":10,"cy":10,"cw":80,"ch":48}
+        ]}));
+        assert_eq!(overlay["pass"], true);
+        assert!(overlay["findings"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn enter_text_replaces_existing_content_and_clears_on_empty_string() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let root = cx.with_vm(|vm| {
+            makepad_widgets::script_mod(vm);
+            super::script_mod(vm);
+            let value = script_eval!(vm, { use mod.widgets.* StudioApp{} });
+            WidgetRef::script_from_value(vm, value)
+        });
+        let card = root.splash(&mut cx, ids!(card));
+        card.set_text(
+            &mut cx,
+            r#"
+SolidView{width: Fill height: Fill flow: Down padding: 16 spacing: 12
+    note := TextInput{width: 240 height: 48 empty_text: "Note"}
+    amt := TextInput{width: 240 height: 48 is_numeric_only: true empty_text: "0"}
+}
+"#,
+        );
+        record_frame(&mut cx, &root);
+
+        {
+            let mut app = root.borrow_mut::<StudioApp>().unwrap();
+            app.enter_text(&mut cx, "note", "Coffee").unwrap();
+            app.enter_text(&mut cx, "note", "Matcha").unwrap();
+            app.enter_text(&mut cx, "amt", "12.50").unwrap();
+            assert!(app.enter_text(&mut cx, "amt", "abc").is_err());
+        }
+        record_frame(&mut cx, &root);
+        let snap1 = root.borrow::<StudioApp>().unwrap().instrument(&mut cx);
+        let text_of = |snap: &Value, id: &str| {
+            snap["widgets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["id"] == id)
+                .and_then(|w| w["text"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        assert_eq!(text_of(&snap1, "note"), "Matcha");
+        assert_eq!(text_of(&snap1, "amt"), "12.50");
+
+        // Clearing with "" wipes the existing value cleanly.
+        {
+            let mut app = root.borrow_mut::<StudioApp>().unwrap();
+            let actions = cx.capture_actions(|cx| app.enter_text(cx, "note", "").unwrap());
+            assert!(actions.iter().any(|a| matches!(
+                a.as_widget_action().cast(),
+                TextInputAction::Changed(v) if v.is_empty()
+            )));
+            // Clearing an already-empty field succeeds cleanly as a no-op.
+            app.enter_text(&mut cx, "note", "").unwrap();
+        }
+        record_frame(&mut cx, &root);
+        let snap2 = root.borrow::<StudioApp>().unwrap().instrument(&mut cx);
+        let note_row = snap2["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == "note")
+            .unwrap();
+        assert_eq!(note_row["value"], "");
+        assert_eq!(note_row["text"], "Note");
+        // Snapshot serializes checks first so read_file offset 0 sees findings.
+        let serialized = serde_json::to_string(&snap2).unwrap();
+        let checks_pos = serialized.find("\"checks\":").unwrap();
+        let widgets_pos = serialized.find("\"widgets\":").unwrap();
+        assert!(checks_pos < widgets_pos, "expected checks before widgets: {serialized}");
     }
 }

@@ -1339,18 +1339,61 @@ const INSPECT_ARTIFACT_BYTES: usize = 1024 * 1024;
 
 // Geometry IDs repeat in lists. Match the finding by node index, then
 // include only a bounded sample of text already visible to this caller.
+fn visible_text_for_node(snapshot: &Value, visible: &[&Value], index: u64) -> Option<String> {
+    let node = snapshot["geometry"]["widgets"]
+        .as_array()?
+        .iter()
+        .find(|n| n["i"].as_u64() == Some(index))?;
+    let kind = node["kind"].as_str()?;
+    let text = node["text"].as_str()?;
+    visible.iter().find(|w| {
+        w["type"] == kind
+            && w["id"] == node["id"]
+            && w["text"].as_str().map(str::trim) == Some(text)
+    })?;
+    Some(text.chars().take(40).collect())
+}
+
 fn first_low_label(snapshot: &Value, visible: &[&Value]) -> Option<Value> {
-    let finding = snapshot["checks"]["findings"].as_array()?.iter()
+    let finding = snapshot["checks"]["findings"]
+        .as_array()?
+        .iter()
         .find(|f| f["code"] == "low_text_contrast")?;
     let index = finding["i"].as_u64()?;
     let ratio = finding["ratio"].as_f64()?;
-    let node = snapshot["geometry"]["widgets"].as_array()?.iter()
-        .find(|n| n["i"].as_u64() == Some(index) && n["kind"] == "Label")?;
-    let text = node["text"].as_str()?;
-    visible.iter().find(|w| {
-        w["type"] == "Label" && w["id"] == node["id"] && w["text"].as_str().map(str::trim) == Some(text)
-    })?;
-    Some(json!({"ratio":ratio,"text":text.chars().take(40).collect::<String>()}))
+    let text = visible_text_for_node(snapshot, visible, index)?;
+    Some(json!({"ratio":ratio,"text":text}))
+}
+
+fn compact_findings(snapshot: &Value, visible: &[&Value], limit: usize) -> Vec<Value> {
+    let Some(raw) = snapshot["checks"]["findings"].as_array() else {
+        return Vec::new();
+    };
+    let mut ordered: Vec<&Value> = raw.iter().collect();
+    ordered.sort_by_key(|f| if f["severity"] == "error" { 0u8 } else { 1u8 });
+    let mut out = Vec::new();
+    for f in ordered.into_iter().take(limit) {
+        let mut entry = serde_json::Map::new();
+        for key in ["code", "severity", "id", "other_id", "kind"] {
+            if let Some(s) = f[key].as_str() {
+                entry.insert(key.into(), json!(s.chars().take(48).collect::<String>()));
+            }
+        }
+        for key in ["w", "h", "cw", "ch", "overlap_w", "overlap_h", "ratio"] {
+            if f[key].is_number() {
+                entry.insert(key.into(), f[key].clone());
+            }
+        }
+        if let Some(index) = f["i"].as_u64() {
+            if let Some(text) = visible_text_for_node(snapshot, visible, index) {
+                entry.insert("text".into(), json!(text));
+            }
+        }
+        if !entry.is_empty() {
+            out.push(Value::Object(entry));
+        }
+    }
+    out
 }
 
 fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<Value, String> {
@@ -1379,18 +1422,55 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
             summary["first_low"] = sample;
         }
     }
+    let mut top_findings = compact_findings(&full["snapshot"], &widgets, 6);
+    let runtime_errors: Vec<Value> = full["snapshot"]["checks"]["runtime_errors"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .rev()
+                .take(4)
+                .rev()
+                .filter_map(Value::as_str)
+                .map(|s| json!(s.chars().take(160).collect::<String>()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut checks_out = json!({
+        "pass": full["snapshot"]["checks"]["pass"],
+        "label_contrast": summary,
+        "finding_count": findings.map_or(0, |f| f.len()),
+        "error_count": findings.map_or(0, |f| f.iter().filter(|v| v["severity"] == "error").count())
+    });
+    if !top_findings.is_empty() {
+        checks_out["findings"] = Value::Array(top_findings.clone());
+    }
+    if !runtime_errors.is_empty() {
+        checks_out["runtime_errors"] = Value::Array(runtime_errors);
+    }
     let mut result = json!({
         "instance_id": full["instance_id"], "path": full["path"],
         "snapshot_path": snapshot_path, "width": full["width"], "height": full["height"],
         "settled": full["settled"], "offset": offset, "total_widgets": widgets.len(),
         "next_offset": null,
-        "snapshot": {"widgets": [], "checks": {
-            "pass": full["snapshot"]["checks"]["pass"],
-            "label_contrast": summary,
-            "finding_count": findings.map_or(0, |f| f.len()),
-            "error_count": findings.map_or(0, |f| f.iter().filter(|v| v["severity"] == "error").count())
-        }}
+        "snapshot": {"widgets": [], "checks": checks_out}
     });
+    // Reserve budget for widget selectors by trimming findings if metadata is heavy.
+    while !top_findings.is_empty()
+        && serde_json::to_vec(&result)
+            .map_err(|e| e.to_string())?
+            .len()
+            > INSPECT_REPLY_BYTES.saturating_sub(600)
+    {
+        top_findings.pop();
+        if top_findings.is_empty() {
+            result["snapshot"]["checks"]
+                .as_object_mut()
+                .unwrap()
+                .remove("findings");
+        } else {
+            result["snapshot"]["checks"]["findings"] = Value::Array(top_findings.clone());
+        }
+    }
     for (i, widget) in widgets.iter().enumerate().skip(offset) {
         let mut row = json!({"selector":widget["selector"], "type":widget["type"],
             "visible":true, "enabled":widget["enabled"]});
@@ -1553,6 +1633,47 @@ mod tests {
         );
         full["snapshot"]["widgets"][2]["selector"] = json!("x".repeat(4000));
         assert!(compact_inspect(&full, "artifact.json", 0).is_err());
+    }
+
+    #[test]
+    fn compact_inspect_surfaces_prioritized_findings_and_runtime_errors_within_budget() {
+        let full = json!({"snapshot":{
+            "widgets":[
+                {"id":"save","selector":"save@0","type":"Button","visible":true,"enabled":true,"text":"Save Expense"},
+                {"id":"hidden","selector":"hidden@0","type":"Label","visible":false,"text":"Secret"}
+            ],
+            "geometry":{"widgets":[
+                {"i":2,"id":"save","kind":"Button","text":"Save Expense"},
+                {"i":3,"id":"hidden","kind":"Label","text":"Secret"}
+            ]},
+            "checks":{
+                "pass":false,
+                "findings":[
+                    {"code":"small_tap_target","severity":"warning","id":"chip","kind":"Button","w":30,"h":30},
+                    {"code":"text_clipped","severity":"error","i":2,"id":"save","kind":"Button","w":120,"h":48,"cw":60,"ch":48},
+                    {"code":"low_text_contrast","severity":"warning","i":3,"id":"hidden","ratio":1.2}
+                ],
+                "runtime_errors":["main.splash:12:4: variable missing not found"],
+                "label_contrast":{"status":"low_contrast","checked":1,"low":1,"unknown":0}
+            }
+        }});
+        let page = compact_inspect(&full, "artifact.json", 0).unwrap();
+        let checks = &page["snapshot"]["checks"];
+        assert_eq!(checks["error_count"], 1);
+        assert_eq!(checks["finding_count"], 3);
+        let findings = checks["findings"].as_array().unwrap();
+        assert_eq!(findings[0]["code"], "text_clipped");
+        assert_eq!(findings[0]["id"], "save");
+        assert_eq!(findings[0]["text"], "Save Expense");
+        assert_eq!(findings[0]["cw"], 60);
+        // Hidden widget text must not leak into compact findings either.
+        let hidden = findings.iter().find(|f| f["id"] == "hidden").unwrap();
+        assert!(hidden.get("text").is_none());
+        assert_eq!(
+            checks["runtime_errors"],
+            json!(["main.splash:12:4: variable missing not found"])
+        );
+        assert!(serde_json::to_vec(&page).unwrap().len() <= INSPECT_REPLY_BYTES);
     }
 
     fn owner() -> Owner {

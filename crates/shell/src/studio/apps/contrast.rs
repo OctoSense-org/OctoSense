@@ -8,17 +8,46 @@ const WARN_BELOW: f64 = 3.0;
 type Rgb = [u8; 3];
 
 // WidgetTree geometry records #AARRGGBB from the drawn instances.
-fn opaque(value: &Value) -> Option<Rgb> {
+enum BgColor {
+    Opaque(Rgb),
+    Transparent,
+    Translucent,
+}
+
+fn parse_argb(value: &Value) -> Option<BgColor> {
     let hex = value.as_str()?.strip_prefix('#')?;
     if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let [alpha, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
-    (alpha == 255).then_some([r, g, b])
+    Some(match alpha {
+        255 => BgColor::Opaque([r, g, b]),
+        0 => BgColor::Transparent,
+        _ => BgColor::Translucent,
+    })
 }
 
-fn background(label: &Value, by_index: &HashMap<i64, &Value>) -> Option<Rgb> {
-    let mut parent = label["parent"].as_i64()?;
+fn opaque(value: &Value) -> Option<Rgb> {
+    match parse_argb(value)? {
+        BgColor::Opaque(rgb) => Some(rgb),
+        BgColor::Transparent | BgColor::Translucent => None,
+    }
+}
+
+fn background(node: &Value, by_index: &HashMap<i64, &Value>) -> Option<Rgb> {
+    // Filled controls (Button/ButtonFlat/TextInput) paint their own background.
+    // A fully transparent control fill falls through to its enclosing View; a
+    // translucent fill cannot be skipped.
+    if node["kind"] != "Label" {
+        if let Some(bg) = node.get("bg") {
+            match parse_argb(bg)? {
+                BgColor::Opaque(rgb) => return Some(rgb),
+                BgColor::Translucent => return None,
+                BgColor::Transparent => {}
+            }
+        }
+    }
+    let mut parent = node["parent"].as_i64()?;
     for _ in 0..64 {
         let view = by_index.get(&parent)?;
         if view["kind"] != "View" {
@@ -69,8 +98,20 @@ impl Frame<'_> {
         if node["cw"].as_f64()? < node["w"].as_f64()? || node["ch"].as_f64()? < node["h"].as_f64()? {
             return None;
         }
-        let (x0, x1) = self.axis(node, "x", "w", self.width)?;
-        let (y0, y1) = self.axis(node, "y", "h", self.height)?;
+        let (mut x0, mut x1) = self.axis(node, "x", "w", self.width)?;
+        let (mut y0, mut y1) = self.axis(node, "y", "h", self.height)?;
+        // Buttons and TextInputs often have rounded corners or 1-2px borders at
+        // the outer edge; inset slightly so interior fill and ink are sampled.
+        if node["kind"] != "Label" {
+            let ix = ((x1 - x0) / 8).min(6);
+            let iy = ((y1 - y0) / 8).min(6);
+            if x0 + ix * 2 < x1 && y0 + iy * 2 < y1 {
+                x0 += ix;
+                x1 -= ix;
+                y0 += iy;
+                y1 -= iy;
+            }
+        }
         // A shader, image or overlaid sibling can invalidate the apparent
         // colors. Look for solid backing and actual ink. Allow antialiasing
         // between them, but give up on unrelated colors. Bound the work
@@ -132,7 +173,8 @@ pub(super) fn inspect(snapshot: &mut Value, width: usize, height: usize, rgba: &
         });
     let (mut checked, mut unknown, mut warnings) = (0, 0, Vec::new());
     for node in nodes {
-        if node["kind"] != "Label"
+        let kind = node["kind"].as_str().unwrap_or("");
+        if !matches!(kind, "Label" | "Button" | "TextInput")
             || !node["text"].as_str().is_some_and(|s| !s.trim().is_empty())
             || node["cw"] == 0
             || node["ch"] == 0
@@ -140,13 +182,18 @@ pub(super) fn inspect(snapshot: &mut Value, width: usize, height: usize, rgba: &
             continue;
         }
         let Some(ratio) = frame.as_ref().and_then(|f| f.measure(node, &by_index)) else {
-            unknown += 1;
+            // Shader/gradient controls can fail flat-fill sampling without
+            // invalidating Label contrast; keep unknown strict for Labels.
+            if kind == "Label" {
+                unknown += 1;
+            }
             continue;
         };
         checked += 1;
         if ratio < WARN_BELOW {
             warnings.push(json!({"code":"low_text_contrast", "severity":"warning",
-                "i":node["i"], "id":node["id"], "ratio":(ratio*100.).floor()/100.}));
+                "i":node["i"], "id":node["id"], "kind":kind,
+                "ratio":(ratio*100.).floor()/100.}));
         }
     }
     let low = warnings.len();
@@ -267,5 +314,54 @@ mod tests {
         for pixels in [&[][..], &pale[..200], &frame([8, 17, 31])] {
             assert_eq!(check(&populated(), pixels)["label_contrast"]["status"], "unknown");
         }
+    }
+
+    #[test]
+    fn button_and_text_input_low_contrast_uses_own_opaque_fill_or_transparent_fallback() {
+        let mut geometry = json!({"widgets":[
+            {"i":0,"parent":-1,"kind":"Splash","x":10,"y":39,"w":100,"h":80},
+            {"i":1,"parent":0,"kind":"View","bg":"#fffffdf9"},
+            {"i":2,"parent":1,"kind":"Button","id":"save","text":"Save",
+             "x":30,"y":79,"w":60,"h":48,"cw":60,"ch":48,
+             "fg":"#fff7fbff","bg":"#fffffdf9"}
+        ]});
+        // Frame with height >= 48 logical (200x160 @ 2x -> y 80..176 capped to 80..120; use h:20 inside 80h frame and filter by code).
+        geometry["widgets"][2]["h"] = json!(20);
+        geometry["widgets"][2]["ch"] = json!(20);
+        let checks = check(&geometry, &frame([247, 251, 255]));
+        assert_eq!(checks["label_contrast"]["status"], "low_contrast");
+        assert_eq!(checks["label_contrast"]["low"], 1);
+        let contrast_finding = checks["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "low_text_contrast")
+            .unwrap();
+        assert_eq!(contrast_finding["kind"], "Button");
+        assert_eq!(contrast_finding["id"], "save");
+
+        // Transparent Button/TextInput fill falls back to enclosing View bg.
+        geometry["widgets"][2]["kind"] = json!("TextInput");
+        geometry["widgets"][2]["id"] = json!("amount");
+        geometry["widgets"][2]["bg"] = json!("#00000000");
+        let ti_checks = check(&geometry, &frame([247, 251, 255]));
+        assert_eq!(ti_checks["label_contrast"]["status"], "low_contrast");
+        let ti_finding = ti_checks["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "low_text_contrast")
+            .unwrap();
+        assert_eq!(ti_finding["kind"], "TextInput");
+
+        // Dark ink resolves the contrast warning.
+        geometry["widgets"][2]["fg"] = json!("#ff08111f");
+        let ok_checks = check(&geometry, &frame([11, 20, 34]));
+        assert_eq!(ok_checks["label_contrast"]["status"], "no_low_contrast_found");
+        assert!(!ok_checks["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "low_text_contrast"));
     }
 }
