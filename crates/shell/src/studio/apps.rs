@@ -2837,11 +2837,19 @@ SolidView{width: Fill height: Fill flow: Down padding: 16 spacing: 12
     Label{text: "Expenses"}
     View{width: Fill height: 0 flow: Down
         TextInput{width: 240 height: 48 empty_text: "Search"}
+        TextInput{width: 240 height: Fill empty_text: "Tag"}
         Label{text: "Filters"}
         Button{width: 0 height: 48 text: "Apply"}
     }
 }
 "#,
+        );
+        // The second field takes its height from the drawer, so it is drawn
+        // with none: the fixture holds a control the old check called lost.
+        let widgets = snapshot["widgets"].as_array().unwrap();
+        assert!(
+            widgets.iter().any(|w| w["type"] == "TextInput" && w["rect"][3].as_f64() == Some(0.0)),
+            "{widgets:?}"
         );
         assert_eq!(snapshot["checks"]["findings"], json!([]), "{}", snapshot["checks"]);
         assert_eq!(snapshot["checks"]["pass"], true);
