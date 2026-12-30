@@ -100,16 +100,17 @@ impl Frame<'_> {
         }
         let (mut x0, mut x1) = self.axis(node, "x", "w", self.width)?;
         let (mut y0, mut y1) = self.axis(node, "y", "h", self.height)?;
-        // Buttons and TextInputs often have rounded corners or 1-2px borders at
-        // the outer edge; inset slightly so interior fill and ink are sampled.
+        // Buttons and TextInputs have rounded corners and borders at the
+        // outer edge; sample inside them. A corner of radius r is cleared
+        // 0.3r in from both edges, and r is at most half the short side, so a
+        // sixth of that side clears even a pill, at any pixel density.
         if node["kind"] != "Label" {
-            let ix = ((x1 - x0) / 8).min(6);
-            let iy = ((y1 - y0) / 8).min(6);
-            if x0 + ix * 2 < x1 && y0 + iy * 2 < y1 {
-                x0 += ix;
-                x1 -= ix;
-                y0 += iy;
-                y1 -= iy;
+            let inset = (x1 - x0).min(y1 - y0) / 6;
+            if x0 + inset * 2 < x1 && y0 + inset * 2 < y1 {
+                x0 += inset;
+                x1 -= inset;
+                y0 += inset;
+                y1 -= inset;
             }
         }
         // A shader, image or overlaid sibling can invalidate the apparent
@@ -172,6 +173,7 @@ pub(super) fn inspect(snapshot: &mut Value, width: usize, height: usize, rgba: &
             rgba,
         });
     let (mut checked, mut unknown, mut warnings) = (0, 0, Vec::new());
+    let mut controls_unmeasured = 0;
     for node in nodes {
         let kind = node["kind"].as_str().unwrap_or("");
         if !matches!(kind, "Label" | "Button" | "TextInput")
@@ -184,8 +186,13 @@ pub(super) fn inspect(snapshot: &mut Value, width: usize, height: usize, rgba: &
         let Some(ratio) = frame.as_ref().and_then(|f| f.measure(node, &by_index)) else {
             // Shader/gradient controls can fail flat-fill sampling without
             // invalidating Label contrast; keep unknown strict for Labels.
+            // A control that keeps the theme's face has no plain colours to
+            // read either. Count them, so a clean status is not read as
+            // covering text nobody measured.
             if kind == "Label" {
                 unknown += 1;
+            } else {
+                controls_unmeasured += 1;
             }
             continue;
         };
@@ -206,6 +213,9 @@ pub(super) fn inspect(snapshot: &mut Value, width: usize, height: usize, rgba: &
     };
     let checks = &mut snapshot["checks"];
     checks["label_contrast"] = json!({"status":status, "checked":checked, "unknown":unknown, "low":low});
+    if controls_unmeasured > 0 {
+        checks["label_contrast"]["controls_unmeasured"] = json!(controls_unmeasured);
+    }
     if let Some(findings) = checks["findings"].as_array_mut() {
         findings.extend(warnings);
     }
@@ -363,5 +373,59 @@ mod tests {
             .unwrap()
             .iter()
             .any(|f| f["code"] == "low_text_contrast"));
+    }
+
+    #[test]
+    fn a_pill_button_is_measured_at_three_pixels_a_point() {
+        // 120 by 60 points drawn at 3x. The button is a pill 100 by 40
+        // points: its corners curve 60 pixels in from each end.
+        let (width, height) = (360usize, 180usize);
+        let (page, face, ink) = ([255u8, 253, 249], [20u8, 30, 60], [40u8, 50, 80]);
+        let mut pixels = [page[0], page[1], page[2], 255].repeat(width * height);
+        let (left, top, right, bottom, radius) = (30f64, 30f64, 330f64, 150f64, 60f64);
+        for y in 0..height {
+            for x in 0..width {
+                let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
+                if fx < left || fx > right || fy < top || fy > bottom {
+                    continue;
+                }
+                let nearest = fx.clamp(left + radius, right - radius);
+                if (fx - nearest).hypot(fy - (top + radius)) > radius {
+                    continue;
+                }
+                let lettering = (70..110).contains(&y) && (100..260).contains(&x) && (x / 7) % 4 == 0;
+                let offset = (y * width + x) * 4;
+                pixels[offset..offset + 3].copy_from_slice(if lettering { &ink } else { &face });
+            }
+        }
+        let geometry = json!({"widgets":[
+            {"i":0,"parent":-1,"kind":"Splash","x":0,"y":0,"w":120,"h":60},
+            {"i":1,"parent":0,"kind":"View","bg":"#fffffdf9"},
+            {"i":2,"parent":1,"kind":"Button","id":"-","text":"Save",
+             "x":10,"y":10,"w":100,"h":40,"cx":10,"cy":10,"cw":100,"ch":40,
+             "fg":"#ff283250","bg":"#ff141e3c"}
+        ]});
+        let mut snapshot = json!({"checks":super::super::check_geometry(&geometry),"geometry":geometry});
+        inspect(&mut snapshot, width, height, &pixels);
+        let contrast = &snapshot["checks"]["label_contrast"];
+        assert_eq!(contrast["checked"], 1, "{contrast}");
+        assert_eq!(contrast["status"], "low_contrast", "{contrast}");
+        assert!(contrast.get("controls_unmeasured").is_none(), "{contrast}");
+    }
+
+    #[test]
+    fn a_control_nobody_could_measure_is_counted() {
+        // A button that keeps the theme's face has no plain colours to read.
+        let mut geometry = populated();
+        geometry["widgets"].as_array_mut().unwrap().push(json!(
+            {"i":19,"parent":17,"kind":"Button","id":"-","text":"Add",
+             "x":30,"y":99,"w":60,"h":20,"cx":30,"cy":99,"cw":60,"ch":20}
+        ));
+        geometry["widgets"][4]["fg"] = json!("#ff08111f");
+        let checks = check(&geometry, &frame([11, 20, 34]));
+        // The label's own result stands, and the button is not hidden in it.
+        assert_eq!(checks["label_contrast"]["status"], "no_low_contrast_found");
+        assert_eq!(checks["label_contrast"]["checked"], 1);
+        assert_eq!(checks["label_contrast"]["controls_unmeasured"], 1);
     }
 }
