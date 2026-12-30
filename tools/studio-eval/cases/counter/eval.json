@@ -11,5 +11,6 @@
     { "action": "assert_text", "widget": "total", "equals": "7" },
     { "action": "tap", "widget": "reset_btn" },
     { "action": "assert_text", "widget": "total", "equals": "0" }
-  ]
+  ],
+  "expected_after_reload": { "id": "total", "equals": "0" }
 }

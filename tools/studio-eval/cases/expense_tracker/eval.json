@@ -15,5 +15,6 @@
     { "action": "assert_text", "widget": "total_lbl", "equals": "$8.25" },
     { "action": "tap", "widget": "clear_btn" },
     { "action": "assert_text", "widget": "total_lbl", "equals": "$0.00" }
-  ]
+  ],
+  "expected_after_reload": { "id": "total_lbl", "equals": "$0.00" }
 }

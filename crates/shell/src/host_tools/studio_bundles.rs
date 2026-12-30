@@ -145,8 +145,12 @@ pub fn stage(
     Ok(bundle)
 }
 
+/// Admit and lint a bundle as an authored one is, and say which limits its
+/// preview would run under.
 #[cfg(test)]
-pub(crate) fn check_authored_bundle(dir: &Path) -> Result<String, String> {
+pub(crate) fn check_authored_bundle(
+    dir: &Path,
+) -> Result<(String, crate::studio::apps::IsolateLimits), String> {
     let owner = Owner {
         app: "system".into(),
         session: SYSTEM_SESSION.into(),
@@ -159,7 +163,7 @@ pub(crate) fn check_authored_bundle(dir: &Path) -> Result<String, String> {
     };
     let bundle = admit_snapshot(dir.to_path_buf(), owner, tag, None)?;
     lint_authored_source(&bundle.source)?;
-    Ok(bundle.id.clone())
+    Ok((bundle.id.clone(), isolate_limits(&bundle)))
 }
 
 #[cfg(test)]

@@ -9,9 +9,15 @@
     { "action": "assert_text", "widget": "clock_lbl", "equals": "15:00" },
     { "action": "tap", "widget": "toggle_btn" },
     { "action": "assert_text", "widget": "status_lbl", "equals": "Focusing" },
+    { "action": "tick" },
+    { "action": "tick" },
+    { "action": "assert_text", "widget": "clock_lbl", "equals": "14:58" },
     { "action": "tap", "widget": "toggle_btn" },
     { "action": "assert_text", "widget": "status_lbl", "equals": "Paused" },
+    { "action": "tick" },
+    { "action": "assert_text", "widget": "clock_lbl", "equals": "14:58" },
     { "action": "tap", "widget": "p25" },
     { "action": "assert_text", "widget": "clock_lbl", "equals": "25:00" }
-  ]
+  ],
+  "expected_after_reload": { "id": "clock_lbl", "equals": "25:00" }
 }

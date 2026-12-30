@@ -10,5 +10,6 @@
     { "action": "assert_text", "widget": "count_lbl", "equals": "2 tasks" },
     { "action": "tap", "widget": "clear_btn" },
     { "action": "assert_text", "widget": "count_lbl", "equals": "0 tasks" }
-  ]
+  ],
+  "expected_after_reload": { "id": "count_lbl", "equals": "0 tasks" }
 }

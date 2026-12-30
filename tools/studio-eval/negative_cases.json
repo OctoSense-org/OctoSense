@@ -15,7 +15,7 @@
     "name": "vm_syntax_error",
     "stage": "vm",
     "source": "let broken = 1 + * 2\nView{Label{text: \"hi\"}}",
-    "expect_error_contains": ""
+    "expect_error_contains": "main.splash:1:"
   },
   {
     "name": "runtime_handler_error",

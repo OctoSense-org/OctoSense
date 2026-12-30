@@ -9,5 +9,6 @@
     { "action": "assert_text", "widget": "streak_lbl", "equals": "2 / 3 done" },
     { "action": "tap", "widget": "reset_btn" },
     { "action": "assert_text", "widget": "streak_lbl", "equals": "0 / 3 done" }
-  ]
+  ],
+  "expected_after_reload": { "id": "streak_lbl", "equals": "0 / 3 done" }
 }

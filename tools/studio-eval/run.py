@@ -4,8 +4,8 @@
 Executes the canonical offline Splash app corpus (and an optional generated
 bundle directory) against real offline bundle admission/lints, Splash VM
 validation, headless Cx::new layout checks, scripted touch/text interactions,
-runtime handler error capture, storage persistence & corrupt-JSON fault
-injection, and contrast calibration.
+runtime handler error capture, storage read back by a second run, corrupt-JSON
+fault injection, and contrast calibration.
 """
 import argparse
 import json
@@ -81,7 +81,8 @@ def main() -> int:
                 status = "PASS" if c.get("passed") else "FAIL"
                 print(
                     f"  [{status}] {c['name']}: id={c.get('bundle_id') or '-'} "
-                    f"steps={c.get('steps_run', 0)} faults={c.get('storage_faults_checked', 0)} "
+                    f"steps={c.get('steps_run', 0)} reload={'yes' if c.get('reload_checked') else 'no'} "
+                    f"faults={c.get('storage_faults_checked', 0)} "
                     f"findings={c.get('finding_count', 0)}"
                 )
                 if c.get("failure"):
