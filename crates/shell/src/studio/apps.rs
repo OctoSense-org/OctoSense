@@ -2651,6 +2651,94 @@ SolidView{width: Fill height: Fill flow: Down padding: 16
         }
     }
 
+    /// What the skill tells an author about `fs.*` (`debugging.md`): a call
+    /// that fails stops its handler there and is reported with its line; a
+    /// guarded call lets the handler finish and reports nothing.
+    #[test]
+    fn a_failed_file_call_stops_its_handler_and_is_reported() {
+        for (handler, quota, label, error) in [
+            ("fs.write(\"state.json\", \"{}\")", 0, "reached the call", Some("main.splash:4:14: write failed")),
+            ("fs.read(\"missing.json\")", 4096, "reached the call", Some("main.splash:4:13: file not found")),
+            ("fs.append(\"../x.json\", \"{}\")", 4096, "reached the call", Some("main.splash:4:15: path escapes the app's storage")),
+            ("let v = try { fs.read(\"missing.json\") } catch { nil }", 4096, "after", None),
+            ("if fs.exists(\"missing.json\") { fs.read(\"missing.json\") }", 4096, "after", None),
+        ] {
+            let mut cx = Cx::new(Box::new(|_, _| {}));
+            let root = cx.with_vm(|vm| {
+                makepad_widgets::script_mod(vm);
+                super::script_mod(vm);
+                let value = script_eval!(vm, { use mod.widgets.* StudioApp{} });
+                WidgetRef::script_from_value(vm, value)
+            });
+            let win = WindowHandle::new(&mut cx);
+            let win_id = win.window_id();
+            cx.windows[win_id].is_created = true;
+            cx.windows[win_id].window_geom.inner_size = dvec2(390., 600.);
+            cx.windows[win_id].window_geom.dpi_factor = 1.0;
+            let jail = std::env::temp_dir().join(format!("octosense-fs-rule-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&jail).unwrap();
+            let source = format!(
+                r#"
+fn go(){{
+    ui.lbl.set_text("reached the call")
+    {handler}
+    ui.lbl.set_text("after")
+}}
+SolidView{{width: Fill height: Fill flow: Down padding: 16
+    lbl := Label{{text: "Before" draw_text.color: #x111111}}
+    go := ButtonFlat{{width: 120 height: 48 text: "Run" on_click: || go()}}
+}}
+"#
+            );
+            let card = root.splash(&mut cx, ids!(card));
+            let limits = IsolateLimits { storage_quota: quota, instruction_budget: 5_000_000, memory_bytes: 16 << 20 };
+            seat_contained(&mut cx, &card, "studio/test-inst/main.splash", &jail, limits);
+            card.set_text(&mut cx, &source);
+            record_frame(&mut cx, &root);
+            {
+                let mut app = root.borrow_mut::<StudioApp>().unwrap();
+                app.enable_runtime_error_capture(&mut cx);
+                let abs = app.target(&mut cx, "go").unwrap();
+                for (time, state) in [(0.0, TouchState::Start), (0.03, TouchState::Stop)] {
+                    app.dispatch(
+                        &mut cx,
+                        &Event::TouchUpdate(TouchUpdateEvent {
+                            time,
+                            window_id: win_id,
+                            modifiers: Default::default(),
+                            touches: vec![TouchPoint {
+                                uid: 0x53545544,
+                                state,
+                                abs,
+                                time,
+                                rotation_angle: 0.0,
+                                force: 1.0,
+                                radius: dvec2(1., 1.),
+                                handled: Default::default(),
+                                sweep_lock: Default::default(),
+                            }],
+                        }),
+                    );
+                }
+            }
+            makepad_widgets::makepad_platform::makepad_script_std::handle_script_tasks(&mut cx);
+            record_frame(&mut cx, &root);
+            let mut app = root.borrow_mut::<StudioApp>().unwrap();
+            let errors = app.drain_runtime_errors(&mut cx);
+            let snapshot = app.instrument(&mut cx);
+            let _ = std::fs::remove_dir_all(&jail);
+            let shown: Vec<&str> = snapshot["widgets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|w| w["type"] == "Label")
+                .filter_map(|w| w["text"].as_str())
+                .collect();
+            assert_eq!(shown, [label], "{handler}");
+            assert_eq!(errors, error.into_iter().collect::<Vec<_>>(), "{handler}");
+        }
+    }
+
     #[test]
     fn check_geometry_detects_button_clipping_zero_size_small_inputs_and_sibling_overlap() {
         let report = check_geometry(&json!({"widgets":[

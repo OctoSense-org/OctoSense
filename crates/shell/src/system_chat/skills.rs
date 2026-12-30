@@ -220,7 +220,7 @@ mod tests {
         for rule in [
             "draws its widgets **once**, at build time",
             "**logged by the host**",
-            "**returns an error value, not `nil`**",
+            "**stops its handler at that line**",
             "`first_low`",
             "`controls_unmeasured",
             "try { theme.ui_apple == true } catch { false }",

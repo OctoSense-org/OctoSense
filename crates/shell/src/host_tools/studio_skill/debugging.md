@@ -19,10 +19,12 @@ What goes wrong without an error on screen, and how to read `studio.inspect`.
   screen and the script is not told. Read `runtime_errors` in the
   `studio.input` reply and `checks.runtime_errors` in `studio.inspect`, and
   confirm that each control changes what is drawn before `studio.install`.
-- A failed `fs.*` call **returns an error value, not `nil`**, and the code
-  after it keeps running: `file not found`, `path escapes the app's storage`,
-  `file too large`, `app storage is full`, `too many files`, `data must be a
-  string`, `not a directory`. `if v != nil` does not catch it. Test
+- A failed `fs.*` call **stops its handler at that line**: nothing after it
+  runs, and `runtime_errors` gets `main.splash:4:14: file not found` (or
+  `path escapes the app's storage`, `file too large`, `app storage is full`,
+  `too many files`, `data must be a string`, `not a directory`, and `write
+  failed` when the manifest does not declare `"storage"`). At the top level
+  the body goes on with an error value, which is not `nil`. Test
   `fs.exists(path)` before a read, and wrap a call that may fail:
   `let v = try { fs.read("state.json").parse_json() } catch { nil }`.
 
