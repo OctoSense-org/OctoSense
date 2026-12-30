@@ -93,6 +93,20 @@ impl Drop for Bundle {
 fn base() -> Result<PathBuf, String> {
     crate::octosense::paths::private_dir("studio").map_err(|e| e.to_string())
 }
+/// Scratch storage for one VM check: private, under an unpredictable name,
+/// and removed by the check. A crash can leave one behind, so the first check
+/// of a run clears what earlier runs left.
+pub(crate) fn check_scratch() -> Result<PathBuf, String> {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    let root = base()?;
+    SWEPT.call_once(|| {
+        let _ = std::fs::remove_dir_all(root.join("checks"));
+    });
+    private_child(
+        &private_child(&root, "checks")?,
+        &uuid::Uuid::new_v4().to_string(),
+    )
+}
 fn private_child(parent: &Path, child: &str) -> Result<PathBuf, String> {
     let path = parent.join(child);
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
@@ -1319,6 +1333,73 @@ fn project_preview_call(call: &HostToolCall) -> bool {
         && !call.turn_id.is_empty()
 }
 
+/// The limits a bundle's isolate runs under, for its preview and its VM check.
+fn isolate_limits(bundle: &Bundle) -> crate::studio::apps::IsolateLimits {
+    crate::studio::apps::IsolateLimits {
+        storage_quota: if bundle.policy.allows("storage") {
+            bundle.policy.storage_bytes
+        } else {
+            0
+        },
+        instruction_budget: bundle.policy.instruction_budget,
+        memory_bytes: bundle.policy.memory_bytes,
+    }
+}
+
+/// Run a bundle's VM check on the UI thread and wait for its verdict: `Err`
+/// is a source that failed, `Ok` says whether the check passed or was skipped.
+/// A check that cannot run (Home is not in front, the UI thread did not get
+/// to it) leaves the bundle unjudged instead of failing it: `studio.open`
+/// evaluates the same source under the same limits and reports a failure then.
+fn vm_check(bundle: &Bundle, timeout_ms: u64, stopped: impl Fn() -> bool) -> Result<String, String> {
+    if !crate::studio::apps::is_ui_ready() {
+        return Ok("skipped: ui_not_ready".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let withdraw = match crate::studio::apps::submit_validate(
+        bundle.source.clone(),
+        isolate_limits(bundle),
+        tx,
+    ) {
+        Ok(withdraw) => withdraw,
+        Err(reason) if reason == "not_foreground" || reason == "studio_busy" => {
+            return Ok(format!("skipped: {reason}"));
+        }
+        Err(reason) => return Err(reason),
+    };
+    let wait = std::time::Duration::from_millis(timeout_ms.saturating_sub(500).clamp(1, 15_000));
+    await_vm_check(&rx, &withdraw, wait, stopped)
+}
+
+fn await_vm_check(
+    verdict: &std::sync::mpsc::Receiver<Result<(), crate::studio::apps::CheckError>>,
+    withdraw: &std::sync::atomic::AtomicBool,
+    wait: std::time::Duration,
+    stopped: impl Fn() -> bool,
+) -> Result<String, String> {
+    use crate::studio::apps::CheckError;
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if stopped() {
+            withdraw.store(true, std::sync::atomic::Ordering::Release);
+            return Err("studio_cancelled_or_timed_out".into());
+        }
+        if std::time::Instant::now() >= deadline {
+            // Withdrawn, so a late UI turn does not run code nobody waits for.
+            withdraw.store(true, std::sync::atomic::Ordering::Release);
+            return Ok("skipped: studio_timeout".into());
+        }
+        match verdict.recv_timeout(std::time::Duration::from_millis(25)) {
+            Ok(Ok(())) => return Ok("passed".into()),
+            Ok(Err(CheckError::Source(detail))) => return Err(detail),
+            Ok(Err(CheckError::Unavailable(reason))) => return Ok(format!("skipped: {reason}")),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok("skipped: check_dropped".into()),
+        }
+    }
+}
+
 fn owner_key(owner: &Owner) -> String {
     serde_json::to_string(owner).expect("owner serializes")
 }
@@ -1336,6 +1417,7 @@ fn open_bundle(bundle: Arc<Bundle>, persistent: bool) -> Result<String, String> 
         sweep_stale_previews();
         private_child(&private_child(&base()?, "previews")?, &instance_id)?
     };
+    let limits = isolate_limits(&bundle);
     let admission = crate::studio::apps::stage_open(crate::studio::apps::OpenSpec {
         instance_id: instance_id.clone(),
         review: None,
@@ -1347,13 +1429,9 @@ fn open_bundle(bundle: Arc<Bundle>, persistent: bool) -> Result<String, String> 
         owner: owner_key(&bundle.owner),
         dev_tag: bundle.dev_tag.clone(),
         source: bundle.source.clone(),
-        storage_quota: if bundle.policy.allows("storage") {
-            bundle.policy.storage_bytes
-        } else {
-            0
-        },
-        instruction_budget: bundle.policy.instruction_budget,
-        memory_bytes: bundle.policy.memory_bytes,
+        storage_quota: limits.storage_quota,
+        instruction_budget: limits.instruction_budget,
+        memory_bytes: limits.memory_bytes,
         jail: jail.clone(),
         persistent,
         title: bundle.name.clone(),
@@ -1448,35 +1526,17 @@ pub fn execute(
                     makepad_widgets::SignalToUI::set_ui_signal();
                     return Ok(result);
                 }
-                if crate::studio::apps::is_ui_ready() {
-                    let (vtx, vrx) = std::sync::mpsc::channel();
-                    crate::studio::apps::submit_validate(bundle.source.clone(), vtx)?;
-                    let deadline = std::time::Instant::now()
-                        + std::time::Duration::from_millis(
-                            call.timeout_ms.saturating_sub(500).clamp(1, 15_000),
-                        );
-                    loop {
-                        if cancel.load(std::sync::atomic::Ordering::Acquire)
-                            || !reply.is_open()
-                            || !authorized()
-                            || std::time::Instant::now() >= deadline
-                        {
-                            return Err("studio_cancelled_or_timed_out".into());
-                        }
-                        match vrx.recv_timeout(std::time::Duration::from_millis(25)) {
-                            Ok(res) => {
-                                res?;
-                                break;
-                            }
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                            Err(_) => return Err("studio validator stopped".into()),
-                        }
-                    }
-                }
+                let vm_check = vm_check(&bundle, call.timeout_ms, || {
+                    cancel.load(std::sync::atomic::Ordering::Acquire)
+                        || !reply.is_open()
+                        || !authorized()
+                })?;
                 let main_changed = preview_id.as_ref().and_then(|_| {
                     crate::studio_app::store::main_splash_changed(&call.turn_id, bundle.source.as_bytes())
                 });
-                return Ok(bundle.check_summary(main_changed));
+                let mut summary = bundle.check_summary(main_changed);
+                summary["vm_check"] = json!(vm_check);
+                return Ok(summary);
             }
             "studio.uninstall" => {
                 let result = uninstall(call.args["app_id"].as_str().unwrap_or(""), &owner)?;
@@ -1771,6 +1831,70 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_vm_check_the_ui_never_runs_leaves_the_bundle_unjudged() {
+        use crate::studio::apps::CheckError;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let never = || false;
+
+        // The UI thread did not turn: skipped, not failed, and the queued
+        // entry is withdrawn so a later turn does not run it.
+        let (_held, verdict) = std::sync::mpsc::channel();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_millis(30), never),
+            Ok("skipped: studio_timeout".into())
+        );
+        assert!(withdraw.load(Ordering::Acquire));
+
+        // Home left the foreground while the check waited.
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Err(CheckError::Unavailable("not_foreground".into()))).unwrap();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Ok("skipped: not_foreground".into())
+        );
+
+        // A verdict is passed on as it is.
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Ok(())).unwrap();
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Ok("passed".into())
+        );
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Err(CheckError::Source("main.splash VM check failed: main.splash:2:1: x".into()))).unwrap();
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Err("main.splash VM check failed: main.splash:2:1: x".into())
+        );
+
+        // A cancelled call still ends as one, and withdraws its check.
+        let (_held, verdict) = std::sync::mpsc::channel();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), || true),
+            Err("studio_cancelled_or_timed_out".into())
+        );
+        assert!(withdraw.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn check_scratch_is_private_and_separate_for_each_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let first = check_scratch().unwrap();
+        let second = check_scratch().unwrap();
+        assert_ne!(first, second);
+        for dir in [&first, &second] {
+            assert!(dir.starts_with(base().unwrap().join("checks")));
+            let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn inspect_pages_keep_the_populated_label_warning_separate_from_layout() {
         let title = "路径😀".repeat(120);
