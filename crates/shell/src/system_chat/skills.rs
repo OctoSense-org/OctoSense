@@ -187,6 +187,147 @@ mod tests {
         assert!(body.contains("saved copy"));
     }
 
+    /// A topic file the agent is never told of is never read: each one is
+    /// named in `SKILL.md`, in the index and in the description of the tool
+    /// the agent calls first.
+    #[test]
+    fn every_studio_topic_file_is_named_where_the_agent_learns_of_it() {
+        use crate::host_tools::studio::skill::{topics, FILES, OFFERED};
+        let file = |name: &str| FILES.iter().find(|(path, _)| *path == name).unwrap().1;
+        let topics: Vec<&str> = topics().collect();
+        assert_eq!(topics, ["syntax.md", "widgets.md", "storage.md", "recipes.md", "debugging.md"]);
+        for topic in &topics {
+            let named = format!("`{topic}`");
+            assert!(file("SKILL.md").contains(&named), "SKILL.md does not name {topic}");
+            assert!(file("reference.md").contains(&named), "reference.md does not name {topic}");
+        }
+        if OFFERED {
+            let tools = crate::host_tools::studio::declarations(crate::host_tools::SYSTEM);
+            let check = tools.iter().find(|tool| tool["name"] == "studio.bundle_check").unwrap();
+            let description = check["description"].as_str().unwrap();
+            for topic in &topics {
+                assert!(description.contains(topic), "studio.bundle_check does not name {topic}");
+            }
+        }
+    }
+
+    /// Rules an app's author cannot learn from an error on screen. The split
+    /// into topic files left these out once.
+    #[test]
+    fn the_studio_skill_keeps_the_rules_that_fail_quietly() {
+        use crate::host_tools::studio::skill::FILES;
+        let all: String = FILES.iter().filter(|(path, _)| path.ends_with(".md")).map(|(_, text)| *text).collect();
+        for rule in [
+            "draws its widgets **once**, at build time",
+            "**logged by the host**",
+            "**returns an error value, not `nil`**",
+            "`first_low`",
+            "`controls_unmeasured",
+            "try { theme.ui_apple == true } catch { false }",
+        ] {
+            assert!(all.contains(rule), "no topic file says: {rule}");
+        }
+    }
+
+    /// The colors of one palette under the roles its text gives them, as
+    /// `recipes.md` and a style's prompt hint both write them: `page #x…`,
+    /// `hero ink #x…`, and `accent #x… (ink #x…)` for a color's own ink.
+    fn palette_roles(text: &str) -> std::collections::BTreeMap<String, String> {
+        let mut roles = std::collections::BTreeMap::new();
+        // The last role named outside a parenthesis, and the lowercase words
+        // read since the last color.
+        let (mut owner, mut words, mut inside) = (String::new(), Vec::new(), false);
+        let text = text.replace('`', "");
+        for raw in text.split_whitespace() {
+            inside |= raw.starts_with('(');
+            let token = raw.trim_matches(|c: char| "(),.;:".contains(c));
+            if let Some(hex) = token.strip_prefix("#x") {
+                let name = match words.join(" ").as_str() {
+                    "cards" => "card".to_owned(),
+                    "secondary" => "cyan".to_owned(),
+                    other => other.to_owned(),
+                };
+                let role = if inside {
+                    format!("{owner} {name}")
+                } else {
+                    owner = name.clone();
+                    name
+                };
+                assert!(roles.insert(role.clone(), hex.to_owned()).is_none(), "{role} is given twice: {text}");
+                words.clear();
+            } else if !token.is_empty() && token.chars().all(|c| c.is_ascii_lowercase()) {
+                words.push(token);
+            }
+            if raw.trim_end_matches([',', '.', ';']).ends_with(')') {
+                inside = false;
+            }
+        }
+        roles
+    }
+
+    /// WCAG contrast of two `rrggbb` colors.
+    fn contrast(a: &str, b: &str) -> f64 {
+        fn luminance(hex: &str) -> f64 {
+            let channel = |at: usize| {
+                let c = f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.0;
+                if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+        }
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// `recipes.md` calls its palettes tested and puts a caption in the hero
+    /// card. Every pairing it prescribes meets the contrast it claims, and
+    /// the hint a build is given for a style carries the same colors, the
+    /// hero's own included.
+    #[test]
+    fn every_pairing_a_studio_palette_prescribes_is_readable() {
+        use crate::host_tools::studio::skill::FILES;
+        use crate::studio_app::templates::StylePreset;
+        let recipes = FILES.iter().find(|(path, _)| *path == "recipes.md").unwrap().1;
+        assert!(recipes.contains("Each pairing here is >= 4.5:1"));
+        for style in StylePreset::ALL {
+            let title = style.title();
+            let start = recipes.find(&format!("- **{title}:**")).unwrap_or_else(|| panic!("no palette for {title}"));
+            // The bullet and the lines that continue it.
+            let palette: Vec<&str> = recipes[start..]
+                .lines()
+                .enumerate()
+                .take_while(|(n, line)| *n == 0 || line.starts_with("  "))
+                .map(|(_, line)| line)
+                .collect();
+            let roles = palette_roles(&palette.join(" "));
+            let color = |role: &str| roles.get(role).map(String::as_str).unwrap_or_else(|| panic!("{title} has no {role}"));
+            let own_or = |own: &'static str, shared: &'static str| if roles.contains_key(own) { own } else { shared };
+            let mut pairings = vec![
+                (own_or("hero ink", "ink"), "hero"),
+                (own_or("hero muted", "muted"), "hero"),
+                ("accent ink", "accent"),
+            ];
+            for text in ["ink", "muted", "accent", "ok", "danger", "cyan"] {
+                if !roles.contains_key(text) && matches!(text, "ok" | "danger" | "cyan") {
+                    continue;
+                }
+                pairings.extend([(text, "page"), (text, "card")]);
+            }
+            for (text, surface) in pairings {
+                let ratio = contrast(color(text), color(surface));
+                assert!(ratio >= 4.5, "{title}: {text} on {surface} is {ratio:.2}:1");
+            }
+            let hint = style.prompt_hint().split(';').next().unwrap();
+            let hinted = palette_roles(hint);
+            assert!(hinted.len() >= 8, "{title}: {hinted:?}");
+            for (role, hex) in &hinted {
+                assert_eq!(roles.get(role), Some(hex), "{title}: the hint's {role} is not the recipe's");
+            }
+            for role in roles.keys().filter(|role| role.starts_with("hero")) {
+                assert!(hinted.contains_key(role), "{title}: the hint leaves out {role}");
+            }
+        }
+    }
+
     /// A skill's `## Tools` are exactly the system agent's own tools for its
     /// engine: no tool it may not call, none it is granted left out. A grant
     /// change fails here until the skill says so too.

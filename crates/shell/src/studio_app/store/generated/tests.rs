@@ -121,6 +121,110 @@ mod ready {
         assert!(has_generated(&p));
     }
 
+    /// A project whose source Studio generated, as its view holds it.
+    fn generated_project(root: &Path) -> StudioProject {
+        let mut p = project(root);
+        let mut route = begin(root, &mut p).unwrap();
+        let src = ready(root, &p, "First");
+        let (turn, folder) = (route.turn.clone(), route.folder.clone());
+        assert!(route.capture(root, &turn, &folder, &p.app_id, &src, || Ok(())).unwrap());
+        let token = pending_generated(&p).unwrap();
+        apply_at(root, &mut p, &token).unwrap();
+        assert!(has_generated(&p) && p.request.is_none());
+        p
+    }
+
+    fn folders(root: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = fs::read_dir(root).unwrap().flatten().map(|e| e.file_name()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_spoken_refinement_goes_to_studio_only_for_a_project_it_generated() {
+        let tmp = Fixture::new();
+        let root = &tmp.0;
+        // A template project has source, but not source Studio generated: a
+        // build for it would start from an empty folder.
+        let template = create_from_template_at(root, "parislumiere").unwrap();
+        // An installed app as My Work mirrors it: a project with no
+        // generated source either.
+        let mut mirrored = project(root);
+        mirrored.app_id = "dev.studio.assistant-made".into();
+        mirrored.installed = true;
+        save_project_at(root, &mirrored).unwrap();
+        let p = generated_project(root);
+        let before = folders(root);
+        // Each has a project on disk, which was all the first lookup asked.
+        for other in [&template, &mirrored] {
+            assert!(tracked_projects_at(root).iter().any(|found| found.app_id == other.app_id));
+            assert!(refinable_project_at(root, &other.app_id).is_none(), "{}", other.app_id);
+        }
+        assert_eq!(refinable_project_at(root, &p.app_id).map(|found| found.id), Some(p.id.clone()));
+        // An app Studio keeps no project for is the assistant's to refine.
+        assert!(refinable_project_at(root, "dev.studio.elsewhere").is_none());
+        // Looking a project up writes nothing.
+        assert_eq!(folders(root), before);
+    }
+
+    #[test]
+    fn a_build_begun_outside_the_view_reaches_the_copy_the_view_reloads() {
+        let tmp = Fixture::new();
+        let root = &tmp.0;
+        let view_copy = generated_project(root);
+        let dir = project_dir(root, &view_copy.id);
+
+        // Spoken over the open app: the project is read from disk and the
+        // build begins on that copy. The view's own copy knows nothing of it.
+        let mut spoken = refinable_project_at(root, &view_copy.app_id).unwrap();
+        let mut route = begin(root, &mut spoken).unwrap();
+        let (turn, folder) = (route.turn.clone(), route.folder.clone());
+        assert!(view_copy.request.is_none());
+
+        // Saved as it is, the view's copy would take the request off disk
+        // and the build's result would be refused as stale.
+        let request = spoken.request.clone().unwrap();
+        save_project_at(root, &view_copy).unwrap();
+        assert!(!matches(&on_disk(&dir).unwrap(), &request));
+        save_project_at(root, &spoken).unwrap();
+
+        // So the view reloads the project, and its copy joins the build
+        // while it is still running.
+        let mut adopted = on_disk(&dir).unwrap();
+        restore_review_with(Some(&route), &dir, &mut adopted);
+        assert_eq!(adopted.request.as_ref().map(|r| r.id.as_str()), Some(turn.as_str()));
+        assert!(pending_generated(&adopted).is_none());
+        let src = ready(root, &adopted, "Second");
+        assert!(route.capture(root, &turn, &folder, &adopted.app_id, &src, || Ok(())).unwrap());
+        let token = pending_generated(&adopted).expect("the result reaches the view's copy");
+
+        // A save from the view now keeps the request, and the result applies.
+        adopted.last_status = "Seen in Studio".into();
+        save_project_at(root, &adopted).unwrap();
+        assert!(matches(&on_disk(&dir).unwrap(), &request));
+        apply_at(root, &mut adopted, &token).unwrap();
+        assert_eq!(adopted.version, view_copy.version + 1);
+
+        // A view that opens after the build finished reads the same result.
+        let late = tracked_project_at(root, &view_copy.id).unwrap();
+        assert_eq!(late.version, adopted.version);
+    }
+
+    #[test]
+    fn builds_started_outside_the_view_are_listed_once_each_and_only_when_new() {
+        let (seen, _) = outside_builds_after(0);
+        let (a, b) = (format!("a-{}", uuid::Uuid::new_v4()), format!("b-{}", uuid::Uuid::new_v4()));
+        note_outside_build(&a, "turn-1");
+        note_outside_build(&b, "turn-2");
+        note_outside_build(&a, "turn-3");
+        let (next, new) = outside_builds_after(seen);
+        let mine: Vec<_> = new.into_iter().filter(|(id, _)| *id == a || *id == b).collect();
+        assert_eq!(mine, [(b.clone(), "turn-2".to_string()), (a.clone(), "turn-3".to_string())]);
+        assert!(next >= seen + 3);
+        let (_, later) = outside_builds_after(next);
+        assert!(!later.iter().any(|(id, _)| *id == a || *id == b));
+    }
+
     #[test]
     fn ready_is_reviewable_after_restart_and_only_apply_changes_the_saved_version() {
         let tmp = Fixture::new();

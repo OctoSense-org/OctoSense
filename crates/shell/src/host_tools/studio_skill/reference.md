@@ -13,5 +13,8 @@ topic you need:
 - `recipes.md` — Tested Splash style palettes, Apple HIG viewport rhythm,
   `GestureView` + SDF vector icon cards, iOS segmented control, branch-free
   `uniform(...)` shaders, and the visual verification rubric.
+- `debugging.md` — What fails without an error on screen: a body `for` that
+  never redraws, handler and `fs.*` failures, how to read `label_contrast`
+  (`first_low`, `controls_unmeasured`), and the `theme.ui_apple` check.
 - `template/main.splash` & `template/manifest.json` — Minimal working starter
   bundle.

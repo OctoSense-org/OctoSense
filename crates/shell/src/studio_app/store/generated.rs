@@ -98,14 +98,20 @@ fn marker(dir: &Path, request: &Request) -> PathBuf {
 }
 
 pub(super) fn restore_review(dir: &Path, p: &mut StudioProject) {
+    restore_review_with(CURRENT.lock().unwrap().as_ref(), dir, p)
+}
+
+/// `restore_review`, with the build in progress given by the caller.
+fn restore_review_with(current: Option<&Route>, dir: &Path, p: &mut StudioProject) {
     let Some(req) = &p.request else { return };
     if !matches(p, req) {
         invalidate_request(p);
         return;
     }
     // Reopening Studio while the worker is running must subscribe to the
-    // same completion even when the result has not reached disk yet.
-    if let Some(route) = CURRENT.lock().unwrap().as_ref() {
+    // same completion even when the result has not reached disk yet. So must
+    // a copy the view reloads because the build was started elsewhere.
+    if let Some(route) = current {
         if route.project == p.id && route.request.id == req.id {
             p.request = Some(route.request.clone());
             return;

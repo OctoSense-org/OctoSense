@@ -124,10 +124,10 @@ impl StylePreset {
                 "SolidView page #x0b1024, hero RoundedView #x161c3d, cards #x1a2244 border #x2e3b6e, ink #xf8fafc, muted #x94a3b8, accent #x38bdf8 (ink #x082f49), ok #x34d399; bind any shader values with uniform(...) per recipes.md."
             }
             StylePreset::SunsetTide => {
-                "SolidView page #xfbf6ee, hero RoundedView #x4d1f47 (ink #xfff7ed), cards #xfffffd border #xe6d8c5, ink #x1f1916, muted #x6e5f55, accent #xb4533c (ink #xffffff), ok #x2f7d4e; follow recipes.md."
+                "SolidView page #xfbf6ee, hero RoundedView #x4d1f47 (ink #xfff7ed, muted #xd9c2d3), cards #xfffffd border #xe6d8c5, ink #x1f1916, muted #x6e5f55, accent #xb4533c (ink #xffffff), ok #x2f7d4e; follow recipes.md."
             }
             StylePreset::MinimalInk => {
-                "SolidView page #xf4f5f7, hero RoundedView #x0f172a (ink #xf8fafc), cards #xffffff border #xdbe2ea, ink #x0f172a, muted #x526071, accent #x2563eb (ink #xffffff), ok #x15803d; follow recipes.md."
+                "SolidView page #xf4f5f7, hero RoundedView #x0f172a (ink #xf8fafc, muted #x94a3b8), cards #xffffff border #xdbe2ea, ink #x0f172a, muted #x526071, accent #x2563eb (ink #xffffff), ok #x15803d; follow recipes.md."
             }
             StylePreset::TactileDark => {
                 "SolidView page #x0c1118, hero RoundedView #x121d24, cards #x151e28 border #x263545, ink #xf1f5f9, muted #x94a3b8, accent #x10b981 (ink #x052e16), secondary #x22d3ee, danger #xf87171; follow recipes.md."

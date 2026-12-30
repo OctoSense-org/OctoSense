@@ -13,9 +13,10 @@ Use **Splash** in `main.splash` (never SwiftUI, Kotlin, JS, Lua, `VStack`, `stru
 
 Start at `reference.md` or read only the topic file needed:
 - `syntax.md`: program shape, syntax, reserved words, `ui.<id>`, events, timers, math
-- `widgets.md`: widgets, layout, colors, contrast, debugging traps
-- `storage.md`: `fs.*` jail, deferred load + refresh, `on_render` CRUD, cents currency, limits
-- `recipes.md`: style palettes, viewport rhythm, `GestureView` SDF cards, shaders, visual rubric
+- `widgets.md`: widgets, layout, colors, contrast, common traps
+- `storage.md`: `fs.*` jail, deferred load + refresh, `on_render` CRUD, cents, limits
+- `recipes.md`: palettes, viewport rhythm, `GestureView` SDF cards, shaders, rubric
+- `debugging.md`: stale lists, quiet `fs.*`/handler errors, `label_contrast` fields
 
 ## A bundle
 

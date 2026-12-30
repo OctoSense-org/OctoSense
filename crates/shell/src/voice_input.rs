@@ -707,7 +707,10 @@ fn deliver_transcript(
                 ));
             }
             match crate::studio_app::store::dispatch_ai_refinement_by_app_id(&app_id, text) {
+                // A project Studio generated: the build is Studio's, and the
+                // store has told its view to take it in.
                 Ok(Some(_turn)) => {}
+                // Any other app: ask the assistant to change the app on screen.
                 Ok(None) => {
                     let note = studio_refine_note(&app_id, &title);
                     crate::system_chat::send_with_note(text, &note);

@@ -211,11 +211,21 @@ struct ToolSet {
 /// silently grow into a context-window overflow.
 const STUDIO_AUTO_COMPACT_EVERY: u32 = 6;
 
+/// What a Studio preview turn changes in the per-project tracking once the
+/// kernel has accepted it. A turn that is stopped, refused or lost before
+/// that changes nothing, so its retry is still the project's first turn.
+#[derive(Clone, Debug)]
+struct StudioTurn {
+    app_id: String,
+    /// This turn asked for the context to be compacted before it.
+    compacts: bool,
+}
+
 #[derive(Clone, Debug)]
 enum Pending {
     Open,
     History { fallback: bool },
-    Turn { turn: String },
+    Turn { turn: String, studio: Option<StudioTurn> },
     CompactContext { turn: String },
     StudioAutoCompact,
     NewConversation,
@@ -261,15 +271,15 @@ pub struct Driver {
     registering: bool,
     /// Wait for the kernel to acknowledge the restricted preview set before
     /// sending the idea, including when ordinary registration is in flight.
-    waiting_for_tools: Option<(String, Value)>,
-    /// Most recent Studio preview `app_id` executed in this session, used to
-    /// isolate context when switching projects.
+    waiting_for_tools: Option<(String, Value, Option<StudioTurn>)>,
+    /// The `app_id` of the last Studio preview turn the kernel accepted in
+    /// this conversation, used to isolate context when switching projects.
     last_studio_app_id: Option<String>,
-    /// Consecutive Studio preview turns since the last compaction or reset.
+    /// Studio preview turns accepted since the context was last compacted.
     studio_turns_since_compact: u32,
-    /// Best-effort pre-turn `session/compact` in flight before sending a new
-    /// project's turn.
-    compacting_before_turn: bool,
+    /// A compaction asked for before a Studio turn did not happen (the
+    /// request failed or its reply was lost): the next Studio turn asks again.
+    studio_compact_due: bool,
     /// The set the kernel refused on this link: not asked again until the
     /// set changes or the link does.
     refused: Option<ToolSet>,
@@ -302,7 +312,7 @@ impl Driver {
             waiting_for_tools: None,
             last_studio_app_id: None,
             studio_turns_since_compact: 0,
-            compacting_before_turn: false,
+            studio_compact_due: false,
             refused: None,
             outbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -363,8 +373,8 @@ impl Driver {
     }
 
     fn start_registered_turn(&mut self) {
-        if self.registering || self.compacting_before_turn { return; }
-        let Some((turn, params)) = self.waiting_for_tools.take() else { return };
+        if self.registering { return; }
+        let Some((turn, params, studio)) = self.waiting_for_tools.take() else { return };
         if self.model.phase().running_turn() != Some(turn.as_str()) { return; }
         let preview_set = self.registered_tools().is_some_and(|names| names == crate::host_tools::studio::PREVIEW_TOOLS);
         let registered_folder = self.registered.as_ref().and_then(|tools| tools.preview_folder.as_deref());
@@ -374,7 +384,7 @@ impl Driver {
             self.sync_tools();
             return;
         }
-        self.request("turn/start", params, Pending::Turn { turn });
+        self.request("turn/start", params, Pending::Turn { turn, studio });
     }
 
     /// Send the relay's answers on this link.
@@ -566,7 +576,7 @@ impl Driver {
                     crate::studio_app::store::follow_up(self.model.last_prompt_turn(), &turn);
                 }
                 self.model.start_turn(&turn, &text);
-                let mut auto_compact_studio = false;
+                let mut studio = None;
                 let note = match note {
                     TurnNote::Chat(note) => note,
                     TurnNote::StudioPreview { folder, app_id, style } => {
@@ -588,14 +598,12 @@ impl Driver {
                             .last_studio_app_id
                             .as_deref()
                             .is_some_and(|prev| prev != app_id);
-                        auto_compact_studio = switched_project
-                            || self.studio_turns_since_compact >= STUDIO_AUTO_COMPACT_EVERY;
-                        self.last_studio_app_id = Some(app_id.clone());
-                        if auto_compact_studio {
-                            self.studio_turns_since_compact = 0;
-                        } else {
-                            self.studio_turns_since_compact += 1;
-                        }
+                        studio = Some(StudioTurn {
+                            app_id: app_id.clone(),
+                            compacts: switched_project
+                                || self.studio_compact_due
+                                || self.studio_turns_since_compact >= STUDIO_AUTO_COMPACT_EVERY,
+                        });
                         let boundary = if switched_project {
                             format!(
                                 "Project switch: you are now building a different app ({app_id}) in fresh folder {folder}; \
@@ -639,13 +647,16 @@ impl Driver {
                 self.refused = None;
                 self.sync_tools();
                 if self.opened {
-                    self.waiting_for_tools = Some((turn, params));
-                    if auto_compact_studio && !self.compacting_before_turn && self.link.is_some() {
+                    // The kernel takes one connection's requests in order, so
+                    // a compaction sent ahead of the turn is finished before
+                    // the turn starts. Nothing here waits for its reply: a
+                    // reply that never comes cannot hold this turn or the
+                    // ones after it.
+                    if studio.as_ref().is_some_and(|s| s.compacts) {
                         let compact = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
-                        if self.request("session/compact", compact, Pending::StudioAutoCompact) {
-                            self.compacting_before_turn = true;
-                        }
+                        self.studio_compact_due = !self.request("session/compact", compact, Pending::StudioAutoCompact);
                     }
+                    self.waiting_for_tools = Some((turn, params, studio));
                     self.start_registered_turn();
                 }
             }
@@ -673,6 +684,7 @@ impl Driver {
                 self.model.clear();
                 self.last_studio_app_id = None;
                 self.studio_turns_since_compact = 0;
+                self.studio_compact_due = false;
                 let turn = new_turn_id();
                 self.model.own_turn(&turn);
                 let params = json!({"session_id": SYSTEM_SESSION, "turn_id": turn, "input": [{"kind": "text", "text": "/new"}]});
@@ -705,8 +717,11 @@ impl Driver {
         self.system_host.workspace_opened(None);
         self.link = None;
         for (_, request) in self.pending.drain() {
-            if let Pending::CompactContext { turn } = request {
-                self.model.finish_compaction(&turn, ContextRecovery::Failed);
+            match request {
+                Pending::CompactContext { turn } => self.model.finish_compaction(&turn, ContextRecovery::Failed),
+                // Its reply is lost with the link: ask again next time.
+                Pending::StudioAutoCompact => self.studio_compact_due = true,
+                _ => {}
             }
         }
         self.opened = false;
@@ -714,7 +729,6 @@ impl Driver {
         self.registered = None;
         self.registering = false;
         self.waiting_for_tools = None;
-        self.compacting_before_turn = false;
         self.refused = None;
         self.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.end_calls();
@@ -900,10 +914,18 @@ impl Driver {
                 (Some(why), _) => self.model.history_unavailable(&why),
                 _ => self.model.history_unavailable("Missing history response."),
             },
-            Pending::Turn { turn } => {
+            Pending::Turn { turn, studio } => {
                 if let Some(why) = error_text {
                     self.model.start_rejected(&turn, &why);
                     self.sync_tools();
+                } else if let Some(studio) = studio {
+                    self.last_studio_app_id = Some(studio.app_id);
+                    // The turn a compaction was sent ahead of starts the
+                    // count again; the compaction's own reply says whether
+                    // it happened.
+                    if !studio.compacts {
+                        self.studio_turns_since_compact += 1;
+                    }
                 }
             }
             Pending::CompactContext { turn } => {
@@ -917,10 +939,20 @@ impl Driver {
                 self.model.finish_compaction(&turn, state);
             }
             Pending::StudioAutoCompact => {
-                // Best-effort isolation: proceed with the queued preview turn
-                // whether compaction reduced context, declined, or failed.
-                self.compacting_before_turn = false;
-                self.start_registered_turn();
+                // Best-effort isolation: the turn was sent whatever this
+                // says. A compaction the kernel carried out or had no use
+                // for starts the count again; one that failed is asked for
+                // again before the next Studio turn.
+                let state = match (error, result) {
+                    (None, Some(result)) => compaction_result(result),
+                    _ => ContextRecovery::Failed,
+                };
+                if state == ContextRecovery::Failed {
+                    self.studio_compact_due = true;
+                } else {
+                    self.studio_compact_due = false;
+                    self.studio_turns_since_compact = 0;
+                }
             }
             Pending::NewConversation => {
                 if let Some(why) = error_text {

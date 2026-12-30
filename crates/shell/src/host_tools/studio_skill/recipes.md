@@ -1,14 +1,14 @@
 # Splash Visual Recipes, Palettes & Shader Hygiene
 
-## Tested style palettes (contrast >= 4.5:1)
+## Tested style palettes
 
-Always paint root with `SolidView`:
+Always paint root with `SolidView`. Each pairing here is >= 4.5:1: ink, muted, accent, ok, danger and cyan as text on page and card; hero ink and hero muted on hero; accent ink on accent. On a hero use only its hero colors, or ink and muted where none are listed.
 - **Liquid Glass:** page `#x0b1024`, hero `#x161c3d`, card `#x1a2244`, border `#x2e3b6e`,
   ink `#xf8fafc`, muted `#x94a3b8`, accent `#x38bdf8` (ink `#x082f49`), ok `#x34d399`, danger `#xfb7185`.
 - **Warm Atelier:** page `#xfbf6ee`, hero `#x4d1f47`, card `#xfffffd`, border `#xe6d8c5`,
-  ink `#x1f1916`, muted `#x6e5f55`, accent `#xb4533c` (ink `#xffffff`), hero ink `#xfff7ed`, ok `#x2f7d4e`, danger `#xc43c35`.
+  ink `#x1f1916`, muted `#x6e5f55`, accent `#xb4533c` (ink `#xffffff`), hero ink `#xfff7ed`, hero muted `#xd9c2d3`, ok `#x2f7d4e`, danger `#xc43c35`.
 - **Swiss Press:** page `#xf4f5f7`, hero `#x0f172a`, card `#xffffff`, border `#xdbe2ea`,
-  ink `#x0f172a`, muted `#x526071`, accent `#x2563eb` (ink `#xffffff`), hero ink `#xf8fafc`, ok `#x15803d`, danger `#xdc2626`.
+  ink `#x0f172a`, muted `#x526071`, accent `#x2563eb` (ink `#xffffff`), hero ink `#xf8fafc`, hero muted `#x94a3b8`, ok `#x15803d`, danger `#xb91c1c`.
 - **Obsidian Pro:** page `#x0c1118`, hero `#x121d24`, card `#x151e28`, border `#x263545`,
   ink `#xf1f5f9`, muted `#x94a3b8`, accent `#x10b981` (ink `#x052e16`), cyan `#x22d3ee`, danger `#xf87171`.
 
@@ -16,7 +16,7 @@ Always paint root with `SolidView`:
 
 Fill the screen cleanly (< 15% dead space):
 1. **Header row** (`height: Fit`, `flow: Right`): bold 26–30pt title + muted subtitle left, compact status pill right.
-2. **Hero summary card** (`RoundedView`, `height: 180–260`): bold metric (`40–52pt`), muted caption, progress bar or status pill.
+2. **Hero summary card** (`RoundedView`, `height: 180–260`): bold metric (`40–52pt`) in hero ink, caption in hero muted, progress bar or status pill.
 3. **Interactive controls** (`height: Fit`, `>= 44pt` tap targets):
    - Use `GestureView` wrapping `RoundedView` (icon badge + bold value + caption) instead of bare multiline `ButtonFlat` pills.
    - For segmented tabs, put buttons in one `RoundedView` track (`padding: 4`, `border_radius: 14.0`); elevate only the active segment.
