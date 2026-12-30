@@ -9,6 +9,14 @@ enum Check {
     Passed,
     LabelWrap,
     ClosingBrace(u32),
+    PrematureContainerClose(u32),
+    ShaderError,
+    RenderTarget,
+    DeferredRestore,
+    ReservedName,
+    UnsupportedWidget,
+    MissingUiTarget,
+    VmCheckFailed(Option<u32>),
     OtherFailure,
     Unknown,
 }
@@ -28,6 +36,14 @@ impl BundleChecks {
             let category = match self.recent.pop_front() {
                 Some(Check::LabelWrap) => "Label wrapping rejected",
                 Some(Check::ClosingBrace(_)) => "Unexpected closing brace",
+                Some(Check::PrematureContainerClose(_)) => "Container closed before children",
+                Some(Check::ShaderError) => "Invalid GPU pixel shader",
+                Some(Check::RenderTarget) => "Invalid render() target",
+                Some(Check::DeferredRestore) => "Deferred load missed label refresh",
+                Some(Check::ReservedName) => "Reserved keyword used as name",
+                Some(Check::UnsupportedWidget) => "Unsupported widget name",
+                Some(Check::MissingUiTarget) => "Undeclared ui.<id> reference",
+                Some(Check::VmCheckFailed(_)) => "Splash VM validation failed",
                 Some(Check::OtherFailure) => "Other check failure",
                 Some(Check::Unknown) => "No validator result",
                 Some(Check::Passed) | None => return,
@@ -53,6 +69,15 @@ impl BundleChecks {
                 Check::Passed => "Passed.".into(),
                 Check::LabelWrap => "Rejected. Label has no direct wrap property.".into(),
                 Check::ClosingBrace(line) => format!("Rejected. Unexpected closing brace on line {line}."),
+                Check::PrematureContainerClose(line) => format!("Rejected. Container closed before indented children on line {line}."),
+                Check::ShaderError => "Rejected. Invalid GPU pixel shader syntax.".into(),
+                Check::RenderTarget => "Rejected. render() targeted a view without on_render.".into(),
+                Check::DeferredRestore => "Rejected. Deferred saved-state load did not refresh its label.".into(),
+                Check::ReservedName => "Rejected. Used a reserved Splash keyword as a name.".into(),
+                Check::UnsupportedWidget => "Rejected. Used an unsupported widget name.".into(),
+                Check::MissingUiTarget => "Rejected. Handler referenced an undeclared ui.<id> widget.".into(),
+                Check::VmCheckFailed(Some(line)) => format!("Rejected. Splash VM validation failed on line {line}."),
+                Check::VmCheckFailed(None) => "Rejected. Splash VM validation failed.".into(),
                 Check::OtherFailure => "Check failed for another reason.".into(),
                 Check::Unknown => "No validator result.".into(),
             };
@@ -63,6 +88,17 @@ impl BundleChecks {
         }
         lines.join("\n")
     }
+}
+
+fn parse_main_splash_line(reason: &str) -> Option<u32> {
+    let rest = reason.strip_prefix("main.splash:")?;
+    let digits = rest.split(':').next()?;
+    digits.parse::<u32>().ok()
+}
+
+fn parse_vm_error_line(reason: &str) -> Option<u32> {
+    let after = reason.strip_prefix("main.splash VM check failed: ")?;
+    parse_main_splash_line(after)
 }
 
 impl ChatModel {
@@ -87,6 +123,25 @@ impl ChatModel {
                 .and_then(|s| s.parse::<u32>().ok())
             {
                 Check::ClosingBrace(line)
+            } else if reason.contains("has flow: but closes '}' on the same line") {
+                match parse_main_splash_line(reason) {
+                    Some(line) => Check::PrematureContainerClose(line),
+                    None => Check::OtherFailure,
+                }
+            } else if reason.starts_with("main.splash: pixel: fn(") {
+                Check::ShaderError
+            } else if reason.contains("would stop the handler because") && reason.contains("has no on_render") {
+                Check::RenderTarget
+            } else if reason.contains("Refresh the label at the end of") {
+                Check::DeferredRestore
+            } else if reason.contains("is a reserved Splash keyword") {
+                Check::ReservedName
+            } else if reason.contains("is not a supported Splash widget.") {
+                Check::UnsupportedWidget
+            } else if reason.contains("references an undeclared widget ID") {
+                Check::MissingUiTarget
+            } else if reason.starts_with("main.splash VM check failed:") {
+                Check::VmCheckFailed(parse_vm_error_line(reason))
             } else {
                 Check::OtherFailure
             }
