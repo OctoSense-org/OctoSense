@@ -191,7 +191,7 @@ mod ready {
         // So the view reloads the project, and its copy joins the build
         // while it is still running.
         let mut adopted = on_disk(&dir).unwrap();
-        restore_review_with(Some(&route), &dir, &mut adopted);
+        restore_review_with(Some((&route.project, &route.request)), &dir, &mut adopted);
         assert_eq!(adopted.request.as_ref().map(|r| r.id.as_str()), Some(turn.as_str()));
         assert!(pending_generated(&adopted).is_none());
         let src = ready(root, &adopted, "Second");

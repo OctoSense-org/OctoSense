@@ -2653,15 +2653,19 @@ SolidView{width: Fill height: Fill flow: Down padding: 16
 
     /// What the skill tells an author about `fs.*` (`debugging.md`): a call
     /// that fails stops its handler there and is reported with its line; a
-    /// guarded call lets the handler finish and reports nothing.
+    /// guarded call lets the handler finish and reports nothing. The same
+    /// holds in a `start_timeout` callback, where the skill's deferred load
+    /// runs.
     #[test]
     fn a_failed_file_call_stops_its_handler_and_is_reported() {
-        for (handler, quota, label, error) in [
-            ("fs.write(\"state.json\", \"{}\")", 0, "reached the call", Some("main.splash:4:14: write failed")),
-            ("fs.read(\"missing.json\")", 4096, "reached the call", Some("main.splash:4:13: file not found")),
-            ("fs.append(\"../x.json\", \"{}\")", 4096, "reached the call", Some("main.splash:4:15: path escapes the app's storage")),
-            ("let v = try { fs.read(\"missing.json\") } catch { nil }", 4096, "after", None),
-            ("if fs.exists(\"missing.json\") { fs.read(\"missing.json\") }", 4096, "after", None),
+        for (by_timer, handler, quota, label, error) in [
+            (false, "fs.write(\"state.json\", \"{}\")", 0, "reached the call", Some("main.splash:4:14: write failed")),
+            (false, "fs.read(\"missing.json\")", 4096, "reached the call", Some("main.splash:4:13: file not found")),
+            (false, "fs.append(\"../x.json\", \"{}\")", 4096, "reached the call", Some("main.splash:4:15: path escapes the app's storage")),
+            (false, "let v = try { fs.read(\"missing.json\") } catch { nil }", 4096, "after", None),
+            (false, "if fs.exists(\"missing.json\") { fs.read(\"missing.json\") }", 4096, "after", None),
+            (true, "fs.read(\"missing.json\")", 4096, "reached the call", Some("main.splash:4:13: file not found")),
+            (true, "if fs.exists(\"missing.json\") { fs.read(\"missing.json\") }", 4096, "after", None),
         ] {
             let mut cx = Cx::new(Box::new(|_, _| {}));
             let root = cx.with_vm(|vm| {
@@ -2684,20 +2688,32 @@ fn go(){{
     {handler}
     ui.lbl.set_text("after")
 }}
+{deferred}
 SolidView{{width: Fill height: Fill flow: Down padding: 16
     lbl := Label{{text: "Before" draw_text.color: #x111111}}
     go := ButtonFlat{{width: 120 height: 48 text: "Run" on_click: || go()}}
 }}
-"#
+"#,
+                deferred = if by_timer { "start_timeout(0.05, || go())" } else { "" },
             );
             let card = root.splash(&mut cx, ids!(card));
             let limits = IsolateLimits { storage_quota: quota, instruction_budget: 5_000_000, memory_bytes: 16 << 20 };
             seat_contained(&mut cx, &card, "studio/test-inst/main.splash", &jail, limits);
             card.set_text(&mut cx, &source);
             record_frame(&mut cx, &root);
-            {
+            root.borrow_mut::<StudioApp>().unwrap().enable_runtime_error_capture(&mut cx);
+            if by_timer {
+                // The test has no clock: the timeout the body started is
+                // taken off the list and its callback run, as the platform
+                // does when it comes due.
+                let hooks = cx.script_data.timers.dispatch_hooks.clone();
+                let due: Vec<_> = std::mem::take(&mut cx.script_data.timers.timers);
+                assert_eq!(due.len(), 1, "{handler}");
+                for timer in &due {
+                    let _ = hooks.iter().any(|hook| hook(&mut cx, timer, ScriptValue::NIL));
+                }
+            } else {
                 let mut app = root.borrow_mut::<StudioApp>().unwrap();
-                app.enable_runtime_error_capture(&mut cx);
                 let abs = app.target(&mut cx, "go").unwrap();
                 for (time, state) in [(0.0, TouchState::Start), (0.03, TouchState::Stop)] {
                     app.dispatch(
@@ -2734,8 +2750,8 @@ SolidView{{width: Fill height: Fill flow: Down padding: 16
                 .filter(|w| w["type"] == "Label")
                 .filter_map(|w| w["text"].as_str())
                 .collect();
-            assert_eq!(shown, [label], "{handler}");
-            assert_eq!(errors, error.into_iter().collect::<Vec<_>>(), "{handler}");
+            assert_eq!(shown, [label], "{handler} (by timer: {by_timer})");
+            assert_eq!(errors, error.into_iter().collect::<Vec<_>>(), "{handler} (by timer: {by_timer})");
         }
     }
 
