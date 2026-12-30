@@ -8313,7 +8313,10 @@ impl App {
             }
         }
         #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-        studio::apps::tick(cx, event);
+        {
+            studio::apps::mark_shell_ui_ready();
+            studio::apps::tick(cx, event);
+        }
         if cfg!(dev_mode) {
             let studio_surface = studio::surface_geometry(cx);
             self.studio.event(cx, event, studio_surface);

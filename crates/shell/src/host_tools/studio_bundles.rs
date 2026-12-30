@@ -93,6 +93,20 @@ impl Drop for Bundle {
 fn base() -> Result<PathBuf, String> {
     crate::octosense::paths::private_dir("studio").map_err(|e| e.to_string())
 }
+/// Scratch storage for one VM check: private, under an unpredictable name,
+/// and removed by the check. A crash can leave one behind, so the first check
+/// of a run clears what earlier runs left.
+pub(crate) fn check_scratch() -> Result<PathBuf, String> {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    let root = base()?;
+    SWEPT.call_once(|| {
+        let _ = std::fs::remove_dir_all(root.join("checks"));
+    });
+    private_child(
+        &private_child(&root, "checks")?,
+        &uuid::Uuid::new_v4().to_string(),
+    )
+}
 fn private_child(parent: &Path, child: &str) -> Result<PathBuf, String> {
     let path = parent.join(child);
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
@@ -133,11 +147,17 @@ pub fn stage(
 
 fn lint_authored_source(source: &str) -> Result<(), String> {
     lint_deferred_restore(source)?;
+    let code = scrub_splash(source)?;
+    lint_premature_container_close(&code)?;
+    lint_pixel_shaders(&code)?;
+    let tokens = splash_tokens(&code);
+    lint_reserved_bindings(&tokens)?;
+    lint_unsupported_widgets(&tokens)?;
+    lint_has_root_widget(&tokens)?;
+    lint_ui_targets(&tokens)?;
     if !source.contains("wrap") || !source.contains("Label") {
         return Ok(());
     }
-    let code = scrub_splash(source)?;
-    let tokens = splash_tokens(&code);
     if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "Label"])) {
         return Ok(());
     }
@@ -161,6 +181,311 @@ fn lint_authored_source(source: &str) -> Result<(), String> {
                     Test a populated row with a long title.".into());
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+const STUDIO_CONTAINERS: &[&str] = &[
+    "View",
+    "RoundedView",
+    "SolidView",
+    "ScrollYView",
+    "ScrollXView",
+    "ScrollXYView",
+    "GestureView",
+];
+
+fn premature_container_line(raw: &str, child: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    let (head, props) = trimmed.strip_suffix('}')?.split_once('{')?;
+    let kind_raw = head.rsplit_once(":=").map_or(head, |(_, rhs)| rhs).trim();
+    let kind = STUDIO_CONTAINERS.iter().copied().find(|k| *k == kind_raw)?;
+    if props.contains(['{', '}']) || !splash_tokens(props).windows(2).any(|w| w == ["flow", ":"]) {
+        return None;
+    }
+    if child.len() - child.trim_start().len() <= raw.len() - raw.trim_start().len() {
+        return None;
+    }
+    match splash_tokens(child).as_slice() {
+        [name, "{", ..] | [_, ":", "=", name, "{", ..]
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) => Some(kind),
+        ["for" | "if", ..] => Some(kind),
+        _ => None,
+    }
+}
+
+/// Catch a single-line container with `flow:` that closes `}` immediately before
+/// strictly more-indented child widgets even when overall braces balance (a
+/// common broken repair where the model deletes a later `}` instead of opening
+/// the container properly).
+fn lint_premature_container_close(code: &str) -> Result<(), String> {
+    let mut lines = code
+        .lines()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty())
+        .peekable();
+    while let Some((i, raw)) = lines.next() {
+        let Some(&(child_i, child)) = lines.peek() else {
+            break;
+        };
+        if let Some(kind) = premature_container_line(raw, child) {
+            return Err(format!(
+                "main.splash:{}: {kind} has flow: but closes '}}' on the same line before its indented child on line {}. Remove the premature '}}' on line {} and close {kind} after its children.",
+                i + 1,
+                child_i + 1,
+                i + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject common GLSL shader hallucinations in `pixel: fn(...)` bodies:
+/// non-empty parameter lists, placing `pixel:` directly on a widget outside
+/// `draw_*`, or calling Splash script functions inside GPU shaders.
+fn lint_pixel_shaders(code: &str) -> Result<(), String> {
+    if !code.contains("pixel:") && !code.contains("pixel :") {
+        return Ok(());
+    }
+    const DIRECT_WIDGETS: &[&str] = &[
+        "View",
+        "RoundedView",
+        "SolidView",
+        "ScrollYView",
+        "ScrollXView",
+        "ScrollXYView",
+        "GestureView",
+        "Label",
+        "LinkLabel",
+        "Button",
+        "ButtonFlat",
+        "ButtonFlatter",
+        "TextInput",
+    ];
+    const SCRIPT_ONLY_CALLS: &[&str] = &[
+        "time_now",
+        "local_time",
+        "start_timeout",
+        "start_interval",
+        "stop_timer",
+        "parse_json",
+        "to_json",
+        "set_text",
+        "set_visible",
+        "print",
+        "format",
+        "regex",
+    ];
+    let tokens = splash_tokens(code);
+    let mut blocks: Vec<Option<&str>> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            "{" => {
+                let owner = match &tokens[..i] {
+                    [.., name, "+", ":"] | [.., name, ":"] => Some(*name),
+                    [.., name] if name.starts_with(|c: char| c.is_ascii_uppercase()) => Some(*name),
+                    _ => None,
+                };
+                blocks.push(owner);
+                i += 1;
+            }
+            "}" => {
+                blocks.pop();
+                i += 1;
+            }
+            "pixel" if tokens[i + 1..].starts_with(&[":", "fn", "("]) => {
+                if let Some(Some(parent)) = blocks.last() {
+                    if DIRECT_WIDGETS.contains(parent) {
+                        return Err(format!(
+                            "main.splash: pixel: fn() must be inside draw_bg +: {{ ... }}, not directly on {parent}."
+                        ));
+                    }
+                }
+                let param_start = i + 4;
+                let Some(rel_close) = tokens[param_start..].iter().position(|t| *t == ")") else {
+                    i += 1;
+                    continue;
+                };
+                if rel_close > 0 {
+                    return Err(
+                        "main.splash: pixel: fn(...) takes no parameters in Splash; use pixel: fn() and read self.pos, self.rect_size, and uniform(...) fields.".into(),
+                    );
+                }
+                let body_open = param_start + rel_close + 1;
+                if tokens.get(body_open) == Some(&"{") {
+                    let mut depth = 1i32;
+                    let mut j = body_open + 1;
+                    while j < tokens.len() && depth > 0 {
+                        match tokens[j] {
+                            "{" => depth += 1,
+                            "}" => depth -= 1,
+                            "fs" | "host" | "ui"
+                                if tokens.get(j + 1) == Some(&".")
+                                    && tokens.get(j.saturating_sub(1)) != Some(&".") =>
+                            {
+                                return Err(format!(
+                                    "main.splash: pixel: fn() runs on the GPU and cannot access script object '{}.*'; pass values through uniform(...) fields on draw_bg.",
+                                    tokens[j]
+                                ));
+                            }
+                            name if SCRIPT_ONLY_CALLS.contains(&name)
+                                && tokens.get(j + 1) == Some(&"(")
+                                && tokens.get(j.saturating_sub(1)) != Some(&".") =>
+                            {
+                                return Err(format!(
+                                    "main.splash: pixel: fn() runs on the GPU and cannot call script function '{name}()'; pass values through uniform(...) fields on draw_bg or remove the custom shader."
+                                ));
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    i = j;
+                    continue;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Reject `let <keyword>` / `fn <keyword>` using Splash reserved words
+/// (e.g. `let ok = ...`), which otherwise silently corrupt or abort handlers.
+fn lint_reserved_bindings(tokens: &[&str]) -> Result<(), String> {
+    const RESERVED: &[&str] = &[
+        "me", "scope", "self", "nil", "true", "false", "ok", "let", "var", "mut", "fn", "if",
+        "elif", "else", "for", "in", "while", "loop", "match", "return", "break", "continue",
+        "and", "or", "is", "do", "try", "use",
+    ];
+    for w in tokens.windows(3) {
+        match w {
+            ["let", name, "="] | ["fn", name, "("] if RESERVED.contains(name) => {
+                return Err(format!(
+                    "main.splash: '{name}' is a reserved Splash keyword and cannot be used as a variable or function name; choose another identifier."
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Reject hallucinated widget names from SwiftUI / Flutter / Android / HTML
+/// unless the script explicitly defined a local binding with that name.
+fn lint_unsupported_widgets(tokens: &[&str]) -> Result<(), String> {
+    use std::collections::HashSet;
+
+    const UNSUPPORTED: &[&str] = &[
+        "Stack",
+        "Divider",
+        "ProgressBar",
+        "IconButton",
+        "ToggleButton",
+        "ListView",
+        "Grid",
+        "GridView",
+        "ColorPicker",
+        "ScrollPair",
+        "TabBar",
+        "TextField",
+        "EditText",
+        "AppBar",
+        "Scaffold",
+        "FloatingActionButton",
+        "Spacer",
+    ];
+    let mut local_defs = HashSet::new();
+    for i in 0..tokens.len() {
+        match &tokens[i..] {
+            ["let" | "fn", name, ..] => {
+                local_defs.insert(*name);
+            }
+            [name, "=", ..]
+                if i == 0 || !matches!(tokens[i - 1], "." | ":" | "=" | "!" | "<" | ">") =>
+            {
+                local_defs.insert(*name);
+            }
+            _ => {}
+        }
+    }
+    for i in 0..tokens.len() {
+        let name = tokens[i];
+        if UNSUPPORTED.contains(&name)
+            && tokens.get(i + 1) == Some(&"{")
+            && (i == 0 || tokens[i - 1] != ".")
+            && !local_defs.contains(name)
+        {
+            let hint = match name {
+                "Divider" => "Use Hr{height: 1 width: Fill}.",
+                "ProgressBar" => "Use Slider{value: 0.5 is_read_only: true} or a nested RoundedView bar.",
+                "TabBar" => "Use a View{flow: Right} of styled ButtonFlat widgets.",
+                "ListView" => "Use ScrollYView{flow: Down on_render: || { ... }}.",
+                "TextField" | "EditText" => "Use TextInput{height: 44 empty_text: \"...\"}.",
+                "Spacer" => "Use View{width: Fill height: 1} or spacing: on the parent View.",
+                "Stack" => "Use View{flow: Overlay}.",
+                _ => "Use supported Splash widgets (View, SolidView, RoundedView, ScrollYView, Label, TextInput, ButtonFlat, GestureView, CheckBox, Slider, Hr).",
+            };
+            return Err(format!(
+                "main.splash: '{name}' is not a supported Splash widget. {hint}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject scripts that contain only declarations and no root widget constructor.
+fn lint_has_root_widget(tokens: &[&str]) -> Result<(), String> {
+    let has_widget = tokens.windows(2).any(|w| {
+        w[1] == "{" && w[0].starts_with(|c: char| c.is_ascii_uppercase())
+    });
+    if !has_widget {
+        return Err(
+            "main.splash: missing root widget (add a root SolidView{...} or View{...} after your declarations).".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Catch `ui.<id>.<member>` calls targeting a widget ID that was never declared
+/// with `<id> :=` anywhere in `main.splash`.
+fn lint_ui_targets(tokens: &[&str]) -> Result<(), String> {
+    use std::collections::BTreeSet;
+
+    if !tokens.contains(&"ui") {
+        return Ok(());
+    }
+    if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "ui"])) {
+        return Ok(());
+    }
+    let mut declared = BTreeSet::new();
+    declared.insert("root");
+    for i in 0..tokens.len() {
+        if let [id, ":", "=", ..] = &tokens[i..] {
+            if id.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+                declared.insert(*id);
+            }
+        }
+    }
+    for i in 0..tokens.len() {
+        if let ["ui", ".", id, ".", ..] = &tokens[i..] {
+            if i > 0 && tokens[i - 1] == "." {
+                continue;
+            }
+            if !declared.contains(id) {
+                let known: Vec<&str> = declared.iter().copied().filter(|k| *k != "root").take(12).collect();
+                let list = if known.is_empty() {
+                    "none declared yet".to_string()
+                } else {
+                    known.join(", ")
+                };
+                return Err(format!(
+                    "main.splash: ui.{id} references an undeclared widget ID (declared IDs: {list}). Declare `{id} := ...` or fix the ID spelling."
+                ));
+            }
         }
     }
     Ok(())
@@ -390,20 +715,9 @@ fn unexpected_closing_brace(code: &str, line: usize) -> String {
     let mut lines = code.lines().enumerate().filter(|(_, s)| !s.trim().is_empty()).peekable();
     let mut suspects = Vec::new();
     while let Some((i, raw)) = lines.next() {
-        let Some((kind, props)) = raw.trim().strip_suffix('}').and_then(|s| s.split_once('{')) else { continue };
-        if kind.trim_end() != "View" || props.contains(['{', '}'])
-            || !splash_tokens(props).windows(2).any(|w| w == ["flow", ":"])
-        {
-            continue;
-        }
         let Some((_, child)) = lines.peek() else { break };
-        if child.len() - child.trim_start().len() <= raw.len() - raw.trim_start().len() {
+        if premature_container_line(raw, child).is_none() {
             continue;
-        }
-        match splash_tokens(child).as_slice() {
-            [name, "{", ..] | [_, ":", "=", name, "{", ..]
-                if name.starts_with(|c: char| c.is_ascii_uppercase()) => {}
-            _ => continue,
         }
         suspects.push(format!("line {}", i + 1));
         if suspects.len() == 4 {
@@ -1019,6 +1333,73 @@ fn project_preview_call(call: &HostToolCall) -> bool {
         && !call.turn_id.is_empty()
 }
 
+/// The limits a bundle's isolate runs under, for its preview and its VM check.
+fn isolate_limits(bundle: &Bundle) -> crate::studio::apps::IsolateLimits {
+    crate::studio::apps::IsolateLimits {
+        storage_quota: if bundle.policy.allows("storage") {
+            bundle.policy.storage_bytes
+        } else {
+            0
+        },
+        instruction_budget: bundle.policy.instruction_budget,
+        memory_bytes: bundle.policy.memory_bytes,
+    }
+}
+
+/// Run a bundle's VM check on the UI thread and wait for its verdict: `Err`
+/// is a source that failed, `Ok` says whether the check passed or was skipped.
+/// A check that cannot run (Home is not in front, the UI thread did not get
+/// to it) leaves the bundle unjudged instead of failing it: `studio.open`
+/// evaluates the same source under the same limits and reports a failure then.
+fn vm_check(bundle: &Bundle, timeout_ms: u64, stopped: impl Fn() -> bool) -> Result<String, String> {
+    if !crate::studio::apps::is_ui_ready() {
+        return Ok("skipped: ui_not_ready".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let withdraw = match crate::studio::apps::submit_validate(
+        bundle.source.clone(),
+        isolate_limits(bundle),
+        tx,
+    ) {
+        Ok(withdraw) => withdraw,
+        Err(reason) if reason == "not_foreground" || reason == "studio_busy" => {
+            return Ok(format!("skipped: {reason}"));
+        }
+        Err(reason) => return Err(reason),
+    };
+    let wait = std::time::Duration::from_millis(timeout_ms.saturating_sub(500).clamp(1, 15_000));
+    await_vm_check(&rx, &withdraw, wait, stopped)
+}
+
+fn await_vm_check(
+    verdict: &std::sync::mpsc::Receiver<Result<(), crate::studio::apps::CheckError>>,
+    withdraw: &std::sync::atomic::AtomicBool,
+    wait: std::time::Duration,
+    stopped: impl Fn() -> bool,
+) -> Result<String, String> {
+    use crate::studio::apps::CheckError;
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if stopped() {
+            withdraw.store(true, std::sync::atomic::Ordering::Release);
+            return Err("studio_cancelled_or_timed_out".into());
+        }
+        if std::time::Instant::now() >= deadline {
+            // Withdrawn, so a late UI turn does not run code nobody waits for.
+            withdraw.store(true, std::sync::atomic::Ordering::Release);
+            return Ok("skipped: studio_timeout".into());
+        }
+        match verdict.recv_timeout(std::time::Duration::from_millis(25)) {
+            Ok(Ok(())) => return Ok("passed".into()),
+            Ok(Err(CheckError::Source(detail))) => return Err(detail),
+            Ok(Err(CheckError::Unavailable(reason))) => return Ok(format!("skipped: {reason}")),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok("skipped: check_dropped".into()),
+        }
+    }
+}
+
 fn owner_key(owner: &Owner) -> String {
     serde_json::to_string(owner).expect("owner serializes")
 }
@@ -1036,6 +1417,7 @@ fn open_bundle(bundle: Arc<Bundle>, persistent: bool) -> Result<String, String> 
         sweep_stale_previews();
         private_child(&private_child(&base()?, "previews")?, &instance_id)?
     };
+    let limits = isolate_limits(&bundle);
     let admission = crate::studio::apps::stage_open(crate::studio::apps::OpenSpec {
         instance_id: instance_id.clone(),
         review: None,
@@ -1047,13 +1429,9 @@ fn open_bundle(bundle: Arc<Bundle>, persistent: bool) -> Result<String, String> 
         owner: owner_key(&bundle.owner),
         dev_tag: bundle.dev_tag.clone(),
         source: bundle.source.clone(),
-        storage_quota: if bundle.policy.allows("storage") {
-            bundle.policy.storage_bytes
-        } else {
-            0
-        },
-        instruction_budget: bundle.policy.instruction_budget,
-        memory_bytes: bundle.policy.memory_bytes,
+        storage_quota: limits.storage_quota,
+        instruction_budget: limits.instruction_budget,
+        memory_bytes: limits.memory_bytes,
         jail: jail.clone(),
         persistent,
         title: bundle.name.clone(),
@@ -1148,10 +1526,17 @@ pub fn execute(
                     makepad_widgets::SignalToUI::set_ui_signal();
                     return Ok(result);
                 }
+                let vm_check = vm_check(&bundle, call.timeout_ms, || {
+                    cancel.load(std::sync::atomic::Ordering::Acquire)
+                        || !reply.is_open()
+                        || !authorized()
+                })?;
                 let main_changed = preview_id.as_ref().and_then(|_| {
                     crate::studio_app::store::main_splash_changed(&call.turn_id, bundle.source.as_bytes())
                 });
-                return Ok(bundle.check_summary(main_changed));
+                let mut summary = bundle.check_summary(main_changed);
+                summary["vm_check"] = json!(vm_check);
+                return Ok(summary);
             }
             "studio.uninstall" => {
                 let result = uninstall(call.args["app_id"].as_str().unwrap_or(""), &owner)?;
@@ -1339,18 +1724,97 @@ const INSPECT_ARTIFACT_BYTES: usize = 1024 * 1024;
 
 // Geometry IDs repeat in lists. Match the finding by node index, then
 // include only a bounded sample of text already visible to this caller.
+fn visible_text_for_node(snapshot: &Value, visible: &[&Value], index: u64) -> Option<String> {
+    let node = snapshot["geometry"]["widgets"]
+        .as_array()?
+        .iter()
+        .find(|n| n["i"].as_u64() == Some(index))?;
+    let kind = node["kind"].as_str()?;
+    let text = node["text"].as_str()?;
+    visible.iter().find(|w| {
+        w["type"] == kind
+            && w["id"] == node["id"]
+            && w["text"].as_str().map(str::trim) == Some(text)
+    })?;
+    Some(text.chars().take(40).collect())
+}
+
 fn first_low_label(snapshot: &Value, visible: &[&Value]) -> Option<Value> {
-    let finding = snapshot["checks"]["findings"].as_array()?.iter()
+    let finding = snapshot["checks"]["findings"]
+        .as_array()?
+        .iter()
         .find(|f| f["code"] == "low_text_contrast")?;
     let index = finding["i"].as_u64()?;
     let ratio = finding["ratio"].as_f64()?;
-    let node = snapshot["geometry"]["widgets"].as_array()?.iter()
-        .find(|n| n["i"].as_u64() == Some(index) && n["kind"] == "Label")?;
-    let text = node["text"].as_str()?;
-    visible.iter().find(|w| {
-        w["type"] == "Label" && w["id"] == node["id"] && w["text"].as_str().map(str::trim) == Some(text)
-    })?;
-    Some(json!({"ratio":ratio,"text":text.chars().take(40).collect::<String>()}))
+    let text = visible_text_for_node(snapshot, visible, index)?;
+    Some(json!({"ratio":ratio,"text":text}))
+}
+
+fn compact_findings(snapshot: &Value, visible: &[&Value], limit: usize) -> Vec<Value> {
+    let Some(raw) = snapshot["checks"]["findings"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for f in ranked_findings(raw).into_iter().take(limit) {
+        let mut entry = serde_json::Map::new();
+        for key in ["code", "severity", "id", "other_id", "kind"] {
+            if let Some(s) = f[key].as_str() {
+                entry.insert(key.into(), json!(s.chars().take(48).collect::<String>()));
+            }
+        }
+        for key in ["x", "y", "w", "h", "cw", "ch", "overlap_w", "overlap_h", "ratio"] {
+            if f[key].is_number() {
+                entry.insert(key.into(), f[key].clone());
+            }
+        }
+        // Most widgets have no name; their text is what tells them apart.
+        for (index, key) in [("i", "text"), ("other_i", "other_text")] {
+            let text = match f[index].as_u64() {
+                Some(index) => visible_text_for_node(snapshot, visible, index),
+                // A widget drawn with no size is in no row; the check kept
+                // its text.
+                None => f[key].as_str().map(|s| s.chars().take(40).collect()),
+            };
+            if let Some(text) = text {
+                entry.insert(key.into(), json!(text));
+            }
+        }
+        if !entry.is_empty() {
+            out.push(Value::Object(entry));
+        }
+    }
+    out
+}
+
+/// The order findings are offered in when only a few fit: errors before
+/// warnings, and one of every kind before a second of any, so a form full of
+/// small fields cannot crowd out the one contrast or overlap warning.
+fn ranked_findings(raw: &[Value]) -> Vec<&Value> {
+    fn kind_rank(finding: &Value) -> u8 {
+        match finding["code"].as_str() {
+            Some("low_text_contrast") => 0,
+            Some("sibling_overlap") => 1,
+            Some("small_tap_target") => 3,
+            _ => 2,
+        }
+    }
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut ranked: Vec<((u8, usize, u8), &Value)> = raw
+        .iter()
+        .map(|finding| {
+            let nth = seen.entry(finding["code"].as_str().unwrap_or("")).or_default();
+            let key = (
+                u8::from(finding["severity"] != "error"),
+                *nth,
+                kind_rank(finding),
+            );
+            *nth += 1;
+            (key, finding)
+        })
+        .collect();
+    // Stable: findings that tie keep the order the checks found them in.
+    ranked.sort_by_key(|(key, _)| *key);
+    ranked.into_iter().map(|(_, finding)| finding).collect()
 }
 
 fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<Value, String> {
@@ -1374,23 +1838,63 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
         "status":status, "checked":contrast["checked"].as_u64().unwrap_or(0),
         "low":contrast["low"].as_u64().unwrap_or(0), "unknown":contrast["unknown"].as_u64().unwrap_or(0)
     });
+    if let Some(unmeasured) = contrast["controls_unmeasured"].as_u64().filter(|&n| n > 0) {
+        summary["controls_unmeasured"] = json!(unmeasured);
+    }
     if status == "low_contrast" {
         if let Some(sample) = first_low_label(&full["snapshot"], &widgets) {
             summary["first_low"] = sample;
         }
+    }
+    let mut top_findings = compact_findings(&full["snapshot"], &widgets, 6);
+    let mut runtime_errors: Vec<Value> = full["snapshot"]["checks"]["runtime_errors"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .rev()
+                .take(4)
+                .rev()
+                .filter_map(Value::as_str)
+                .map(|s| json!(s.chars().take(160).collect::<String>()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut checks_out = json!({
+        "pass": full["snapshot"]["checks"]["pass"],
+        "label_contrast": summary,
+        "finding_count": findings.map_or(0, |f| f.len()),
+        "error_count": findings.map_or(0, |f| f.iter().filter(|v| v["severity"] == "error").count())
+    });
+    if !top_findings.is_empty() {
+        checks_out["findings"] = Value::Array(top_findings.clone());
+    }
+    if !runtime_errors.is_empty() {
+        checks_out["runtime_errors"] = Value::Array(runtime_errors.clone());
     }
     let mut result = json!({
         "instance_id": full["instance_id"], "path": full["path"],
         "snapshot_path": snapshot_path, "width": full["width"], "height": full["height"],
         "settled": full["settled"], "offset": offset, "total_widgets": widgets.len(),
         "next_offset": null,
-        "snapshot": {"widgets": [], "checks": {
-            "pass": full["snapshot"]["checks"]["pass"],
-            "label_contrast": summary,
-            "finding_count": findings.map_or(0, |f| f.len()),
-            "error_count": findings.map_or(0, |f| f.iter().filter(|v| v["severity"] == "error").count())
-        }}
+        "snapshot": {"widgets": [], "checks": checks_out}
     });
+    // Reserve budget for widget selectors by trimming findings if metadata is heavy.
+    while !top_findings.is_empty()
+        && serde_json::to_vec(&result)
+            .map_err(|e| e.to_string())?
+            .len()
+            > INSPECT_REPLY_BYTES.saturating_sub(600)
+    {
+        top_findings.pop();
+        if top_findings.is_empty() {
+            result["snapshot"]["checks"]
+                .as_object_mut()
+                .unwrap()
+                .remove("findings");
+        } else {
+            result["snapshot"]["checks"]["findings"] = Value::Array(top_findings.clone());
+        }
+    }
     for (i, widget) in widgets.iter().enumerate().skip(offset) {
         let mut row = json!({"selector":widget["selector"], "type":widget["type"],
             "visible":true, "enabled":widget["enabled"]});
@@ -1420,16 +1924,36 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
         } else {
             Value::Null
         };
-        if serde_json::to_vec(&result)
-            .map_err(|e| e.to_string())?
-            .len()
-            > INSPECT_REPLY_BYTES
-        {
-            result["snapshot"]["widgets"].as_array_mut().unwrap().pop();
-            result["next_offset"] = json!(i);
-            if i == offset {
+        let mut fits = serde_json::to_vec(&result).map_err(|e| e.to_string())?.len()
+            <= INSPECT_REPLY_BYTES;
+        // A page must return at least one row or the caller cannot move on.
+        // The inline findings and errors are also in the snapshot file, so
+        // they give way first: findings from the least urgent, then the
+        // oldest errors.
+        while !fits && i == offset {
+            let checks = result["snapshot"]["checks"].as_object_mut().unwrap();
+            if top_findings.pop().is_some() {
+                if top_findings.is_empty() {
+                    checks.remove("findings");
+                } else {
+                    checks.insert("findings".into(), Value::Array(top_findings.clone()));
+                }
+            } else if !runtime_errors.is_empty() {
+                runtime_errors.remove(0);
+                if runtime_errors.is_empty() {
+                    checks.remove("runtime_errors");
+                } else {
+                    checks.insert("runtime_errors".into(), Value::Array(runtime_errors.clone()));
+                }
+            } else {
                 return Err("studio_widget_selector_exceeds_reply_budget".into());
             }
+            fits = serde_json::to_vec(&result).map_err(|e| e.to_string())?.len()
+                <= INSPECT_REPLY_BYTES;
+        }
+        if !fits {
+            result["snapshot"]["widgets"].as_array_mut().unwrap().pop();
+            result["next_offset"] = json!(i);
             break;
         }
     }
@@ -1446,6 +1970,70 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_vm_check_the_ui_never_runs_leaves_the_bundle_unjudged() {
+        use crate::studio::apps::CheckError;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let never = || false;
+
+        // The UI thread did not turn: skipped, not failed, and the queued
+        // entry is withdrawn so a later turn does not run it.
+        let (_held, verdict) = std::sync::mpsc::channel();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_millis(30), never),
+            Ok("skipped: studio_timeout".into())
+        );
+        assert!(withdraw.load(Ordering::Acquire));
+
+        // Home left the foreground while the check waited.
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Err(CheckError::Unavailable("not_foreground".into()))).unwrap();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Ok("skipped: not_foreground".into())
+        );
+
+        // A verdict is passed on as it is.
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Ok(())).unwrap();
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Ok("passed".into())
+        );
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Err(CheckError::Source("main.splash VM check failed: main.splash:2:1: x".into()))).unwrap();
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Err("main.splash VM check failed: main.splash:2:1: x".into())
+        );
+
+        // A cancelled call still ends as one, and withdraws its check.
+        let (_held, verdict) = std::sync::mpsc::channel();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), || true),
+            Err("studio_cancelled_or_timed_out".into())
+        );
+        assert!(withdraw.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn check_scratch_is_private_and_separate_for_each_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let first = check_scratch().unwrap();
+        let second = check_scratch().unwrap();
+        assert_ne!(first, second);
+        for dir in [&first, &second] {
+            assert!(dir.starts_with(base().unwrap().join("checks")));
+            let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn inspect_pages_keep_the_populated_label_warning_separate_from_layout() {
         let title = "路径😀".repeat(120);
@@ -1553,6 +2141,152 @@ mod tests {
         );
         full["snapshot"]["widgets"][2]["selector"] = json!("x".repeat(4000));
         assert!(compact_inspect(&full, "artifact.json", 0).is_err());
+    }
+
+    #[test]
+    fn compact_inspect_surfaces_prioritized_findings_and_runtime_errors_within_budget() {
+        let full = json!({"snapshot":{
+            "widgets":[
+                {"id":"save","selector":"save@0","type":"Button","visible":true,"enabled":true,"text":"Save Expense"},
+                {"id":"hidden","selector":"hidden@0","type":"Label","visible":false,"text":"Secret"}
+            ],
+            "geometry":{"widgets":[
+                {"i":2,"id":"save","kind":"Button","text":"Save Expense"},
+                {"i":3,"id":"hidden","kind":"Label","text":"Secret"}
+            ]},
+            "checks":{
+                "pass":false,
+                "findings":[
+                    {"code":"small_tap_target","severity":"warning","id":"chip","kind":"Button","w":30,"h":30},
+                    {"code":"text_clipped","severity":"error","i":2,"id":"save","kind":"Button","w":120,"h":48,"cw":60,"ch":48},
+                    {"code":"low_text_contrast","severity":"warning","i":3,"id":"hidden","ratio":1.2}
+                ],
+                "runtime_errors":["main.splash:12:4: variable missing not found"],
+                "label_contrast":{"status":"low_contrast","checked":1,"low":1,"unknown":0}
+            }
+        }});
+        let page = compact_inspect(&full, "artifact.json", 0).unwrap();
+        let checks = &page["snapshot"]["checks"];
+        assert_eq!(checks["error_count"], 1);
+        assert_eq!(checks["finding_count"], 3);
+        let findings = checks["findings"].as_array().unwrap();
+        assert_eq!(findings[0]["code"], "text_clipped");
+        assert_eq!(findings[0]["id"], "save");
+        assert_eq!(findings[0]["text"], "Save Expense");
+        assert_eq!(findings[0]["cw"], 60);
+        // Hidden widget text must not leak into compact findings either.
+        let hidden = findings.iter().find(|f| f["id"] == "hidden").unwrap();
+        assert!(hidden.get("text").is_none());
+        assert_eq!(
+            checks["runtime_errors"],
+            json!(["main.splash:12:4: variable missing not found"])
+        );
+        assert!(serde_json::to_vec(&page).unwrap().len() <= INSPECT_REPLY_BYTES);
+    }
+
+    #[test]
+    fn inline_findings_show_one_of_each_kind_before_more_of_any() {
+        // A form of small fields, then the two warnings that matter more.
+        let mut findings: Vec<Value> = (0..8)
+            .map(|n| json!({"code":"small_tap_target","severity":"warning","id":"-","kind":"TextInput","x":16,"y":40 + n * 40,"w":240,"h":36}))
+            .collect();
+        findings.push(json!({"code":"sibling_overlap","severity":"warning","i":4,"other_i":5,"id":"-","other_id":"-","overlap_w":80,"overlap_h":18}));
+        findings.push(json!({"code":"low_text_contrast","severity":"warning","i":4,"id":"-","kind":"Label","ratio":1.4}));
+        findings.push(json!({"code":"zero_size_widget","severity":"error","id":"-","kind":"Button","text":"Save","w":0,"h":48}));
+        let full = json!({"snapshot":{
+            "widgets":[
+                {"id":"-","selector":"-@0","type":"Label","visible":true,"enabled":true,"text":"Total"},
+                {"id":"-","selector":"-@1","type":"Label","visible":true,"enabled":true,"text":"Balance"}
+            ],
+            "geometry":{"widgets":[
+                {"i":4,"id":"-","kind":"Label","text":"Total"},
+                {"i":5,"id":"-","kind":"Label","text":"Balance"}
+            ]},
+            "checks":{"pass":false,"findings":findings,
+                "label_contrast":{"status":"low_contrast","checked":2,"low":1,"unknown":0,"controls_unmeasured":3}}
+        }});
+        let page = compact_inspect(&full, "artifact.json", 0).unwrap();
+        let checks = &page["snapshot"]["checks"];
+        let inline = checks["findings"].as_array().unwrap();
+        let codes: Vec<&str> = inline.iter().filter_map(|f| f["code"].as_str()).collect();
+        assert_eq!(
+            codes,
+            ["zero_size_widget", "low_text_contrast", "sibling_overlap", "small_tap_target", "small_tap_target", "small_tap_target"]
+        );
+        assert_eq!(checks["finding_count"], 11);
+        // Unnamed widgets are told apart by their text and position.
+        assert_eq!(inline[0]["text"], "Save");
+        assert_eq!((&inline[2]["text"], &inline[2]["other_text"]), (&json!("Total"), &json!("Balance")));
+        assert_eq!((&inline[3]["x"], &inline[3]["y"]), (&json!(16), &json!(40)));
+        // Controls nobody could measure are not folded into a clean count.
+        assert_eq!(checks["label_contrast"]["controls_unmeasured"], 3);
+        assert!(serde_json::to_vec(&page).unwrap().len() <= INSPECT_REPLY_BYTES);
+    }
+
+    #[test]
+    fn inline_findings_and_errors_give_way_to_the_first_widget_row() {
+        // Quotes double when serialized: this row is over 700 bytes, more
+        // than the 600 the findings leave free.
+        let long = "\"".repeat(160);
+        let findings: Vec<Value> = (0..6)
+            .map(|n| json!({"code":"text_clipped","severity":"error","id":format!("field_with_a_long_descriptive_name_{n:02}_padding_pad"),
+                "kind":"TextInput","x":16,"y":n * 60,"w":240,"h":48,"cw":120,"ch":48}))
+            .collect();
+        let errors: Vec<Value> = (0..4).map(|n| json!(format!("main.splash:{n}:1: {}", "e".repeat(150)))).collect();
+        let app = |path_len: usize, widgets: Value| {
+            json!({
+                "instance_id":"i".repeat(100), "path":"p".repeat(path_len), "width":390, "height":844, "settled":true,
+                "snapshot":{
+                    "widgets":widgets,
+                    "geometry":{"widgets":[]},
+                    "checks":{"pass":false,"findings":findings,"runtime_errors":errors,
+                        "label_contrast":{"status":"unknown","checked":0,"low":0,"unknown":0}}
+                }
+            })
+        };
+        // The longest screenshot path that still leaves all six findings in
+        // the reply before any row is added.
+        let path_len = (0..2000)
+            .rev()
+            .find(|&len| {
+                compact_inspect(&app(len, json!([])), "artifact.json", 0).unwrap()["snapshot"]["checks"]
+                    ["findings"]
+                    .as_array()
+                    .map_or(0, Vec::len)
+                    == 6
+            })
+            .unwrap();
+        let full = app(
+            path_len,
+            json!([
+                {"id":"note","selector":"note@0","type":"TextInput","visible":true,"enabled":true,"text":long,"value":long},
+                {"id":"next","selector":"next@0","type":"Button","visible":true,"enabled":true,"text":"Next"}
+            ]),
+        );
+        let page = compact_inspect(&full, "artifact.json", 0)
+            .expect("a page that fits without its inline findings must still be returned");
+        let rows = page["snapshot"]["widgets"].as_array().unwrap();
+        assert_eq!(rows[0]["selector"], "note@0");
+        let checks = &page["snapshot"]["checks"];
+        // The counts still say what the snapshot file holds.
+        assert_eq!((&checks["finding_count"], &checks["error_count"]), (&json!(6), &json!(6)));
+        let inline = checks["findings"].as_array().map_or(0, Vec::len);
+        assert!(inline < 6, "some findings had to go: {checks}");
+        // Errors outlast findings: none is dropped while a finding remains.
+        if inline > 0 {
+            assert_eq!(checks["runtime_errors"].as_array().map_or(0, Vec::len), 4);
+        }
+        assert!(serde_json::to_vec(&page).unwrap().len() <= INSPECT_REPLY_BYTES);
+
+        // With nothing left to drop the old error still applies.
+        let mut bare = full.clone();
+        bare["snapshot"]["checks"]["findings"] = json!([]);
+        bare["snapshot"]["checks"]["runtime_errors"] = json!([]);
+        bare["snapshot"]["widgets"][0]["selector"] = json!("n".repeat(4000));
+        assert_eq!(
+            compact_inspect(&bare, "artifact.json", 0).unwrap_err(),
+            "studio_widget_selector_exceeds_reply_budget"
+        );
     }
 
     fn owner() -> Owner {
@@ -2141,6 +2875,125 @@ View{show_bg: true draw_bg +: {
         )
         .unwrap();
         admit_snapshot(good, owner(), tag(), None).unwrap();
+    }
+
+    #[test]
+    fn authored_lints_accept_every_shipped_studio_template_and_bundle() {
+        let sources: &[(&str, &str)] = &[
+            ("starter", include_str!("studio_skill/template/main.splash")),
+            ("auraflow", include_str!("../studio_app/bundles/auraflow.splash")),
+            ("parislumiere", include_str!("../studio_app/bundles/parislumiere.splash")),
+            ("pulsewire", include_str!("../studio_app/bundles/pulsewire.splash")),
+            ("skypulse", include_str!("../studio_app/bundles/skypulse.splash")),
+            ("wanderatlas", include_str!("../studio_app/bundles/wanderatlas.splash")),
+        ];
+        for (name, src) in sources {
+            lint_splash_source(src, true)
+                .unwrap_or_else(|e| panic!("{name} failed lint_splash_source: {e}"));
+            lint_authored_source(src)
+                .unwrap_or_else(|e| panic!("{name} failed lint_authored_source: {e}"));
+        }
+    }
+
+    #[test]
+    fn authored_lints_catch_balanced_premature_container_close() {
+        // Balanced braces where the model deleted trailing '}'s instead of
+        // opening the container around its indented children.
+        let broken = r#"SolidView{width: Fill height: Fill flow: Down
+    RoundedView{width: Fill height: Fit flow: Right spacing: 8
+        View{width: Fill height: Fit flow: Down spacing: 4}
+            Label{text: "Coffee"}
+            Label{text: "$4.25"}
+        ButtonFlat{text: "Delete"}
+    }
+}"#;
+        let err = lint_authored_source(broken).unwrap_err();
+        assert!(err.starts_with("main.splash:3: View has flow: but closes '}' on the same line"), "{err}");
+        assert!(err.contains("line 4"), "{err}");
+
+        let broken_rounded = "SolidView{flow: Down\n    card := RoundedView{flow: Right}\n        Label{text: \"x\"}\n}";
+        let err = lint_authored_source(broken_rounded).unwrap_err();
+        assert!(err.contains("RoundedView has flow: but closes '}'"), "{err}");
+
+        // Empty divider/spacer without `flow:` and same-indent siblings must pass.
+        let ok = r#"SolidView{width: Fill height: Fill flow: Down
+    View{width: Fill height: 1}
+        Label{text: "after spacer"}
+    View{flow: Right}
+    Label{text: "sibling"}
+}"#;
+        lint_authored_source(ok).unwrap();
+    }
+
+    #[test]
+    fn authored_lints_catch_invalid_pixel_shaders_and_allow_valid_draw_bg() {
+        let wrong_arity = "RoundedView{draw_bg +: { pixel: fn(x, y) { return #x007aff } }}";
+        let err = lint_authored_source(wrong_arity).unwrap_err();
+        assert!(err.contains("takes no parameters"), "{err}");
+
+        let direct_on_widget = "RoundedView{width: Fill height: 120 pixel: fn() { return #x007aff }}";
+        let err = lint_authored_source(direct_on_widget).unwrap_err();
+        assert!(err.contains("must be inside draw_bg"), "{err}");
+
+        let script_call = "RoundedView{draw_bg +: { pixel: fn() { let t = time_now()\n return #x007aff } }}";
+        let err = lint_authored_source(script_call).unwrap_err();
+        assert!(err.contains("time_now()"), "{err}");
+
+        let script_obj = "RoundedView{draw_bg +: { pixel: fn() { let s = fs.read(\"a\")\n return #x007aff } }}";
+        let err = lint_authored_source(script_obj).unwrap_err();
+        assert!(err.contains("fs.*"), "{err}");
+
+        let valid = "RoundedView{show_bg: true draw_bg +: { glow: uniform(0.5) pixel: fn() { return mix(#x112233, #x445566, self.glow) } }}";
+        lint_authored_source(valid).unwrap();
+    }
+
+    #[test]
+    fn authored_lints_catch_reserved_bindings_unsupported_widgets_and_undeclared_ui_targets() {
+        let reserved_let = "let ok = true\nView{Label{text: \"hi\"}}";
+        let err = lint_authored_source(reserved_let).unwrap_err();
+        assert!(err.contains("'ok' is a reserved Splash keyword"), "{err}");
+
+        let reserved_fn = "fn ok(){ return 1 }\nView{Label{text: \"hi\"}}";
+        assert!(lint_authored_source(reserved_fn).unwrap_err().contains("reserved Splash keyword"));
+
+        // Object fields named `ok` are fine.
+        lint_authored_source("let res = { ok: true }\nView{Label{text: \"hi\"}}").unwrap();
+
+        for (widget, expected_hint) in [
+            ("Stack", "Overlay"),
+            ("Divider", "Hr"),
+            ("ProgressBar", "Slider"),
+            ("ListView", "ScrollYView"),
+            ("TabBar", "ButtonFlat"),
+            ("TextField", "TextInput"),
+        ] {
+            let src = format!("View{{{widget}{{}}}}");
+            let err = lint_authored_source(&src).unwrap_err();
+            assert!(err.contains(widget) && err.contains(expected_hint), "{widget}: {err}");
+        }
+        // Locally defined wrapper reusing a name must pass.
+        lint_authored_source("let Divider = Hr{height: 1}\nView{Divider{}}").unwrap();
+
+        let missing_root = "let x = 42\nfn helper(){ return x }";
+        assert!(lint_authored_source(missing_root).unwrap_err().contains("missing root widget"));
+
+        let missing_ui = r#"
+fn add(){ ui.task_count.set_text("1") }
+View{
+    count_label := Label{text: "0"}
+    add_btn := ButtonFlat{text: "Add" on_click: || add()}
+}"#;
+        let err = lint_authored_source(missing_ui).unwrap_err();
+        assert!(err.contains("ui.task_count") && err.contains("count_label"), "{err}");
+
+        // Declared IDs, ui.root, and 2-part ui.redraw() must pass.
+        let valid_ui = r#"
+fn refresh(){ ui.count_label.set_text("1"); ui.root.set_visible(true); ui.redraw() }
+View{
+    count_label := Label{text: "0"}
+    ButtonFlat{text: "Go" on_click: || refresh()}
+}"#;
+        lint_authored_source(valid_ui).unwrap();
     }
 }
 
