@@ -279,21 +279,32 @@ pub fn load_all_projects() -> Vec<StudioProject> {
     load_all_projects_at(&projects_root())
 }
 
-pub fn load_all_projects_at(root: &Path) -> Vec<StudioProject> {
-    let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let meta = entry.path().join("project.json");
-            if let Ok(bytes) = std::fs::read(&meta) {
-                if let Ok(mut project) = serde_json::from_slice::<StudioProject>(&bytes) {
-                    if entry.file_name() == std::ffi::OsStr::new(&project.id) {
-                        generated::restore_review(&entry.path(), &mut project);
-                        out.push(project);
-                    }
-                }
-            }
-        }
+/// One project as it is on disk, with its build request joined to the build
+/// in progress, or `None` when the folder holds no project of that id.
+fn tracked_project_at(root: &Path, id: &str) -> Option<StudioProject> {
+    let dir = project_dir(root, id);
+    let mut project: StudioProject = serde_json::from_slice(&std::fs::read(dir.join("project.json")).ok()?).ok()?;
+    if project.id != id {
+        return None;
     }
+    generated::restore_review(&dir, &mut project);
+    Some(project)
+}
+
+/// The projects Studio keeps on disk, and nothing else: reading them writes
+/// nothing.
+fn tracked_projects_at(root: &Path) -> Vec<StudioProject> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| tracked_project_at(root, entry.file_name().to_str()?))
+        .collect()
+}
+
+pub fn load_all_projects_at(root: &Path) -> Vec<StudioProject> {
+    let mut out = tracked_projects_at(root);
     // Surface any already-installed local `dev.studio.*` apps (such as apps
     // authored through Assistant) in My Work if not already tracked as a project.
     #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
@@ -1165,6 +1176,71 @@ pub fn dispatch_ai_refinement(project: &mut StudioProject, instruction: &str) ->
         .map_err(|_| "Could not save this project. Check storage.")?;
     let style = format!("{} ({})", project.style.title(), project.style.prompt_hint());
     Ok(generated::dispatch(route, trimmed, style))
+}
+
+/// The project a refinement spoken over an open app belongs to: one Studio
+/// keeps on disk whose source Studio generated, so the build starts from the
+/// app on screen. A template project or an installed app Studio only mirrors
+/// has no such source, and a build for it would start from an empty folder.
+fn refinable_project_at(root: &Path, app_id: &str) -> Option<StudioProject> {
+    tracked_projects_at(root)
+        .into_iter()
+        .filter(|p| p.app_id == app_id && generated::has_generated(p))
+        .max_by_key(|p| p.updated_at)
+}
+
+/// Route a refinement spoken over an open app through the tracked Studio
+/// preview pipeline when the app is a project Studio generated. Returns
+/// `Ok(None)` for every other app: the caller asks the assistant directly.
+pub fn dispatch_ai_refinement_by_app_id(
+    app_id: &str,
+    instruction: &str,
+) -> Result<Option<String>, String> {
+    // Saves the Studio view has queued land first, so the request is saved
+    // over the project's newest state.
+    flush_pending_writes();
+    let Some(mut project) = refinable_project_at(&projects_root(), app_id) else {
+        return Ok(None);
+    };
+    let turn = dispatch_ai_refinement(&mut project, instruction)?;
+    note_outside_build(&project.id, &turn);
+    Ok(Some(turn))
+}
+
+/// Builds started outside the Studio view, newest last: `(sequence, project,
+/// turn)`. The view holds its own copy of every project; one it does not
+/// bring up to date knows nothing of the build and would save over its
+/// request.
+static OUTSIDE_BUILDS: Mutex<(u64, VecDeque<(u64, String, String)>)> = Mutex::new((0, VecDeque::new()));
+
+fn note_outside_build(project_id: &str, turn: &str) {
+    let mut builds = OUTSIDE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    builds.0 += 1;
+    let sequence = builds.0;
+    // One entry for each project: only its latest build matters.
+    builds.1.retain(|(_, id, _)| id != project_id);
+    builds.1.push_back((sequence, project_id.to_owned(), turn.to_owned()));
+    while builds.1.len() > 16 {
+        builds.1.pop_front();
+    }
+}
+
+/// The builds started outside the Studio view after `seen`, as `(project,
+/// turn)`, and the sequence to pass next time.
+pub fn outside_builds_after(seen: u64) -> (u64, Vec<(String, String)>) {
+    let builds = OUTSIDE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let new = builds
+        .1
+        .iter()
+        .filter(|(sequence, _, _)| *sequence > seen)
+        .map(|(_, id, turn)| (id.clone(), turn.clone()))
+        .collect();
+    (builds.0, new)
+}
+
+/// A project as it is on disk now, joined to its build in progress.
+pub fn reload_project(id: &str) -> Option<StudioProject> {
+    tracked_project_at(&projects_root(), id)
 }
 
 fn infer_title_from_idea(idea: &str) -> String {

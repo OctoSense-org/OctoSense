@@ -81,7 +81,8 @@ fn app_declaration(app: &str, name: &str) -> Value {
     // The system agent has the app-studio skill (`skill`); the first live run
     // showed it needs telling before it writes a bundle.
     let description = if name == "studio.bundle_check" && app == SYSTEM && skill::OFFERED {
-        format!("{description} Read the app-studio skill first (SKILL.md, then reference.md in parts): main.splash is Splash, not Swift or JavaScript.")
+        let topics = skill::topics().collect::<Vec<_>>().join(", ");
+        format!("{description} Read the app-studio skill first (SKILL.md, then only the topic file you need: {topics}): main.splash is Splash, not Swift or JavaScript.")
     } else {
         description.to_owned()
     };
@@ -114,9 +115,22 @@ pub mod skill {
     pub const FILES: &[(&str, &str)] = &[
         ("SKILL.md", include_str!("studio_skill/SKILL.md")),
         ("reference.md", include_str!("studio_skill/reference.md")),
+        ("syntax.md", include_str!("studio_skill/syntax.md")),
+        ("widgets.md", include_str!("studio_skill/widgets.md")),
+        ("storage.md", include_str!("studio_skill/storage.md")),
+        ("recipes.md", include_str!("studio_skill/recipes.md")),
+        ("debugging.md", include_str!("studio_skill/debugging.md")),
         ("template/main.splash", include_str!("studio_skill/template/main.splash")),
         ("template/manifest.json", include_str!("studio_skill/template/manifest.json")),
     ];
+    /// The topic files `SKILL.md` and `reference.md` point to, in the order
+    /// the agent is told of them.
+    pub fn topics() -> impl Iterator<Item = &'static str> {
+        FILES
+            .iter()
+            .map(|(path, _)| *path)
+            .filter(|path| path.ends_with(".md") && !matches!(*path, "SKILL.md" | "reference.md"))
+    }
     /// Whether this build offers the skill: the studio with its bundle
     /// tools (the same condition as [`super::declarations`]'s second half).
     pub const OFFERED: bool = super::SUPPORTED && cfg!(any(feature = "app-hub", native_mobile));

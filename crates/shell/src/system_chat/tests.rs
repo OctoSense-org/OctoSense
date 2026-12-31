@@ -31,6 +31,8 @@ struct Script {
     /// Reject the next `turn/start` before a prompt reaches history.
     start_error: Option<String>,
     compact_reply: Value,
+    /// Never answer `session/compact`: a kernel that hangs in it.
+    compact_unanswered: bool,
     opened_workspace: Option<String>,
 }
 
@@ -67,6 +69,7 @@ impl Link for FakeLink {
             "session/hydrate" | "session/messages_page" if s.history_unavailable =>
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "history unavailable"}}),
             "session/hydrate" => json!({"jsonrpc": "2.0", "id": id, "result": {"messages": s.history.clone()}}),
+            "session/compact" if s.compact_unanswered => return Ok(()),
             "session/compact" => {
                 let mut reply = s.compact_reply.clone();
                 reply["id"] = id;
@@ -717,6 +720,176 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
         assert!(input.contains(term), "missing {term}");
     }
     assert_eq!(text_of(&d.model, Role::User), ["Build a counter"]);
+}
+
+#[test]
+fn studio_project_switch_and_long_sessions_compact_context_and_isolate_instructions() {
+    let (mut d, fake) = opened();
+    let run_preview = |d: &mut Driver, fake: &Fake, turn: &str, folder: &str, app_id: &str| {
+        d.command(Command::SendNoted {
+            text: format!("Build {app_id}"),
+            turn: turn.into(),
+            note: super::session::TurnNote::StudioPreview {
+                folder: folder.into(),
+                app_id: app_id.into(),
+                style: "Simple".into(),
+            },
+        });
+        settle(d);
+        fake.notify("turn/completed", json!({"turn_id": turn}));
+        settle(d);
+    };
+
+    // First build on project A does not trigger an unnecessary compaction.
+    run_preview(&mut d, &fake, "t1", "studio-test", "dev.studio.alpha");
+    assert!(fake.sent("session/compact").is_empty());
+    let first_input = fake.sent("turn/start")[0]["input"][0]["text"].as_str().unwrap().to_string();
+    assert!(!first_input.contains("Project switch:"));
+    assert!(first_input.contains("view_image"));
+
+    // A follow-up refinement on the same project keeps recent context uncompacted.
+    run_preview(&mut d, &fake, "t2", "studio-revision", "dev.studio.alpha");
+    assert!(fake.sent("session/compact").is_empty());
+
+    // Switching to a different project compacts first and adds a boundary marker,
+    // still starting the turn cleanly even if compaction declines.
+    fake.s().compact_reply = json!({"result":{"session_id":SYSTEM_SESSION,"compacted":false,"status":"failed"}});
+    run_preview(&mut d, &fake, "t3", "studio-next", "dev.studio.beta");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+    let beta_req = fake.sent("turn/start").into_iter().find(|r| r["turn_id"] == "t3").unwrap();
+    let beta_input = beta_req["input"][0]["text"].as_str().unwrap();
+    assert!(beta_input.contains("Project switch:"), "{beta_input}");
+    assert_eq!(crate::agents::strip_note(beta_input), "Build dev.studio.beta");
+
+    // /new resets tracking so the next project starts cleanly without a redundant compact.
+    d.command(Command::NewConversation);
+    settle(&mut d);
+    fake.notify("turn/completed", json!({"turn_id": fake.sent("turn/start").last().unwrap()["turn_id"]}));
+    settle(&mut d);
+    run_preview(&mut d, &fake, "t4", "studio-test", "dev.studio.gamma");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+
+    // Consecutive turns on the same project auto-compact on turn 7 (after 6 uncompacted).
+    for n in 2..=6 {
+        run_preview(&mut d, &fake, &format!("g{n}"), "studio-revision", "dev.studio.gamma");
+    }
+    assert_eq!(fake.sent("session/compact").len(), 1);
+    run_preview(&mut d, &fake, "g7", "studio-next", "dev.studio.gamma");
+    assert_eq!(fake.sent("session/compact").len(), 2);
+}
+
+fn send_preview(d: &mut Driver, turn: &str, app_id: &str) {
+    d.command(Command::SendNoted {
+        text: format!("Build {app_id}"),
+        turn: turn.into(),
+        note: super::session::TurnNote::StudioPreview {
+            // One of the folders the test host prepares.
+            folder: "studio-next".into(),
+            app_id: app_id.into(),
+            style: "Simple".into(),
+        },
+    });
+    settle(d);
+}
+
+fn finish(d: &mut Driver, fake: &Fake, turn: &str) {
+    fake.notify("turn/completed", json!({"turn_id": turn}));
+    settle(d);
+}
+
+fn started(fake: &Fake, turn: &str) -> Option<String> {
+    fake.sent("turn/start")
+        .into_iter()
+        .find(|r| r["turn_id"] == turn)
+        .map(|r| r["input"][0]["text"].as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_compaction_that_never_answers_holds_no_turn() {
+    let (mut d, fake) = opened();
+    send_preview(&mut d, "a1", "dev.studio.alpha");
+    finish(&mut d, &fake, "a1");
+
+    // The kernel takes the compaction and the turn in order; the shell does
+    // not wait between them, so a compaction that hangs holds nothing here.
+    fake.s().compact_unanswered = true;
+    send_preview(&mut d, "b1", "dev.studio.beta");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+    let order: Vec<String> = fake.s().sent.iter().map(|(method, _)| method.clone()).collect();
+    let compact = order.iter().rposition(|m| m == "session/compact").unwrap();
+    let start = order.iter().rposition(|m| m == "turn/start").unwrap();
+    assert!(compact < start, "the compaction goes ahead of its turn: {order:?}");
+    assert!(started(&fake, "b1").is_some_and(|input| input.contains("Project switch:")));
+
+    // Stop, then an ordinary message: it goes out.
+    d.command(Command::Interrupt);
+    settle(&mut d);
+    d.command(Command::Send("Are you there?".into()));
+    settle(&mut d);
+    let last = fake.sent("turn/start").pop().unwrap();
+    assert_eq!(last["input"][0]["text"], "Are you there?");
+}
+
+#[test]
+fn a_new_project_whose_first_turn_is_refused_is_still_new_on_the_retry() {
+    let (mut d, fake) = opened();
+    fake.s().compact_reply = installed();
+    send_preview(&mut d, "a1", "dev.studio.alpha");
+    finish(&mut d, &fake, "a1");
+
+    fake.s().start_error = Some("The model is unavailable".into());
+    send_preview(&mut d, "b1", "dev.studio.beta");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+    assert_eq!(d.model.phase().running_turn(), None, "the kernel refused the turn");
+
+    // The refused turn never ran, so the retry is still beta's first turn:
+    // it carries the boundary and compacts again.
+    send_preview(&mut d, "b2", "dev.studio.beta");
+    assert!(started(&fake, "b2").unwrap().contains("Project switch:"));
+    assert_eq!(fake.sent("session/compact").len(), 2);
+    finish(&mut d, &fake, "b2");
+
+    // Once a turn of beta's has been accepted, beta is the current project.
+    send_preview(&mut d, "b3", "dev.studio.beta");
+    assert!(!started(&fake, "b3").unwrap().contains("Project switch:"));
+    assert_eq!(fake.sent("session/compact").len(), 2);
+}
+
+#[test]
+fn a_failed_compaction_is_asked_for_again_and_an_unneeded_one_is_not() {
+    let (mut d, fake) = opened();
+    send_preview(&mut d, "a1", "dev.studio.alpha");
+    finish(&mut d, &fake, "a1");
+
+    fake.s().compact_reply = json!({"error": {"code": -32000, "message": "compaction failed"}});
+    send_preview(&mut d, "b1", "dev.studio.beta");
+    finish(&mut d, &fake, "b1");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+
+    // Alpha's context is still there: the next beta turn asks again.
+    fake.s().compact_reply = json!({"result": {"session_id": SYSTEM_SESSION, "compacted": false, "status": "failed"}});
+    send_preview(&mut d, "b2", "dev.studio.beta");
+    finish(&mut d, &fake, "b2");
+    assert_eq!(fake.sent("session/compact").len(), 2);
+    assert!(!started(&fake, "b2").unwrap().contains("Project switch:"));
+
+    // The kernel had nothing to compact: that is an answer, not a failure.
+    send_preview(&mut d, "b3", "dev.studio.beta");
+    finish(&mut d, &fake, "b3");
+    assert_eq!(fake.sent("session/compact").len(), 2);
+
+    // A compaction whose reply is lost with the link is asked for again.
+    fake.s().compact_unanswered = true;
+    send_preview(&mut d, "c1", "dev.studio.gamma");
+    assert_eq!(fake.sent("session/compact").len(), 3);
+    fake.s().close = Some(Closed { why: "restart".into(), restarted: true });
+    settle(&mut d);
+    d.retry_now();
+    settle(&mut d);
+    assert_eq!(d.model.phase(), &Phase::Ready);
+    fake.s().compact_unanswered = false;
+    send_preview(&mut d, "c2", "dev.studio.gamma");
+    assert_eq!(fake.sent("session/compact").len(), 4);
 }
 
 #[test]

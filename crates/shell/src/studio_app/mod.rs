@@ -781,6 +781,9 @@ pub struct StudioAppView {
     projects: Vec<StudioProject>,
     #[rust]
     builds: BuildRequests,
+    /// The last build started outside this view that it has taken in.
+    #[rust]
+    outside_builds_seen: u64,
     #[rust]
     idea_style: StylePreset,
     #[rust]
@@ -1039,6 +1042,41 @@ impl StudioAppView {
         store::pending_generated(project).is_some()
             || self.builds.get(&project.id).and_then(|r| r.as_ref().ok())
                 .is_some_and(|turn| crate::system_chat::turn_progress(turn).active())
+    }
+
+    /// Take in the builds started outside this view (a refinement spoken
+    /// over the open app) before anything here can save a project.
+    fn adopt_outside_builds(&mut self, cx: &mut Cx) {
+        let (seen, builds) = store::outside_builds_after(self.outside_builds_seen);
+        self.outside_builds_seen = seen;
+        self.adopt_builds(cx, builds, store::reload_project);
+    }
+
+    /// Replace this view's copy of each project with the one on disk, which
+    /// carries the build's request, and follow the build's turn. A copy left
+    /// as it was would show no Review, and its next save would take the
+    /// request off disk. The build was asked for the project as saved, so an
+    /// idea typed here and not yet saved gives way to it: a request holds
+    /// only for the draft it was made from.
+    fn adopt_builds(
+        &mut self,
+        cx: &mut Cx,
+        builds: Vec<(String, String)>,
+        reload: impl Fn(&str) -> Option<StudioProject>,
+    ) {
+        if builds.is_empty() {
+            return;
+        }
+        for (id, turn) in builds {
+            let Some(project) = reload(&id) else { continue };
+            match self.projects.iter_mut().find(|p| p.id == id) {
+                Some(mine) => *mine = project,
+                None => self.projects.insert(0, project),
+            }
+            self.builds.insert(id, Ok(turn));
+        }
+        self.invalidate_caches();
+        cx.redraw_area(self.area);
     }
 
     fn request_build(&mut self, cx: &mut Cx, id: String, prompt: &str) {
@@ -5514,6 +5552,7 @@ impl Widget for StudioAppView {
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, _scope: &mut Scope) {
         self.ensure_init(cx);
+        self.adopt_outside_builds(cx);
 
         // Consume any voice transcript delivered by `voice_input` for Studio.
         if let Some((target, text)) = voice_input::take_studio_transcript() {
@@ -5954,6 +5993,40 @@ mod tests {
         let result = store::dispatch_ai_refinement(&mut p, "Add a counter");
         assert!(result.is_err(), "a local preview needs no Assistant turn");
         assert_eq!(serde_json::to_value(&p).unwrap(), before);
+    }
+
+    #[test]
+    fn a_build_started_outside_the_view_replaces_its_stale_copy() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        view.initialized = true;
+        let mut stale = store::build_from_template("habit_grid");
+        stale.generated = Some("a".repeat(64));
+        let id = stale.id.clone();
+        view.projects.push(stale.clone());
+        // On disk the project has moved on: a build was begun for it.
+        let mut on_disk = stale.clone();
+        on_disk.last_status = "See Assistant for the build result".into();
+        let mut unseen = store::build_from_template("habit_grid");
+        unseen.id = "unseen".into();
+        let reload = |wanted: &str| match wanted {
+            w if w == id => Some(on_disk.clone()),
+            "unseen" => Some(unseen.clone()),
+            _ => None,
+        };
+        view.adopt_builds(
+            &mut cx,
+            vec![(id.clone(), "turn-1".into()), ("unseen".into(), "turn-2".into()), ("gone".into(), "turn-3".into())],
+            reload,
+        );
+        let mine = view.projects.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(mine.last_status, "See Assistant for the build result");
+        assert_eq!(view.projects.iter().filter(|p| p.id == id).count(), 1);
+        assert!(matches!(view.builds.get(&id), Some(Ok(turn)) if turn == "turn-1"));
+        // A project this view never loaded is added; one no longer on disk is skipped.
+        assert!(view.projects.iter().any(|p| p.id == "unseen"));
+        assert!(!view.builds.contains_key("gone"));
     }
 
     #[test]
