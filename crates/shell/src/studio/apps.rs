@@ -5,6 +5,10 @@ use crate::dev_mode::{self, DevTag};
 use makepad_widgets::makepad_platform::event::{
     ScrollEvent, TouchPoint, TouchState, TouchUpdateEvent,
 };
+use makepad_widgets::splash::SPLASH_PREFIX_LINES;
+use makepad_widgets::widget_async::{
+    contain_isolate_panic, gc_dead_splash_isolates, CxSplashVmExt, MAIN_SPLASH_VM_ID,
+};
 use makepad_widgets::{widget_tree::WidgetTree, *};
 use serde_json::{json, Value};
 use std::{
@@ -12,7 +16,7 @@ use std::{
     collections::{HashMap, VecDeque},
     fs::File,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
@@ -24,7 +28,17 @@ use std::{
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REQUESTS: usize = 16;
 const MAX_INSTANCES: usize = 4;
+const MAX_RUNTIME_ERRORS: usize = 8;
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
+static SHELL_UI_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn mark_shell_ui_ready() {
+    SHELL_UI_READY.store(true, Ordering::Release);
+}
+
+pub fn is_ui_ready() -> bool {
+    SHELL_UI_READY.load(Ordering::Acquire)
+}
 
 /// Constructed only by the host's admitted, immutable bundle staging path.
 #[derive(Clone)]
@@ -42,6 +56,31 @@ pub struct OpenSpec {
     pub storage_quota: u64,
     pub instruction_budget: u64,
     pub memory_bytes: u64,
+}
+impl OpenSpec {
+    fn limits(&self) -> IsolateLimits {
+        IsolateLimits {
+            storage_quota: self.storage_quota,
+            instruction_budget: self.instruction_budget,
+            memory_bytes: self.memory_bytes,
+        }
+    }
+}
+/// What a contained Studio isolate may use. The preview takes these from the
+/// admitted bundle, and the VM check runs the same source under the same ones.
+#[derive(Clone, Copy, Debug)]
+pub struct IsolateLimits {
+    pub storage_quota: u64,
+    pub instruction_budget: u64,
+    pub memory_bytes: u64,
+}
+/// A VM check that did not pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckError {
+    /// The source failed. The text names `main.splash` lines for its author.
+    Source(String),
+    /// The check did not run, so the source was not judged.
+    Unavailable(String),
 }
 pub enum Action {
     Ready,
@@ -70,12 +109,20 @@ struct Pending {
     started: Instant,
     cancelled: Arc<AtomicBool>,
 }
+struct PendingValidate {
+    source: String,
+    limits: IsolateLimits,
+    reply: Sender<Result<(), CheckError>>,
+    started: Instant,
+    cancelled: Arc<AtomicBool>,
+}
 #[derive(Default)]
 struct Queue {
     specs: HashMap<String, OpenSpec>,
     launches: VecDeque<String>,
     closes: VecDeque<String>,
     requests: VecDeque<Pending>,
+    validations: VecDeque<PendingValidate>,
     tokens: HashMap<String, Arc<AtomicBool>>,
     request_instances: HashMap<String, String>,
     failures: HashMap<String, (String, DevTag, String)>,
@@ -361,6 +408,246 @@ pub fn cancel(id: &str) {
     }
     SignalToUI::set_ui_signal();
 }
+
+/// Queue a VM check for the UI thread. The returned flag withdraws it: a
+/// caller that stops waiting sets it, and the check is then never run.
+pub fn submit_validate(
+    source: String,
+    limits: IsolateLimits,
+    reply: Sender<Result<(), CheckError>>,
+) -> Result<Arc<AtomicBool>, String> {
+    if source.len() > 256 * 1024 || source.trim().is_empty() {
+        return Err("studio_source_size".into());
+    }
+    // Like a preview request, a check needs the UI thread to be turning.
+    if !FOREGROUND.load(Ordering::Acquire) {
+        return Err("not_foreground".into());
+    }
+    let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+    if q.validations.len() >= MAX_REQUESTS {
+        return Err("studio_busy".into());
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    q.validations.push_back(PendingValidate {
+        source,
+        limits,
+        reply,
+        started: Instant::now(),
+        cancelled: cancelled.clone(),
+    });
+    drop(q);
+    SignalToUI::set_ui_signal();
+    Ok(cancelled)
+}
+
+/// The wrapper `Splash` puts in front of an app body before evaluating it
+/// (`SPLASH_PREFIX` in Makepad's `widgets/src/splash.rs`, private there). The
+/// VM check evaluates in an isolate the shell seats itself, so it repeats the
+/// wrapper; `vm_check_agrees_with_the_runtime_validator` fails if they drift.
+const BODY_PREFIX: &str =
+    "use mod.prelude.widgets.*\nlet fs = mod.fs\nlet host = mod.host\nView{height:Fit, ";
+/// The cap `Splash` puts on one evaluation of a body
+/// (`SPLASH_EVAL_INSTRUCTION_LIMIT` there).
+const BODY_EVAL_INSTRUCTIONS: usize = 200_000;
+/// Lines the wrapper adds, and the columns it puts before the body's first line.
+const BODY_PREFIX_SHAPE: (u32, u32) = {
+    let bytes = BODY_PREFIX.as_bytes();
+    let (mut i, mut lines, mut columns) = (0, 0, 0);
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            lines += 1;
+            columns = 0;
+        } else {
+            columns += 1;
+        }
+        i += 1;
+    }
+    (lines, columns)
+};
+const _: () = assert!(BODY_PREFIX_SHAPE.0 == SPLASH_PREFIX_LINES);
+
+/// Makepad appends every name in scope to a failed lookup ("Did you mean: E(2.718)
+/// or P(obj1820), ... (+702 more)"). A short list names a likely typo; a long one
+/// is the whole prelude, so it is dropped.
+fn without_scope_dump(message: &str) -> &str {
+    let Some((head, suggestion)) = message.split_once(". Did you mean") else {
+        return message;
+    };
+    let dumped = suggestion
+        .rsplit_once("(+")
+        .and_then(|(_, tail)| tail.strip_suffix(" more)"))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|more| more > 8);
+    if dumped {
+        head
+    } else {
+        message
+    }
+}
+
+/// One VM error as the app's author reads it: a 1-based `main.splash` line and
+/// column, the message, and none of the interpreter's own source paths.
+pub(crate) fn describe_error(record: &ScriptErrorRecord) -> String {
+    let message = without_scope_dump(record.message.trim());
+    let Some(loc) = &record.loc else {
+        return format!("main.splash: {message}");
+    };
+    // A location is zero-based and counts the wrapper's lines, for a parse
+    // error and a runtime error alike. The body's first line also starts
+    // after the wrapper's last one.
+    let (prefix_lines, prefix_columns) = BODY_PREFIX_SHAPE;
+    let line = loc.line.saturating_sub(prefix_lines);
+    let column = if loc.line <= prefix_lines {
+        loc.col.saturating_sub(prefix_columns)
+    } else {
+        loc.col
+    };
+    format!("main.splash:{}:{}: {message}", line + 1, column + 1)
+}
+
+fn format_vm_errors(errors: &[ScriptErrorRecord], header: &str) -> String {
+    let mut unique = Vec::new();
+    for record in errors {
+        let described = describe_error(record);
+        if !unique.contains(&described) {
+            unique.push(described);
+            if unique.len() == 3 {
+                break;
+            }
+        }
+    }
+    let joined = unique.join("; ");
+    let mut out = format!("{header}: {joined}");
+    if out.len() > 480 {
+        let mut cut = 477;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str("...");
+    }
+    out
+}
+
+/// Seat a card as a contained Studio app: no network runtime, its own storage
+/// jail and quota, device consent required, no host identity or prompts, an
+/// empty policy and a heap cap. The preview and the VM check both use it, so
+/// a source is checked under the limits it will run under.
+fn seat_contained(cx: &mut Cx, card: &SplashRef, debug_name: &str, jail: &Path, limits: IsolateLimits) {
+    if let Some(mut s) = card.borrow_mut() {
+        s.set_allow_net(false);
+        s.set_debug_name(debug_name);
+    }
+    card.set_sandbox_dir(cx, Some(jail.to_path_buf()));
+    card.set_storage_quota(cx, Some(limits.storage_quota));
+    // Fail closed on the device and carry no host identity, as a seated
+    // contained app does (`glance_card::seat`).
+    card.set_device_consent(cx, true);
+    card.set_host_tag(cx, None);
+    card.set_host_caps(cx, Vec::new());
+    card.set_host_prompts(cx, false);
+    // The admitted budget is a declaration since the ruling of 8 October
+    // 2026; the jail, quota and memory cap are what is enforced.
+    card.set_policy(cx, Some(Vec::new()), Some(limits.instruction_budget));
+    card.set_memory_bytes(cx, Some(limits.memory_bytes as usize));
+}
+
+/// Evaluate `source` once in a disposable isolate and return what the VM
+/// reported. `Err` means no isolate could be seated.
+fn check_in_isolate(
+    cx: &mut Cx,
+    source: &str,
+    jail: &Path,
+    limits: IsolateLimits,
+) -> Result<Vec<ScriptErrorRecord>, String> {
+    // Makepad's own `validate_splash_body` makes an isolate nobody can seat:
+    // it has no policy, consent requirement, quota or heap cap. A `Splash`
+    // the shell seats itself gives the check the preview's boundaries, and
+    // dropping it reclaims the isolate with its timers and its jail binding.
+    let card = cx.with_vm(|vm| {
+        let value = script_eval!(vm, { use mod.prelude.widgets.* Splash{} });
+        WidgetRef::script_from_value(vm, value)
+    });
+    let splash = card.as_splash();
+    seat_contained(cx, &splash, "studio/check/main.splash", jail, limits);
+    // An empty root makes the isolate and gives it a view to be found by.
+    splash.set_text(cx, "View{}");
+    let vm_id = splash
+        .borrow()
+        .and_then(|s| cx.script_ref_vm_id(&s.view.source))
+        .filter(|id| *id != MAIN_SPLASH_VM_ID);
+    let Some(vm_id) = vm_id else {
+        drop(splash);
+        drop(card);
+        gc_dead_splash_isolates(cx);
+        return Err("no isolate for the check".into());
+    };
+    let code = format!("{BODY_PREFIX}{source}");
+    let script_mod = ScriptMod {
+        cargo_manifest_path: String::new(),
+        module_path: format!("studio-check#{}", vm_id.0),
+        // Named, and not through `line`: the location is shown to the author.
+        file: "main.splash".to_string(),
+        line: 0,
+        column: 0,
+        code: String::new(),
+        values: vec![],
+    };
+    let mut records = vec![ScriptErrorRecord::plain(
+        "the script crashed its isolate during the check".to_string(),
+    )];
+    contain_isolate_panic("studio check eval", || {
+        records = cx.with_script_vm_id(vm_id, |vm| {
+            // A body's first evaluation has no `ui` yet; the empty root gave
+            // this isolate one.
+            vm.set_injected_global(id!(ui), NIL.into());
+            // Errors raised mid-evaluation go to the log unless captured.
+            vm.bx.captured_errors = Some(Vec::new());
+            let value = vm.with_instruction_limit(BODY_EVAL_INSTRUCTIONS, |vm| {
+                vm.eval_with_append_source(script_mod, &code, NIL.into())
+            });
+            let mut records = vm.take_error_records();
+            if records.is_empty() {
+                if value.is_err() {
+                    records.push(ScriptErrorRecord::plain(
+                        "the script evaluated to an error".to_string(),
+                    ));
+                } else if value.as_object().is_none() {
+                    records.push(ScriptErrorRecord::plain(
+                        "the script has no root widget (for example View{...}) as its final expression"
+                            .to_string(),
+                    ));
+                }
+            }
+            records
+        });
+    });
+    drop(splash);
+    drop(card);
+    // Reclaim now: this stops timers the source started at top level.
+    gc_dead_splash_isolates(cx);
+    Ok(records)
+}
+
+/// Dry-run `source` in a disposable isolate seated like a preview's, so syntax
+/// and top-level evaluation failures surface with exact `main.splash` lines
+/// before the app is shown. The source's top-level code runs once, in its own
+/// scratch storage.
+pub fn validate_source(cx: &mut Cx, source: &str, limits: IsolateLimits) -> Result<(), CheckError> {
+    crate::glance_card::ensure_vocabulary(cx);
+    let jail = crate::host_tools::studio_bundles::check_scratch()
+        .map_err(|e| CheckError::Unavailable(format!("no scratch storage for the VM check: {e}")))?;
+    let records = check_in_isolate(cx, source, &jail, limits);
+    let _ = std::fs::remove_dir_all(&jail);
+    match records {
+        Ok(records) if records.is_empty() => Ok(()),
+        Ok(records) => Err(CheckError::Source(format_vm_errors(
+            &records,
+            "main.splash VM check failed",
+        ))),
+        Err(reason) => Err(CheckError::Unavailable(reason)),
+    }
+}
 thread_local! {
     static ROOTS: RefCell<HashMap<String,WidgetRef>> = RefCell::new(HashMap::new());
     static CAPTURES: RefCell<Vec<Capture>> = const { RefCell::new(Vec::new()) };
@@ -397,7 +684,11 @@ pub struct StudioApp {
     #[rust]
     pending: Option<Pending>,
     #[rust]
+    input_reply_pending: Option<(Pending, Vec<String>)>,
+    #[rust]
     input_draw_pending: bool,
+    #[rust]
+    runtime_errors: VecDeque<String>,
 }
 pub fn create(vm: &mut ScriptVm, instance_id: &str) -> WidgetRef {
     let spec = queue()
@@ -454,6 +745,22 @@ pub fn shutdown(cx: &mut Cx, instance_id: &str) {
             cx.cancel_texture_readback(c.ticket);
         }
     });
+}
+/// Answer one queued VM check. A check its caller withdrew is not run, and
+/// neither is one that waited too long or that Home left the foreground on:
+/// those are answered as not judged, never as a failed source.
+fn answer_validation(cx: &mut Cx, v: PendingValidate, background: bool) {
+    if v.cancelled.load(Ordering::Acquire) {
+        return;
+    }
+    let res = if background {
+        Err(CheckError::Unavailable("not_foreground".into()))
+    } else if v.started.elapsed() >= REQUEST_TIMEOUT {
+        Err(CheckError::Unavailable("studio_timeout".into()))
+    } else {
+        validate_source(cx, &v.source, v.limits)
+    };
+    let _ = v.reply.send(res);
 }
 /// Called before shell event routes. Readback workers also keep this token.
 pub fn tick(cx: &mut Cx, event: &Event) {
@@ -525,6 +832,15 @@ pub fn tick(cx: &mut Cx, event: &Event) {
     for (p, error) in expired_requests {
         finish(p, Err(error));
     }
+    let validations: Vec<PendingValidate> = queue()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .validations
+        .drain(..)
+        .collect();
+    for v in validations {
+        answer_validation(cx, v, background);
+    }
     CAPTURES.with(|captures| {
         for c in captures.borrow().iter() {
             if valid(&c.pending).is_err() {
@@ -540,6 +856,9 @@ impl StudioApp {
         card.set_text(cx, "");
         cx.stop_timer(self.timer);
         if let Some(p) = self.pending.take() {
+            finish(p, Err("studio_closed".into()));
+        }
+        if let Some((p, _)) = self.input_reply_pending.take() {
             finish(p, Err("studio_closed".into()));
         }
         if let Some(spec) = self.spec.take() {
@@ -594,35 +913,80 @@ impl StudioApp {
         }
         crate::glance_card::ensure_vocabulary(cx);
         let card = self.view.splash(cx, ids!(card));
-        if let Some(mut s) = card.borrow_mut() {
-            s.set_allow_net(false);
-            s.set_debug_name(&format!("studio/{}/main.splash", spec.instance_id));
-        }
-        card.set_sandbox_dir(cx, Some(spec.jail.clone()));
-        card.set_storage_quota(cx, Some(spec.storage_quota));
-        // Fail closed on the device and carry no host identity, as a seated
-        // contained app does (`glance_card::seat`).
-        card.set_device_consent(cx, true);
-        card.set_host_tag(cx, None);
-        card.set_host_caps(cx, Vec::new());
-        card.set_host_prompts(cx, false);
-        // The admitted budget is a declaration since the ruling of 8 October
-        // 2026; the jail, quota and memory cap are what is enforced.
-        card.set_policy(cx, Some(Vec::new()), Some(spec.instruction_budget));
-        card.set_memory_bytes(cx, Some(spec.memory_bytes as usize));
+        let limits = spec.limits();
+        seat_contained(
+            cx,
+            &card,
+            &format!("studio/{}/main.splash", spec.instance_id),
+            &spec.jail,
+            limits,
+        );
         card.set_text(cx, &spec.source);
         let mut children = 0;
         if let Some(s) = card.borrow() {
             s.children(&mut |_, _| children += 1);
         }
         if children == 0 {
+            // The card keeps no errors from a body that failed. Evaluate it
+            // again, in scratch storage, to say where it failed.
+            if let Err(CheckError::Source(detail)) = validate_source(cx, &spec.source, limits) {
+                return Err(format!("studio_eval_failed: {detail}"));
+            }
             return Err(format!(
                 "studio_eval_failed: {}/main.splash produced no root content; main.splash is Splash (declarations, then one root widget), not Swift, Kotlin or JavaScript: see the app-studio skill's reference.md",
                 spec.instance_id
             ));
         }
+        self.enable_runtime_error_capture(cx);
         self.timer = cx.start_interval(0.08);
         Ok(())
+    }
+    fn enable_runtime_error_capture(&self, cx: &mut Cx) {
+        let card = self.view.splash(cx, ids!(card));
+        let vm = card
+            .borrow()
+            .and_then(|s| cx.script_ref_vm_id(&s.view.source));
+        if let Some(vm) = vm {
+            cx.with_script_vm_id(vm, |vm| {
+                if vm.bx.captured_errors.is_none() {
+                    vm.bx.captured_errors = Some(Vec::new());
+                }
+            });
+        }
+    }
+    fn drain_runtime_errors(&mut self, cx: &mut Cx) -> Vec<String> {
+        let card = self.view.splash(cx, ids!(card));
+        let vm = card
+            .borrow()
+            .and_then(|s| cx.script_ref_vm_id(&s.view.source));
+        if let Some(vm) = vm {
+            let errs = cx.with_script_vm_id(vm, |vm| {
+                let e = vm.take_error_records();
+                vm.bx.captured_errors = Some(Vec::new());
+                e
+            });
+            return self.record_runtime_errors(errs);
+        }
+        Vec::new()
+    }
+    fn record_runtime_errors(&mut self, raw: Vec<ScriptErrorRecord>) -> Vec<String> {
+        let mut added = Vec::new();
+        for err in raw {
+            let norm = describe_error(&err);
+            if norm.is_empty() {
+                continue;
+            }
+            if !added.contains(&norm) {
+                added.push(norm.clone());
+            }
+            if self.runtime_errors.back().map(String::as_str) != Some(norm.as_str()) {
+                if self.runtime_errors.len() >= MAX_RUNTIME_ERRORS {
+                    self.runtime_errors.pop_front();
+                }
+                self.runtime_errors.push_back(norm);
+            }
+        }
+        added
     }
     fn dispatch(&mut self, cx: &mut Cx, event: &Event) {
         let card = self.view.splash(cx, ids!(card));
@@ -685,7 +1049,7 @@ impl StudioApp {
             widget_async::with_isolate(cx, vm, |cx| {
                 cx.with_vm(|vm| {
                     for row in &rows {
-                        if name_counts.get(&row.name) != Some(&1) {
+                        if row.ty == "Splash" || name_counts.get(&row.name) != Some(&1) {
                             continue;
                         }
                         let source = tree.widget(WidgetUid(row.uid)).script_source();
@@ -722,7 +1086,10 @@ impl StudioApp {
                 }
             }
         }
-        let checks = check_geometry(&geometry);
+        let mut checks = check_geometry(&geometry);
+        if !self.runtime_errors.is_empty() {
+            checks["runtime_errors"] = json!(self.runtime_errors);
+        }
         json!({"widgets":widgets,"geometry":geometry,"tree":tree.compact_dump(cx),"checks":checks})
     }
     fn target(&self, cx: &mut Cx, id: &str) -> Result<DVec2, String> {
@@ -870,16 +1237,39 @@ impl StudioApp {
         self.redraw_after_input(cx);
         Ok(())
     }
-    fn pump(&mut self, cx: &mut Cx) {
-        let Some(spec) = self.spec.as_ref() else {
+    fn pump(&mut self, cx: &mut Cx, event: &Event) {
+        let Some(instance_id) = self.spec.as_ref().map(|s| s.instance_id.clone()) else {
             return;
         };
+        let drained = self.drain_runtime_errors(cx);
+        if let Some((p, mut errs)) = self.input_reply_pending.take() {
+            for e in drained {
+                if !errs.contains(&e) {
+                    errs.push(e);
+                }
+            }
+            if let Err(e) = valid(&p) {
+                finish(p, Err(e));
+            } else if matches!(event, Event::Signal | Event::Timer(_)) {
+                // Top-level Signal/Timer only fires after cx.handle_script_tasks()
+                // has finished running queued on_click/on_change callbacks.
+                let reply = if errs.is_empty() {
+                    json!({"ok":true})
+                } else {
+                    json!({"ok":true,"runtime_errors":errs})
+                };
+                finish(p, Ok(reply));
+            } else {
+                self.input_reply_pending = Some((p, errs));
+                return;
+            }
+        }
         if self.pending.is_none() {
             let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
             if let Some(i) = q
                 .requests
                 .iter()
-                .position(|p| p.request.instance_id == spec.instance_id)
+                .position(|p| p.request.instance_id == instance_id)
             {
                 self.pending = q.requests.remove(i);
             }
@@ -895,7 +1285,7 @@ impl StudioApp {
             return;
         }
         match &p.request.action {
-            Action::Ready => finish(p, Ok(json!({"instance_id":spec.instance_id,"ready":true}))),
+            Action::Ready => finish(p, Ok(json!({"instance_id":instance_id,"ready":true}))),
             Action::Input {
                 widget_id,
                 kind,
@@ -916,7 +1306,17 @@ impl StudioApp {
                     },
                     _ => Err("studio_input_kind".into()),
                 };
-                finish(p, result.map(|()| json!({"ok":true})));
+                match result {
+                    Ok(()) => {
+                        // Wait for the next top-level Signal/Timer after
+                        // cx.handle_script_tasks() executes queued handlers so
+                        // runtime_errors from on_click/on_change are returned.
+                        let sync_errs = self.drain_runtime_errors(cx);
+                        self.input_reply_pending = Some((p, sync_errs));
+                        SignalToUI::set_ui_signal();
+                    }
+                    Err(e) => finish(p, Err(e)),
+                }
             }
             Action::Inspect { .. } => {
                 if self.input_draw_pending {
@@ -993,7 +1393,7 @@ impl Widget for StudioApp {
         }
         super::refuse_host_requests(cx, &self.view.splash(cx, ids!(card)));
         self.dispatch(cx, event);
-        self.pump(cx);
+        self.pump(cx, event);
     }
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         let card = self.view.splash(cx, ids!(card));
@@ -1300,11 +1700,14 @@ mod tests {
                 started: Instant::now(),
                 cancelled: Arc::new(AtomicBool::new(false)),
             });
-            let actions = cx.capture_actions(|cx| app.pump(cx));
+            let actions = cx.capture_actions(|cx| app.pump(cx, &Event::Signal));
             assert!(
                 cx.next_key_focus().is_empty(),
                 "{widget} requested keyboard focus"
             );
+            if app.input_reply_pending.is_some() {
+                app.pump(&mut cx, &Event::Signal);
+            }
             rx.try_recv().unwrap().map(|_| actions)
         };
         for (id, text) in [
@@ -1583,5 +1986,335 @@ mod tests {
             )["pass"],
             true
         );
+    }
+
+    fn test_limits() -> IsolateLimits {
+        IsolateLimits {
+            storage_quota: 1024 * 1024,
+            instruction_budget: 5_000_000,
+            memory_bytes: 16 * 1024 * 1024,
+        }
+    }
+
+    fn vm_check_cx() -> Cx {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        cx.with_vm(|vm| {
+            makepad_widgets::script_mod(vm);
+        });
+        cx
+    }
+
+    fn source_error(cx: &mut Cx, source: &str) -> String {
+        match validate_source(cx, source, test_limits()) {
+            Err(CheckError::Source(text)) => text,
+            other => panic!("expected a source error, got {other:?} for:\n{source}"),
+        }
+    }
+
+    const TEMPLATES: [(&str, &str); 6] = [
+        ("starter", include_str!("../host_tools/studio_skill/template/main.splash")),
+        ("auraflow", include_str!("../studio_app/bundles/auraflow.splash")),
+        ("parislumiere", include_str!("../studio_app/bundles/parislumiere.splash")),
+        ("pulsewire", include_str!("../studio_app/bundles/pulsewire.splash")),
+        ("skypulse", include_str!("../studio_app/bundles/skypulse.splash")),
+        ("wanderatlas", include_str!("../studio_app/bundles/wanderatlas.splash")),
+    ];
+
+    #[test]
+    fn vm_check_accepts_studio_templates_and_reports_errors_without_rust_paths() {
+        let mut cx = vm_check_cx();
+        for (name, src) in TEMPLATES {
+            validate_source(&mut cx, src, test_limits())
+                .unwrap_or_else(|e| panic!("template {name} failed the VM check: {e:?}"));
+        }
+        let err = source_error(
+            &mut cx,
+            "let a = 1\nlet b = missing_ident + a\nView{Label{text: \"hi\"}}",
+        );
+        assert!(err.starts_with("main.splash VM check failed: main.splash:2:"), "{err}");
+        assert!(err.contains("missing_ident not found"), "{err}");
+        assert!(!err.contains(".rs"), "must not leak the interpreter's paths: {err}");
+        // The whole prelude is not a suggestion.
+        assert!(!err.contains("Did you mean"), "{err}");
+    }
+
+    #[test]
+    fn vm_check_reports_parse_and_runtime_errors_on_their_own_lines() {
+        let mut cx = vm_check_cx();
+        let root = "View{Label{text: \"hi\"}}";
+        // Parse errors: the parser counts from one, a runtime location from
+        // zero. Both must name the line the author wrote.
+        for (line, source) in [
+            (1, format!("let x = if a else b\n{root}")),
+            (2, format!("let a = 1\nlet 5 = 3\n{root}")),
+            (3, format!("let a = 1\nlet b = 2\nlet c = [1, 2)\n{root}")),
+            (4, format!("let a = 1\nlet b = 2\nlet c = 3\nlet d = if a else b\n{root}")),
+            (6, format!("let a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet e = 5\nfn f(x: ){{ x }}\n{root}")),
+        ] {
+            let err = source_error(&mut cx, &source);
+            assert!(
+                err.starts_with(&format!("main.splash VM check failed: main.splash:{line}:")),
+                "parse error on line {line} reported as: {err}"
+            );
+        }
+        // Runtime errors, on the first line and on a later one.
+        let err = source_error(&mut cx, &format!("let x = 1 + * 2\n{root}"));
+        assert!(err.starts_with("main.splash VM check failed: main.splash:1:"), "{err}");
+        let err = source_error(&mut cx, &format!("let a = 1\nlet b = 2\nlet c = nope + a\n{root}"));
+        assert!(err.starts_with("main.splash VM check failed: main.splash:3:"), "{err}");
+        // A column on the first line is the author's, not the wrapper's.
+        let first_line = "let x = if a else b";
+        let err = source_error(&mut cx, &format!("{first_line}\n{root}"));
+        let column: usize = err
+            .strip_prefix("main.splash VM check failed: main.splash:1:")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|c| c.parse().ok())
+            .unwrap_or_else(|| panic!("no column in: {err}"));
+        assert!((1..=first_line.len() + 1).contains(&column), "{err}");
+    }
+
+    /// The check repeats Makepad's private body wrapper. If the wrapper there
+    /// changes, sources stop agreeing with the runtime's own validator here.
+    #[test]
+    fn vm_check_agrees_with_the_runtime_validator() {
+        use makepad_widgets::splash::validate_splash_body;
+        let mut cx = vm_check_cx();
+        for (name, src) in TEMPLATES {
+            assert_eq!(
+                validate_splash_body(&mut cx, src, false),
+                Vec::<String>::new(),
+                "{name}"
+            );
+            assert_eq!(validate_source(&mut cx, src, test_limits()), Ok(()), "{name}");
+        }
+        // `fs` and `host` come from the wrapper.
+        let stores = "fs.write(\"probe.txt\", \"x\")\nlet back = fs.read(\"probe.txt\")\nlet h = host\nView{Label{text: back}}";
+        assert_eq!(validate_splash_body(&mut cx, stores, false), Vec::<String>::new());
+        assert_eq!(validate_source(&mut cx, stores, test_limits()), Ok(()));
+        // A runtime error sits on the same line for both. The runtime's text
+        // counts the wrapper's lines from zero.
+        for (line, source) in [
+            (1u32, "let b = nope + 1\nView{Label{text: \"hi\"}}"),
+            (3, "let a = 1\nlet b = 2\nlet c = nope + a\nView{Label{text: \"hi\"}}"),
+        ] {
+            let theirs = validate_splash_body(&mut cx, source, false);
+            let raw: u32 = theirs
+                .first()
+                .and_then(|e| e.strip_prefix("splash:validating:"))
+                .and_then(|rest| rest.split(':').next())
+                .and_then(|l| l.parse().ok())
+                .unwrap_or_else(|| panic!("unexpected runtime validator text: {theirs:?}"));
+            assert_eq!(raw - SPLASH_PREFIX_LINES + 1, line, "{theirs:?}");
+            let ours = source_error(&mut cx, source);
+            assert!(
+                ours.starts_with(&format!("main.splash VM check failed: main.splash:{line}:")),
+                "{ours}"
+            );
+        }
+    }
+
+    #[test]
+    fn vm_check_runs_under_the_preview_limits() {
+        use makepad_widgets::splash_policy;
+        let mut cx = vm_check_cx();
+        // What the preview and the check both seat: a policy with no grants,
+        // so the runtime refuses the device and the person's data, and reads
+        // files only inside the jail.
+        let jail = std::env::temp_dir().join(format!("octo-seat-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&jail).unwrap();
+        let card = cx.with_vm(|vm| {
+            let value = script_eval!(vm, { use mod.prelude.widgets.* Splash{} });
+            WidgetRef::script_from_value(vm, value)
+        });
+        let splash = card.as_splash();
+        seat_contained(&mut cx, &splash, "studio/test/main.splash", &jail, test_limits());
+        splash.set_text(&mut cx, "View{}");
+        let heap = splash.isolate_heap_key(&mut cx).expect("a seated isolate");
+        assert!(splash_policy::is_enforced(heap));
+        assert!(splash_policy::service_allowed(heap, "location.get").is_err());
+        assert!(splash_policy::service_allowed(heap, "profile.read").is_err());
+        assert!(splash_policy::service_allowed(heap, "agent.notify").is_err());
+        // A path a widget is told to read resolves inside the jail or not at all.
+        let jail_real = jail.canonicalize().unwrap();
+        for path in ["/etc/hosts", "../outside.txt"] {
+            if let Some(resolved) = splash_policy::local_path_for_heap(heap, path) {
+                let resolved = std::path::PathBuf::from(resolved);
+                assert!(
+                    resolved.starts_with(&jail) || resolved.starts_with(&jail_real),
+                    "{path} resolved outside the jail: {resolved:?}"
+                );
+            }
+        }
+        drop(splash);
+        drop(card);
+        gc_dead_splash_isolates(&mut cx);
+        let _ = std::fs::remove_dir_all(&jail);
+
+        // The check's own isolate has the heap cap: the same source passes
+        // under a roomy limit and fails under the one a bundle is admitted with.
+        let hog = "let s = \"0123456789abcdef\"\nfor i in 0..20 { s = s + s }\nView{Label{text: \"hi\"}}";
+        let roomy = IsolateLimits { memory_bytes: 64 * 1024 * 1024, ..test_limits() };
+        assert_eq!(validate_source(&mut cx, hog, roomy), Ok(()));
+        let err = source_error(&mut cx, hog);
+        assert!(err.contains("main.splash:2:") && err.contains("heap allocation limit"), "{err}");
+
+        // A body's first evaluation has no `ui`; the check must not offer one.
+        let err = source_error(&mut cx, "ui.lbl.set_text(\"x\")\nView{lbl := Label{text: \"hi\"}}");
+        assert!(err.contains("main.splash:1:"), "{err}");
+
+        // What top-level code stores goes to scratch storage that is gone afterwards.
+        let stores = "fs.write(\"probe.txt\", \"x\")\nView{Label{text: \"hi\"}}";
+        assert_eq!(validate_source(&mut cx, stores, test_limits()), Ok(()));
+        let checks = crate::octosense::paths::private_dir("studio").unwrap().join("checks");
+        let left: Vec<_> = std::fs::read_dir(&checks)
+            .map(|entries| entries.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(
+            left.iter().all(|dir| !dir.join("probe.txt").exists()),
+            "the check left its storage behind: {left:?}"
+        );
+    }
+
+    #[test]
+    fn queued_vm_checks_are_answered_without_running_what_nobody_waits_for() {
+        let mut cx = vm_check_cx();
+        let entry = |source: &str| {
+            let (reply, answer) = std::sync::mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let pending = PendingValidate {
+                source: source.into(),
+                limits: test_limits(),
+                reply,
+                started: Instant::now(),
+                cancelled: cancelled.clone(),
+            };
+            (pending, answer, cancelled)
+        };
+        let bad = "let b = nope + 1\nView{Label{text: \"hi\"}}";
+
+        // In front: the source is judged.
+        let (pending, answer, _) = entry(bad);
+        answer_validation(&mut cx, pending, false);
+        assert!(matches!(answer.try_recv(), Ok(Err(CheckError::Source(_)))));
+
+        // Withdrawn by a caller that stopped waiting: nothing runs, nothing is sent.
+        let (pending, answer, cancelled) = entry(bad);
+        cancelled.store(true, Ordering::Release);
+        answer_validation(&mut cx, pending, false);
+        assert!(matches!(
+            answer.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+
+        // Home left the foreground, or the entry waited too long: not judged.
+        let (pending, answer, _) = entry(bad);
+        answer_validation(&mut cx, pending, true);
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            Err(CheckError::Unavailable("not_foreground".into()))
+        );
+        let (mut pending, answer, _) = entry(bad);
+        pending.started = Instant::now() - REQUEST_TIMEOUT;
+        answer_validation(&mut cx, pending, false);
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            Err(CheckError::Unavailable("studio_timeout".into()))
+        );
+
+        // Through the queue, as `studio.bundle_check` uses it.
+        let (tx_ok, rx_ok) = std::sync::mpsc::channel();
+        submit_validate("View{Label{text: \"ok\"}}".into(), test_limits(), tx_ok).unwrap();
+        let (tx_err, rx_err) = std::sync::mpsc::channel();
+        submit_validate(bad.into(), test_limits(), tx_err).unwrap();
+        tick(&mut cx, &Event::Signal);
+        assert_eq!(rx_ok.recv().unwrap(), Ok(()));
+        match rx_err.recv().unwrap() {
+            Err(CheckError::Source(text)) => assert!(text.contains("main.splash:1:"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn studio_app_captures_runtime_handler_errors_on_tap() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let root = cx.with_vm(|vm| {
+            makepad_widgets::script_mod(vm);
+            super::script_mod(vm);
+            let value = script_eval!(vm, { use mod.widgets.* StudioApp{} });
+            WidgetRef::script_from_value(vm, value)
+        });
+        let win = WindowHandle::new(&mut cx);
+        let win_id = win.window_id();
+        cx.windows[win_id].is_created = true;
+        cx.windows[win_id].window_geom.inner_size = dvec2(390., 600.);
+        cx.windows[win_id].window_geom.dpi_factor = 1.0;
+
+        let src = r#"
+fn boom(){
+    let x = undefined_runtime_var + 1
+    ui.lbl.set_text("" + x)
+}
+fn on_edit(t){
+    let y = undefined_edit_var + 1
+    ui.lbl.set_text(t + y)
+}
+SolidView{width: Fill height: Fill flow: Down padding: 16
+    lbl := Label{text: "Before" draw_text.color: #x111111}
+    inp := TextInput{width: 200 height: 48 empty_text: "Type" on_change: |t| on_edit(t)}
+    go := ButtonFlat{width: 120 height: 48 text: "Run" on_click: || boom()}
+}
+"#;
+        let card = root.splash(&mut cx, ids!(card));
+        if let Some(mut s) = card.borrow_mut() {
+            s.set_debug_name("studio/test-inst/main.splash");
+        }
+        card.set_text(&mut cx, src);
+        record_frame(&mut cx, &root);
+
+        {
+            let mut app = root.borrow_mut::<StudioApp>().unwrap();
+            app.enable_runtime_error_capture(&mut cx);
+            let abs = app.target(&mut cx, "go").unwrap();
+            for (time, state) in [(0.0, TouchState::Start), (0.03, TouchState::Stop)] {
+                app.dispatch(
+                    &mut cx,
+                    &Event::TouchUpdate(TouchUpdateEvent {
+                        time,
+                        window_id: win_id,
+                        modifiers: Default::default(),
+                        touches: vec![TouchPoint {
+                            uid: 0x53545544,
+                            state,
+                            abs,
+                            time,
+                            rotation_angle: 0.0,
+                            force: 1.0,
+                            radius: dvec2(1., 1.),
+                            handled: Default::default(),
+                            sweep_lock: Default::default(),
+                        }],
+                    }),
+                );
+            }
+            app.enter_text(&mut cx, "inp", "hi").unwrap();
+        }
+        // Widget callbacks (on_click, on_change) run when Makepad drains the
+        // widget->script queue at the end of the event cycle.
+        makepad_widgets::makepad_platform::makepad_script_std::handle_script_tasks(&mut cx);
+        {
+            let mut app = root.borrow_mut::<StudioApp>().unwrap();
+            let drained = app.drain_runtime_errors(&mut cx);
+            assert!(
+                drained.len() >= 2 && app.runtime_errors.len() >= 2,
+                "expected both tap and text-edit runtime errors: drained={drained:?} stored={:?}",
+                app.runtime_errors
+            );
+            let joined = app.runtime_errors.iter().cloned().collect::<Vec<_>>().join(" | ");
+            assert!(joined.contains("main.splash:3:") && joined.contains("undefined_runtime_var"), "{joined}");
+            assert!(joined.contains("main.splash:7:") && joined.contains("undefined_edit_var"), "{joined}");
+            assert!(!joined.contains(".rs:"), "must not leak internal Rust paths: {joined}");
+            let snap = app.instrument(&mut cx);
+            assert!(snap["checks"]["runtime_errors"].as_array().is_some_and(|a| a.len() >= 2));
+        }
     }
 }

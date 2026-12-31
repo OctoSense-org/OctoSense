@@ -93,6 +93,20 @@ impl Drop for Bundle {
 fn base() -> Result<PathBuf, String> {
     crate::octosense::paths::private_dir("studio").map_err(|e| e.to_string())
 }
+/// Scratch storage for one VM check: private, under an unpredictable name,
+/// and removed by the check. A crash can leave one behind, so the first check
+/// of a run clears what earlier runs left.
+pub(crate) fn check_scratch() -> Result<PathBuf, String> {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    let root = base()?;
+    SWEPT.call_once(|| {
+        let _ = std::fs::remove_dir_all(root.join("checks"));
+    });
+    private_child(
+        &private_child(&root, "checks")?,
+        &uuid::Uuid::new_v4().to_string(),
+    )
+}
 fn private_child(parent: &Path, child: &str) -> Result<PathBuf, String> {
     let path = parent.join(child);
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
@@ -133,11 +147,17 @@ pub fn stage(
 
 fn lint_authored_source(source: &str) -> Result<(), String> {
     lint_deferred_restore(source)?;
+    let code = scrub_splash(source)?;
+    lint_premature_container_close(&code)?;
+    lint_pixel_shaders(&code)?;
+    let tokens = splash_tokens(&code);
+    lint_reserved_bindings(&tokens)?;
+    lint_unsupported_widgets(&tokens)?;
+    lint_has_root_widget(&tokens)?;
+    lint_ui_targets(&tokens)?;
     if !source.contains("wrap") || !source.contains("Label") {
         return Ok(());
     }
-    let code = scrub_splash(source)?;
-    let tokens = splash_tokens(&code);
     if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "Label"])) {
         return Ok(());
     }
@@ -161,6 +181,311 @@ fn lint_authored_source(source: &str) -> Result<(), String> {
                     Test a populated row with a long title.".into());
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+const STUDIO_CONTAINERS: &[&str] = &[
+    "View",
+    "RoundedView",
+    "SolidView",
+    "ScrollYView",
+    "ScrollXView",
+    "ScrollXYView",
+    "GestureView",
+];
+
+fn premature_container_line(raw: &str, child: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    let (head, props) = trimmed.strip_suffix('}')?.split_once('{')?;
+    let kind_raw = head.rsplit_once(":=").map_or(head, |(_, rhs)| rhs).trim();
+    let kind = STUDIO_CONTAINERS.iter().copied().find(|k| *k == kind_raw)?;
+    if props.contains(['{', '}']) || !splash_tokens(props).windows(2).any(|w| w == ["flow", ":"]) {
+        return None;
+    }
+    if child.len() - child.trim_start().len() <= raw.len() - raw.trim_start().len() {
+        return None;
+    }
+    match splash_tokens(child).as_slice() {
+        [name, "{", ..] | [_, ":", "=", name, "{", ..]
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) => Some(kind),
+        ["for" | "if", ..] => Some(kind),
+        _ => None,
+    }
+}
+
+/// Catch a single-line container with `flow:` that closes `}` immediately before
+/// strictly more-indented child widgets even when overall braces balance (a
+/// common broken repair where the model deletes a later `}` instead of opening
+/// the container properly).
+fn lint_premature_container_close(code: &str) -> Result<(), String> {
+    let mut lines = code
+        .lines()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty())
+        .peekable();
+    while let Some((i, raw)) = lines.next() {
+        let Some(&(child_i, child)) = lines.peek() else {
+            break;
+        };
+        if let Some(kind) = premature_container_line(raw, child) {
+            return Err(format!(
+                "main.splash:{}: {kind} has flow: but closes '}}' on the same line before its indented child on line {}. Remove the premature '}}' on line {} and close {kind} after its children.",
+                i + 1,
+                child_i + 1,
+                i + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject common GLSL shader hallucinations in `pixel: fn(...)` bodies:
+/// non-empty parameter lists, placing `pixel:` directly on a widget outside
+/// `draw_*`, or calling Splash script functions inside GPU shaders.
+fn lint_pixel_shaders(code: &str) -> Result<(), String> {
+    if !code.contains("pixel:") && !code.contains("pixel :") {
+        return Ok(());
+    }
+    const DIRECT_WIDGETS: &[&str] = &[
+        "View",
+        "RoundedView",
+        "SolidView",
+        "ScrollYView",
+        "ScrollXView",
+        "ScrollXYView",
+        "GestureView",
+        "Label",
+        "LinkLabel",
+        "Button",
+        "ButtonFlat",
+        "ButtonFlatter",
+        "TextInput",
+    ];
+    const SCRIPT_ONLY_CALLS: &[&str] = &[
+        "time_now",
+        "local_time",
+        "start_timeout",
+        "start_interval",
+        "stop_timer",
+        "parse_json",
+        "to_json",
+        "set_text",
+        "set_visible",
+        "print",
+        "format",
+        "regex",
+    ];
+    let tokens = splash_tokens(code);
+    let mut blocks: Vec<Option<&str>> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            "{" => {
+                let owner = match &tokens[..i] {
+                    [.., name, "+", ":"] | [.., name, ":"] => Some(*name),
+                    [.., name] if name.starts_with(|c: char| c.is_ascii_uppercase()) => Some(*name),
+                    _ => None,
+                };
+                blocks.push(owner);
+                i += 1;
+            }
+            "}" => {
+                blocks.pop();
+                i += 1;
+            }
+            "pixel" if tokens[i + 1..].starts_with(&[":", "fn", "("]) => {
+                if let Some(Some(parent)) = blocks.last() {
+                    if DIRECT_WIDGETS.contains(parent) {
+                        return Err(format!(
+                            "main.splash: pixel: fn() must be inside draw_bg +: {{ ... }}, not directly on {parent}."
+                        ));
+                    }
+                }
+                let param_start = i + 4;
+                let Some(rel_close) = tokens[param_start..].iter().position(|t| *t == ")") else {
+                    i += 1;
+                    continue;
+                };
+                if rel_close > 0 {
+                    return Err(
+                        "main.splash: pixel: fn(...) takes no parameters in Splash; use pixel: fn() and read self.pos, self.rect_size, and uniform(...) fields.".into(),
+                    );
+                }
+                let body_open = param_start + rel_close + 1;
+                if tokens.get(body_open) == Some(&"{") {
+                    let mut depth = 1i32;
+                    let mut j = body_open + 1;
+                    while j < tokens.len() && depth > 0 {
+                        match tokens[j] {
+                            "{" => depth += 1,
+                            "}" => depth -= 1,
+                            "fs" | "host" | "ui"
+                                if tokens.get(j + 1) == Some(&".")
+                                    && tokens.get(j.saturating_sub(1)) != Some(&".") =>
+                            {
+                                return Err(format!(
+                                    "main.splash: pixel: fn() runs on the GPU and cannot access script object '{}.*'; pass values through uniform(...) fields on draw_bg.",
+                                    tokens[j]
+                                ));
+                            }
+                            name if SCRIPT_ONLY_CALLS.contains(&name)
+                                && tokens.get(j + 1) == Some(&"(")
+                                && tokens.get(j.saturating_sub(1)) != Some(&".") =>
+                            {
+                                return Err(format!(
+                                    "main.splash: pixel: fn() runs on the GPU and cannot call script function '{name}()'; pass values through uniform(...) fields on draw_bg or remove the custom shader."
+                                ));
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    i = j;
+                    continue;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Reject `let <keyword>` / `fn <keyword>` using Splash reserved words
+/// (e.g. `let ok = ...`), which otherwise silently corrupt or abort handlers.
+fn lint_reserved_bindings(tokens: &[&str]) -> Result<(), String> {
+    const RESERVED: &[&str] = &[
+        "me", "scope", "self", "nil", "true", "false", "ok", "let", "var", "mut", "fn", "if",
+        "elif", "else", "for", "in", "while", "loop", "match", "return", "break", "continue",
+        "and", "or", "is", "do", "try", "use",
+    ];
+    for w in tokens.windows(3) {
+        match w {
+            ["let", name, "="] | ["fn", name, "("] if RESERVED.contains(name) => {
+                return Err(format!(
+                    "main.splash: '{name}' is a reserved Splash keyword and cannot be used as a variable or function name; choose another identifier."
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Reject hallucinated widget names from SwiftUI / Flutter / Android / HTML
+/// unless the script explicitly defined a local binding with that name.
+fn lint_unsupported_widgets(tokens: &[&str]) -> Result<(), String> {
+    use std::collections::HashSet;
+
+    const UNSUPPORTED: &[&str] = &[
+        "Stack",
+        "Divider",
+        "ProgressBar",
+        "IconButton",
+        "ToggleButton",
+        "ListView",
+        "Grid",
+        "GridView",
+        "ColorPicker",
+        "ScrollPair",
+        "TabBar",
+        "TextField",
+        "EditText",
+        "AppBar",
+        "Scaffold",
+        "FloatingActionButton",
+        "Spacer",
+    ];
+    let mut local_defs = HashSet::new();
+    for i in 0..tokens.len() {
+        match &tokens[i..] {
+            ["let" | "fn", name, ..] => {
+                local_defs.insert(*name);
+            }
+            [name, "=", ..]
+                if i == 0 || !matches!(tokens[i - 1], "." | ":" | "=" | "!" | "<" | ">") =>
+            {
+                local_defs.insert(*name);
+            }
+            _ => {}
+        }
+    }
+    for i in 0..tokens.len() {
+        let name = tokens[i];
+        if UNSUPPORTED.contains(&name)
+            && tokens.get(i + 1) == Some(&"{")
+            && (i == 0 || tokens[i - 1] != ".")
+            && !local_defs.contains(name)
+        {
+            let hint = match name {
+                "Divider" => "Use Hr{height: 1 width: Fill}.",
+                "ProgressBar" => "Use Slider{value: 0.5 is_read_only: true} or a nested RoundedView bar.",
+                "TabBar" => "Use a View{flow: Right} of styled ButtonFlat widgets.",
+                "ListView" => "Use ScrollYView{flow: Down on_render: || { ... }}.",
+                "TextField" | "EditText" => "Use TextInput{height: 44 empty_text: \"...\"}.",
+                "Spacer" => "Use View{width: Fill height: 1} or spacing: on the parent View.",
+                "Stack" => "Use View{flow: Overlay}.",
+                _ => "Use supported Splash widgets (View, SolidView, RoundedView, ScrollYView, Label, TextInput, ButtonFlat, GestureView, CheckBox, Slider, Hr).",
+            };
+            return Err(format!(
+                "main.splash: '{name}' is not a supported Splash widget. {hint}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject scripts that contain only declarations and no root widget constructor.
+fn lint_has_root_widget(tokens: &[&str]) -> Result<(), String> {
+    let has_widget = tokens.windows(2).any(|w| {
+        w[1] == "{" && w[0].starts_with(|c: char| c.is_ascii_uppercase())
+    });
+    if !has_widget {
+        return Err(
+            "main.splash: missing root widget (add a root SolidView{...} or View{...} after your declarations).".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Catch `ui.<id>.<member>` calls targeting a widget ID that was never declared
+/// with `<id> :=` anywhere in `main.splash`.
+fn lint_ui_targets(tokens: &[&str]) -> Result<(), String> {
+    use std::collections::BTreeSet;
+
+    if !tokens.contains(&"ui") {
+        return Ok(());
+    }
+    if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "ui"])) {
+        return Ok(());
+    }
+    let mut declared = BTreeSet::new();
+    declared.insert("root");
+    for i in 0..tokens.len() {
+        if let [id, ":", "=", ..] = &tokens[i..] {
+            if id.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+                declared.insert(*id);
+            }
+        }
+    }
+    for i in 0..tokens.len() {
+        if let ["ui", ".", id, ".", ..] = &tokens[i..] {
+            if i > 0 && tokens[i - 1] == "." {
+                continue;
+            }
+            if !declared.contains(id) {
+                let known: Vec<&str> = declared.iter().copied().filter(|k| *k != "root").take(12).collect();
+                let list = if known.is_empty() {
+                    "none declared yet".to_string()
+                } else {
+                    known.join(", ")
+                };
+                return Err(format!(
+                    "main.splash: ui.{id} references an undeclared widget ID (declared IDs: {list}). Declare `{id} := ...` or fix the ID spelling."
+                ));
+            }
         }
     }
     Ok(())
@@ -390,20 +715,9 @@ fn unexpected_closing_brace(code: &str, line: usize) -> String {
     let mut lines = code.lines().enumerate().filter(|(_, s)| !s.trim().is_empty()).peekable();
     let mut suspects = Vec::new();
     while let Some((i, raw)) = lines.next() {
-        let Some((kind, props)) = raw.trim().strip_suffix('}').and_then(|s| s.split_once('{')) else { continue };
-        if kind.trim_end() != "View" || props.contains(['{', '}'])
-            || !splash_tokens(props).windows(2).any(|w| w == ["flow", ":"])
-        {
-            continue;
-        }
         let Some((_, child)) = lines.peek() else { break };
-        if child.len() - child.trim_start().len() <= raw.len() - raw.trim_start().len() {
+        if premature_container_line(raw, child).is_none() {
             continue;
-        }
-        match splash_tokens(child).as_slice() {
-            [name, "{", ..] | [_, ":", "=", name, "{", ..]
-                if name.starts_with(|c: char| c.is_ascii_uppercase()) => {}
-            _ => continue,
         }
         suspects.push(format!("line {}", i + 1));
         if suspects.len() == 4 {
@@ -1019,6 +1333,73 @@ fn project_preview_call(call: &HostToolCall) -> bool {
         && !call.turn_id.is_empty()
 }
 
+/// The limits a bundle's isolate runs under, for its preview and its VM check.
+fn isolate_limits(bundle: &Bundle) -> crate::studio::apps::IsolateLimits {
+    crate::studio::apps::IsolateLimits {
+        storage_quota: if bundle.policy.allows("storage") {
+            bundle.policy.storage_bytes
+        } else {
+            0
+        },
+        instruction_budget: bundle.policy.instruction_budget,
+        memory_bytes: bundle.policy.memory_bytes,
+    }
+}
+
+/// Run a bundle's VM check on the UI thread and wait for its verdict: `Err`
+/// is a source that failed, `Ok` says whether the check passed or was skipped.
+/// A check that cannot run (Home is not in front, the UI thread did not get
+/// to it) leaves the bundle unjudged instead of failing it: `studio.open`
+/// evaluates the same source under the same limits and reports a failure then.
+fn vm_check(bundle: &Bundle, timeout_ms: u64, stopped: impl Fn() -> bool) -> Result<String, String> {
+    if !crate::studio::apps::is_ui_ready() {
+        return Ok("skipped: ui_not_ready".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let withdraw = match crate::studio::apps::submit_validate(
+        bundle.source.clone(),
+        isolate_limits(bundle),
+        tx,
+    ) {
+        Ok(withdraw) => withdraw,
+        Err(reason) if reason == "not_foreground" || reason == "studio_busy" => {
+            return Ok(format!("skipped: {reason}"));
+        }
+        Err(reason) => return Err(reason),
+    };
+    let wait = std::time::Duration::from_millis(timeout_ms.saturating_sub(500).clamp(1, 15_000));
+    await_vm_check(&rx, &withdraw, wait, stopped)
+}
+
+fn await_vm_check(
+    verdict: &std::sync::mpsc::Receiver<Result<(), crate::studio::apps::CheckError>>,
+    withdraw: &std::sync::atomic::AtomicBool,
+    wait: std::time::Duration,
+    stopped: impl Fn() -> bool,
+) -> Result<String, String> {
+    use crate::studio::apps::CheckError;
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if stopped() {
+            withdraw.store(true, std::sync::atomic::Ordering::Release);
+            return Err("studio_cancelled_or_timed_out".into());
+        }
+        if std::time::Instant::now() >= deadline {
+            // Withdrawn, so a late UI turn does not run code nobody waits for.
+            withdraw.store(true, std::sync::atomic::Ordering::Release);
+            return Ok("skipped: studio_timeout".into());
+        }
+        match verdict.recv_timeout(std::time::Duration::from_millis(25)) {
+            Ok(Ok(())) => return Ok("passed".into()),
+            Ok(Err(CheckError::Source(detail))) => return Err(detail),
+            Ok(Err(CheckError::Unavailable(reason))) => return Ok(format!("skipped: {reason}")),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok("skipped: check_dropped".into()),
+        }
+    }
+}
+
 fn owner_key(owner: &Owner) -> String {
     serde_json::to_string(owner).expect("owner serializes")
 }
@@ -1036,6 +1417,7 @@ fn open_bundle(bundle: Arc<Bundle>, persistent: bool) -> Result<String, String> 
         sweep_stale_previews();
         private_child(&private_child(&base()?, "previews")?, &instance_id)?
     };
+    let limits = isolate_limits(&bundle);
     let admission = crate::studio::apps::stage_open(crate::studio::apps::OpenSpec {
         instance_id: instance_id.clone(),
         review: None,
@@ -1047,13 +1429,9 @@ fn open_bundle(bundle: Arc<Bundle>, persistent: bool) -> Result<String, String> 
         owner: owner_key(&bundle.owner),
         dev_tag: bundle.dev_tag.clone(),
         source: bundle.source.clone(),
-        storage_quota: if bundle.policy.allows("storage") {
-            bundle.policy.storage_bytes
-        } else {
-            0
-        },
-        instruction_budget: bundle.policy.instruction_budget,
-        memory_bytes: bundle.policy.memory_bytes,
+        storage_quota: limits.storage_quota,
+        instruction_budget: limits.instruction_budget,
+        memory_bytes: limits.memory_bytes,
         jail: jail.clone(),
         persistent,
         title: bundle.name.clone(),
@@ -1148,10 +1526,17 @@ pub fn execute(
                     makepad_widgets::SignalToUI::set_ui_signal();
                     return Ok(result);
                 }
+                let vm_check = vm_check(&bundle, call.timeout_ms, || {
+                    cancel.load(std::sync::atomic::Ordering::Acquire)
+                        || !reply.is_open()
+                        || !authorized()
+                })?;
                 let main_changed = preview_id.as_ref().and_then(|_| {
                     crate::studio_app::store::main_splash_changed(&call.turn_id, bundle.source.as_bytes())
                 });
-                return Ok(bundle.check_summary(main_changed));
+                let mut summary = bundle.check_summary(main_changed);
+                summary["vm_check"] = json!(vm_check);
+                return Ok(summary);
             }
             "studio.uninstall" => {
                 let result = uninstall(call.args["app_id"].as_str().unwrap_or(""), &owner)?;
@@ -1446,6 +1831,70 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_vm_check_the_ui_never_runs_leaves_the_bundle_unjudged() {
+        use crate::studio::apps::CheckError;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let never = || false;
+
+        // The UI thread did not turn: skipped, not failed, and the queued
+        // entry is withdrawn so a later turn does not run it.
+        let (_held, verdict) = std::sync::mpsc::channel();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_millis(30), never),
+            Ok("skipped: studio_timeout".into())
+        );
+        assert!(withdraw.load(Ordering::Acquire));
+
+        // Home left the foreground while the check waited.
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Err(CheckError::Unavailable("not_foreground".into()))).unwrap();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Ok("skipped: not_foreground".into())
+        );
+
+        // A verdict is passed on as it is.
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Ok(())).unwrap();
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Ok("passed".into())
+        );
+        let (answer, verdict) = std::sync::mpsc::channel();
+        answer.send(Err(CheckError::Source("main.splash VM check failed: main.splash:2:1: x".into()))).unwrap();
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), never),
+            Err("main.splash VM check failed: main.splash:2:1: x".into())
+        );
+
+        // A cancelled call still ends as one, and withdraws its check.
+        let (_held, verdict) = std::sync::mpsc::channel();
+        let withdraw = AtomicBool::new(false);
+        assert_eq!(
+            await_vm_check(&verdict, &withdraw, Duration::from_secs(5), || true),
+            Err("studio_cancelled_or_timed_out".into())
+        );
+        assert!(withdraw.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn check_scratch_is_private_and_separate_for_each_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let first = check_scratch().unwrap();
+        let second = check_scratch().unwrap();
+        assert_ne!(first, second);
+        for dir in [&first, &second] {
+            assert!(dir.starts_with(base().unwrap().join("checks")));
+            let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn inspect_pages_keep_the_populated_label_warning_separate_from_layout() {
         let title = "路径😀".repeat(120);
@@ -2141,6 +2590,125 @@ View{show_bg: true draw_bg +: {
         )
         .unwrap();
         admit_snapshot(good, owner(), tag(), None).unwrap();
+    }
+
+    #[test]
+    fn authored_lints_accept_every_shipped_studio_template_and_bundle() {
+        let sources: &[(&str, &str)] = &[
+            ("starter", include_str!("studio_skill/template/main.splash")),
+            ("auraflow", include_str!("../studio_app/bundles/auraflow.splash")),
+            ("parislumiere", include_str!("../studio_app/bundles/parislumiere.splash")),
+            ("pulsewire", include_str!("../studio_app/bundles/pulsewire.splash")),
+            ("skypulse", include_str!("../studio_app/bundles/skypulse.splash")),
+            ("wanderatlas", include_str!("../studio_app/bundles/wanderatlas.splash")),
+        ];
+        for (name, src) in sources {
+            lint_splash_source(src, true)
+                .unwrap_or_else(|e| panic!("{name} failed lint_splash_source: {e}"));
+            lint_authored_source(src)
+                .unwrap_or_else(|e| panic!("{name} failed lint_authored_source: {e}"));
+        }
+    }
+
+    #[test]
+    fn authored_lints_catch_balanced_premature_container_close() {
+        // Balanced braces where the model deleted trailing '}'s instead of
+        // opening the container around its indented children.
+        let broken = r#"SolidView{width: Fill height: Fill flow: Down
+    RoundedView{width: Fill height: Fit flow: Right spacing: 8
+        View{width: Fill height: Fit flow: Down spacing: 4}
+            Label{text: "Coffee"}
+            Label{text: "$4.25"}
+        ButtonFlat{text: "Delete"}
+    }
+}"#;
+        let err = lint_authored_source(broken).unwrap_err();
+        assert!(err.starts_with("main.splash:3: View has flow: but closes '}' on the same line"), "{err}");
+        assert!(err.contains("line 4"), "{err}");
+
+        let broken_rounded = "SolidView{flow: Down\n    card := RoundedView{flow: Right}\n        Label{text: \"x\"}\n}";
+        let err = lint_authored_source(broken_rounded).unwrap_err();
+        assert!(err.contains("RoundedView has flow: but closes '}'"), "{err}");
+
+        // Empty divider/spacer without `flow:` and same-indent siblings must pass.
+        let ok = r#"SolidView{width: Fill height: Fill flow: Down
+    View{width: Fill height: 1}
+        Label{text: "after spacer"}
+    View{flow: Right}
+    Label{text: "sibling"}
+}"#;
+        lint_authored_source(ok).unwrap();
+    }
+
+    #[test]
+    fn authored_lints_catch_invalid_pixel_shaders_and_allow_valid_draw_bg() {
+        let wrong_arity = "RoundedView{draw_bg +: { pixel: fn(x, y) { return #x007aff } }}";
+        let err = lint_authored_source(wrong_arity).unwrap_err();
+        assert!(err.contains("takes no parameters"), "{err}");
+
+        let direct_on_widget = "RoundedView{width: Fill height: 120 pixel: fn() { return #x007aff }}";
+        let err = lint_authored_source(direct_on_widget).unwrap_err();
+        assert!(err.contains("must be inside draw_bg"), "{err}");
+
+        let script_call = "RoundedView{draw_bg +: { pixel: fn() { let t = time_now()\n return #x007aff } }}";
+        let err = lint_authored_source(script_call).unwrap_err();
+        assert!(err.contains("time_now()"), "{err}");
+
+        let script_obj = "RoundedView{draw_bg +: { pixel: fn() { let s = fs.read(\"a\")\n return #x007aff } }}";
+        let err = lint_authored_source(script_obj).unwrap_err();
+        assert!(err.contains("fs.*"), "{err}");
+
+        let valid = "RoundedView{show_bg: true draw_bg +: { glow: uniform(0.5) pixel: fn() { return mix(#x112233, #x445566, self.glow) } }}";
+        lint_authored_source(valid).unwrap();
+    }
+
+    #[test]
+    fn authored_lints_catch_reserved_bindings_unsupported_widgets_and_undeclared_ui_targets() {
+        let reserved_let = "let ok = true\nView{Label{text: \"hi\"}}";
+        let err = lint_authored_source(reserved_let).unwrap_err();
+        assert!(err.contains("'ok' is a reserved Splash keyword"), "{err}");
+
+        let reserved_fn = "fn ok(){ return 1 }\nView{Label{text: \"hi\"}}";
+        assert!(lint_authored_source(reserved_fn).unwrap_err().contains("reserved Splash keyword"));
+
+        // Object fields named `ok` are fine.
+        lint_authored_source("let res = { ok: true }\nView{Label{text: \"hi\"}}").unwrap();
+
+        for (widget, expected_hint) in [
+            ("Stack", "Overlay"),
+            ("Divider", "Hr"),
+            ("ProgressBar", "Slider"),
+            ("ListView", "ScrollYView"),
+            ("TabBar", "ButtonFlat"),
+            ("TextField", "TextInput"),
+        ] {
+            let src = format!("View{{{widget}{{}}}}");
+            let err = lint_authored_source(&src).unwrap_err();
+            assert!(err.contains(widget) && err.contains(expected_hint), "{widget}: {err}");
+        }
+        // Locally defined wrapper reusing a name must pass.
+        lint_authored_source("let Divider = Hr{height: 1}\nView{Divider{}}").unwrap();
+
+        let missing_root = "let x = 42\nfn helper(){ return x }";
+        assert!(lint_authored_source(missing_root).unwrap_err().contains("missing root widget"));
+
+        let missing_ui = r#"
+fn add(){ ui.task_count.set_text("1") }
+View{
+    count_label := Label{text: "0"}
+    add_btn := ButtonFlat{text: "Add" on_click: || add()}
+}"#;
+        let err = lint_authored_source(missing_ui).unwrap_err();
+        assert!(err.contains("ui.task_count") && err.contains("count_label"), "{err}");
+
+        // Declared IDs, ui.root, and 2-part ui.redraw() must pass.
+        let valid_ui = r#"
+fn refresh(){ ui.count_label.set_text("1"); ui.root.set_visible(true); ui.redraw() }
+View{
+    count_label := Label{text: "0"}
+    ButtonFlat{text: "Go" on_click: || refresh()}
+}"#;
+        lint_authored_source(valid_ui).unwrap();
     }
 }
 
