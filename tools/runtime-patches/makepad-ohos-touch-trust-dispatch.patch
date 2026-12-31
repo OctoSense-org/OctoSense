@@ -1,0 +1,16 @@
+diff --git a/platform/src/os/linux/open_harmony/open_harmony.rs b/platform/src/os/linux/open_harmony/open_harmony.rs
+index 530b95c88..64608a690 100644
+--- a/platform/src/os/linux/open_harmony/open_harmony.rs
++++ b/platform/src/os/linux/open_harmony/open_harmony.rs
+@@ -527,10 +527,7 @@ fn handle_message(&mut self, msg: FromOhosMessage) {
+                     touches,
+                     modifiers: Default::default(),
+                 });
+-                {
+-                    let _input = crate::input_provenance::InputTrustGuard::enter(trusted);
+-                    self.call_event_handler(&e);
+-                }
++                self.call_event_handler_with_input_trust(&e, trusted);
+                 let e = if let Event::TouchUpdate(e) = e {
+                     e
+                 } else {

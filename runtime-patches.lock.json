@@ -4,7 +4,7 @@
     "base_revision": "d653bc4493619ab979ccff165cf48c0c63b77d19",
     "patch": "tools/runtime-patches/makepad-settings.patch",
     "sha256": "3a79cddddc89dc4d064a9f0bdd17dc8111dcab9c796a334d95f61ecb9d5011aa",
-    "tree": "ed974d8c4a0950f887ea455fca9b2666062319ee",
+    "tree": "73087a9d2747489c4862c4e3d2b98b16d460f8eb",
     "product_fixes": [
       "Settings integration: Android IME synchronization, accessibility and reduced motion, GLES program-cache validation, obscured-gesture cancellation and scroll-position observation.",
       "Contained-app isolation and secret-input restrictions come from the pinned upstream runtime; the Settings overlay preserves those gates.",
@@ -73,7 +73,8 @@
       "OpenHarmony/Android GLES texture readback: resolve core eglGetCurrentContext from libEGL before falling back to eglGetProcAddress, matching poll_texture_fences.",
       "OpenHarmony microphone capture: implement CxMediaApi audio input via dynamic libohaudio.so (OH_AudioCapturer) with API 20+ and API 10 callback support.",
       "Redraw the owning list when layout clamps its scroll position after content shrinks.",
-      "OpenHarmony embedded WebView (SystemBrowser): bridge CxOsOp::*SystemBrowser to ArkWeb <Web> overlays with BrowserPolicy validation, enableWebAVSession(false) to avoid OH7 AVSession pause loops, and guard WebReader's visibility watchdog against hiding before a draw cycle runs."
+      "OpenHarmony embedded WebView (SystemBrowser): bridge CxOsOp::*SystemBrowser to ArkWeb <Web> overlays with BrowserPolicy validation, enableWebAVSession(false) to avoid OH7 AVSession pause loops, and guard WebReader's visibility watchdog against hiding before a draw cycle runs.",
+      "OpenHarmony physical touch dispatch calls call_event_handler_with_input_trust(&e, trusted) instead of call_event_handler(&e), preserving verified touchscreen trust through event dispatch for DevicePermissionPrompt approvals."
     ],
     "stacked": [
       {
@@ -315,6 +316,10 @@
       {
         "patch": "tools/runtime-patches/makepad-ohos-system-browser.patch",
         "sha256": "60dd66273bcee436aed1b7b247cc66b26a4012588ee49fe50bef2f128bd78cb2"
+      },
+      {
+        "patch": "tools/runtime-patches/makepad-ohos-touch-trust-dispatch.patch",
+        "sha256": "8290ea73e936c662b03c812ec4e1cee8e603a8692d41ca1f738691aa7e4ddafe"
       }
     ]
   }
