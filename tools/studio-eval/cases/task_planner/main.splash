@@ -1,0 +1,106 @@
+let items = []
+let next_id = 1
+
+fn save(){
+    fs.write("tasks.json", {items: items next_id: next_id}.to_json())
+}
+
+fn refresh(){
+    ui.count_lbl.set_text("" + items.len() + " tasks")
+    ui.list.render()
+}
+
+fn load(){
+    if fs.exists("tasks.json") {
+        let loaded = try {
+            let saved = fs.read("tasks.json").parse_json()
+            let arr = saved.items
+            if arr != nil && arr.len() >= 0 {
+                items = arr
+                let nid = try { saved.next_id } catch { nil }
+                if nid != nil { next_id = nid }
+            }
+            true
+        } catch { false }
+        let _ = loaded
+    }
+    refresh()
+}
+
+fn add_task(){
+    let title = ui.task_input.text().trim()
+    if title.len() == 0 { return }
+    items.push({id: next_id title: title done: false})
+    next_id += 1
+    ui.task_input.set_text("")
+    save()
+    refresh()
+}
+
+fn toggle_task(id){
+    for i in items.len() {
+        if items[i].id == id { items[i] += {done: !items[i].done} }
+    }
+    save()
+    refresh()
+}
+
+fn clear_all(){
+    items = []
+    save()
+    refresh()
+}
+
+start_timeout(0.05, || load())
+
+SolidView{width: Fill height: Fill flow: Down padding: 16 spacing: 12 draw_bg.color: #xf4f5f7
+    View{width: Fill height: Fit flow: Right align: Align{y: 0.5}
+        Label{width: Fill text: "Tasks" draw_text +: {color: #x0f172a text_style: theme.font_bold{font_size: 26}}}
+        count_lbl := Label{text: "0 tasks" draw_text +: {color: #x526071 text_style: theme.font_bold{font_size: 14}}}
+    }
+    View{width: Fill height: Fit flow: Right spacing: 8
+        task_input := TextInput{
+            width: Fill height: 48 empty_text: "Add a task"
+            draw_bg +: {color: #xffffff border_radius: 12.0 border_size: 1.0 border_color: #xdbe2ea}
+            draw_text +: {color: #x0f172a}
+            on_return: |_| add_task()
+        }
+        add_btn := ButtonFlat{
+            width: 80 height: 48 text: "Add"
+            draw_bg +: {color: #x2563eb color_hover: #x1d4ed8 color_down: #x1e40af border_radius: 12.0}
+            draw_text +: {color: #xffffff text_style: theme.font_bold{font_size: 15}}
+            on_click: || add_task()
+        }
+    }
+    RoundedView{width: Fill height: Fill padding: 12
+        draw_bg +: {color: #xffffff border_radius: 16.0 border_size: 1.0 border_color: #xdbe2ea}
+        list := ScrollYView{width: Fill height: Fill flow: Down spacing: 8 on_render: || {
+            if items.len() == 0 {
+                Label{text: "No tasks yet." draw_text +: {color: #x526071 text_style: theme.font_regular{font_size: 15}}}
+            }
+            for it in items {
+                RoundedView{width: Fill height: Fit flow: Right padding: 10 spacing: 10 align: Align{y: 0.5}
+                    draw_bg +: {color: #xf8fafc border_radius: 12.0}
+                    ButtonFlat{
+                        width: 48 height: 44
+                        text: if it.done { "Done" } else { "Open" }
+                        draw_bg +: {color: #xe2e8f0 border_radius: 8.0}
+                        draw_text +: {color: #x0f172a text_style: theme.font_bold{font_size: 12}}
+                        on_click: || toggle_task(it.id)
+                    }
+                    Label{
+                        width: Fill height: Fit flow: Flow.Right { wrap: true }
+                        text: it.title
+                        draw_text +: {color: #x0f172a text_style: theme.font_regular{font_size: 15}}
+                    }
+                }
+            }
+        }}
+    }
+    clear_btn := ButtonFlat{
+        width: Fill height: 48 text: "Clear All"
+        draw_bg +: {color: #xffffff color_hover: #xfee2e2 border_radius: 12.0 border_size: 1.0 border_color: #xdbe2ea}
+        draw_text +: {color: #xdc2626 text_style: theme.font_bold{font_size: 15}}
+        on_click: || clear_all()
+    }
+}

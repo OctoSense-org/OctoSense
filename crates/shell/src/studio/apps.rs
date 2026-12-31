@@ -1608,6 +1608,8 @@ fn select_widget<'a>(widgets: &'a [Value], id: &str) -> Result<&'a Value, String
     Ok(first)
 }
 mod contrast;
+#[cfg(test)]
+mod eval_suite;
 
 /// Pure measured checks on Makepad's actual ink/clip rectangles; no model score.
 /// A `View` or `GestureView` as the layout checks see it.

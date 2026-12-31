@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "dev.studio.eval-tasks",
+  "name": "Eval Task Planner",
+  "version": "0.1.0",
+  "capabilities": ["storage"]
+}

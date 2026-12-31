@@ -1,0 +1,20 @@
+{
+  "name": "expense_tracker",
+  "brief": "Build an expense tracker using integer-cents arithmetic, safe numeric validation, and persistence.",
+  "storage_file": "expenses.json",
+  "seed_storage": "{\"entries\":[{\"title\":\"Tea\",\"cents\":350}]}",
+  "expected_after_load": { "id": "total_lbl", "equals": "$3.50" },
+  "steps": [
+    { "action": "text", "widget": "title_in", "text": "Coffee" },
+    { "action": "text", "widget": "amount_in", "text": "4.75" },
+    { "action": "tap", "widget": "add_btn" },
+    { "action": "assert_text", "widget": "total_lbl", "equals": "$8.25" },
+    { "action": "text", "widget": "title_in", "text": "Invalid" },
+    { "action": "text", "widget": "amount_in", "text": "not-a-number" },
+    { "action": "tap", "widget": "add_btn" },
+    { "action": "assert_text", "widget": "total_lbl", "equals": "$8.25" },
+    { "action": "tap", "widget": "clear_btn" },
+    { "action": "assert_text", "widget": "total_lbl", "equals": "$0.00" }
+  ],
+  "expected_after_reload": { "id": "total_lbl", "equals": "$0.00" }
+}

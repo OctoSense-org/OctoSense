@@ -1,0 +1,27 @@
+[
+  {
+    "name": "unbalanced_brace",
+    "stage": "lint",
+    "source": "SolidView{width: Fill height: Fill flow: Down}\n    Label{text: \"Oops\"}\n}",
+    "expect_error_contains": "}"
+  },
+  {
+    "name": "shader_script_variable",
+    "stage": "lint",
+    "source": "View{width: Fill height: Fill show_bg: true draw_bg +: { pixel: fn() { return theme.color_bg_app } }}",
+    "expect_error_contains": "uniform"
+  },
+  {
+    "name": "vm_syntax_error",
+    "stage": "vm",
+    "source": "let broken = 1 + * 2\nView{Label{text: \"hi\"}}",
+    "expect_error_contains": "main.splash:1:"
+  },
+  {
+    "name": "runtime_handler_error",
+    "stage": "runtime",
+    "tap_widget": "boom_btn",
+    "source": "fn fail(){ let x = missing_eval_var + 1 }\nSolidView{width: Fill height: Fill\n    boom_btn := ButtonFlat{width: 120 height: 48 text: \"Boom\" on_click: || fail()}\n}",
+    "expect_error_contains": "missing_eval_var"
+  }
+]

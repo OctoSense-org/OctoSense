@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "dev.studio.eval-expenses",
+  "name": "Eval Expense Tracker",
+  "version": "0.1.0",
+  "capabilities": ["storage"]
+}
