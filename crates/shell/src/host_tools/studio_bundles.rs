@@ -1753,6 +1753,18 @@ pub fn execute(
                 });
                 let mut summary = bundle.check_summary(main_changed);
                 summary["vm_check"] = json!(vm_check);
+                if preview_id.is_some()
+                    && crate::studio::apps::preview_needs_reload(
+                        &guard.owner,
+                        tag,
+                        &bundle.source,
+                    )
+                {
+                    summary["preview_reload_needed"] = json!(true);
+                    summary["hint"] = json!(
+                        "main.splash changed since your open preview. Call studio.open again to reload the live preview before calling studio.inspect."
+                    );
+                }
                 return Ok(summary);
             }
             "studio.uninstall" => {
@@ -1784,6 +1796,23 @@ pub fn execute(
                 // can edit the workspace again before Ready arrives.
                 if let Some(path) = path.filter(|_| project_preview_call(call)) {
                     project_preview = Some((path, Arc::clone(&bundle)));
+                }
+                if !persistent && preview_id.is_some() {
+                    let closing = crate::studio::apps::close_disposable_previews_for_reopen(
+                        &guard.owner,
+                        tag,
+                    );
+                    if !closing.is_empty() {
+                        let _ = crate::studio::apps::wait_closed(
+                            &closing,
+                            std::time::Duration::from_secs(3),
+                            || {
+                                cancel.load(std::sync::atomic::Ordering::Acquire)
+                                    || !reply.is_open()
+                                    || !authorized()
+                            },
+                        );
+                    }
                 }
                 opened_summary = Some(bundle.summary());
                 let instance = open_bundle(bundle, persistent)?;

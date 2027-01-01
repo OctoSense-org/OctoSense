@@ -119,6 +119,7 @@ struct PendingValidate {
 #[derive(Default)]
 struct Queue {
     specs: HashMap<String, OpenSpec>,
+    order: VecDeque<String>,
     launches: VecDeque<String>,
     closes: VecDeque<String>,
     requests: VecDeque<Pending>,
@@ -256,8 +257,137 @@ fn admit(q: &mut Queue, spec: OpenSpec) -> Result<(), String> {
         return Err("studio_app_already_open".into());
     }
     q.launches.push_back(spec.instance_id.clone());
+    q.order.push_back(spec.instance_id.clone());
     q.specs.insert(spec.instance_id.clone(), spec);
     Ok(())
+}
+
+/// Whether this owner already has an open disposable preview whose source
+/// differs from `new_source`, meaning `studio.open` must reload it before
+/// `studio.inspect` reflects the latest edits.
+pub(crate) fn preview_needs_reload(owner: &str, tag: &DevTag, new_source: &str) -> bool {
+    let q = queue().lock().unwrap_or_else(|e| e.into_inner());
+    queue_preview_needs_reload(&q, owner, tag, new_source)
+}
+
+fn queue_preview_needs_reload(q: &Queue, owner: &str, tag: &DevTag, new_source: &str) -> bool {
+    q.specs.iter().any(|(id, spec)| {
+        !spec.persistent
+            && spec.app_id.is_none()
+            && spec.owner == owner
+            && &spec.dev_tag == tag
+            && !q.closes.contains(id)
+            && spec.source != new_source
+    })
+}
+
+fn reclaim_for_reopen(q: &mut Queue, owner: &str, tag: &DevTag) -> (Vec<String>, Vec<PathBuf>) {
+    let mut targets: Vec<String> = q
+        .specs
+        .iter()
+        .filter(|(_, spec)| {
+            !spec.persistent
+                && spec.app_id.is_none()
+                && spec.owner == owner
+                && &spec.dev_tag == tag
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    // If earlier Studio turns left abandoned disposable Creator previews filling
+    // all slots, reclaim the oldest idle ones so iterative builds never wedge on
+    // `studio_busy`. Never touch persistent installed apps or active requests.
+    if tag.profile_id == crate::host_tools::studio_bundles::CREATOR_TAG_PROFILE {
+        let same_owner_count = targets.len();
+        let remaining_after_same_owner = q.specs.len().saturating_sub(same_owner_count);
+        if remaining_after_same_owner >= MAX_INSTANCES {
+            let need = remaining_after_same_owner + 1 - MAX_INSTANCES;
+            for id in &q.order {
+                if targets.len() >= same_owner_count + need {
+                    break;
+                }
+                if targets.contains(id) {
+                    continue;
+                }
+                let Some(spec) = q.specs.get(id) else {
+                    continue;
+                };
+                if !spec.persistent
+                    && spec.app_id.is_none()
+                    && spec.dev_tag.profile_id == crate::host_tools::studio_bundles::CREATOR_TAG_PROFILE
+                    && !q.request_instances.values().any(|active| active == id)
+                {
+                    targets.push(id.clone());
+                }
+            }
+        }
+    }
+    let mut waiting = Vec::new();
+    let mut jails_to_remove = Vec::new();
+    for id in targets {
+        if q.launches.iter().any(|queued| queued == &id) {
+            if let Some(spec) = q.specs.remove(&id) {
+                jails_to_remove.push(spec.jail);
+            }
+            q.launches.retain(|queued| queued != &id);
+            q.order.retain(|queued| queued != &id);
+        } else {
+            if !q.closes.iter().any(|closing| closing == &id) {
+                q.closes.push_back(id.clone());
+            }
+            for (req_id, inst) in &q.request_instances {
+                if inst == &id {
+                    if let Some(token) = q.tokens.get(req_id) {
+                        token.store(true, Ordering::Release);
+                    }
+                }
+            }
+            waiting.push(id);
+        }
+    }
+    (waiting, jails_to_remove)
+}
+
+/// Close any prior disposable preview owned by the same Studio turn (and
+/// reclaim the oldest idle disposable Creator preview if all slots are full)
+/// so reopening after an edit replaces instead of stacking into `studio_busy`.
+pub(crate) fn close_disposable_previews_for_reopen(owner: &str, tag: &DevTag) -> Vec<String> {
+    let (waiting, jails) = {
+        let mut q = queue().lock().unwrap_or_else(|e| e.into_inner());
+        reclaim_for_reopen(&mut q, owner, tag)
+    };
+    for jail in jails {
+        let _ = std::fs::remove_dir_all(jail);
+    }
+    if !waiting.is_empty() {
+        SignalToUI::set_ui_signal();
+    }
+    waiting
+}
+
+/// Wait briefly for UI shutdown to release previously queued preview slots.
+pub(crate) fn wait_closed(
+    ids: &[String],
+    timeout: Duration,
+    stopped: impl Fn() -> bool,
+) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        let all_gone = {
+            let q = queue().lock().unwrap_or_else(|e| e.into_inner());
+            ids.iter().all(|id| !q.specs.contains_key(id))
+        };
+        if all_gone {
+            return true;
+        }
+        if stopped() || Instant::now() >= deadline {
+            return false;
+        }
+        SignalToUI::set_ui_signal();
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 /// Called by the host only after it has validated a proposal or its Review token.
@@ -378,6 +508,7 @@ pub fn abandon(instance_id: &str, owner: &str, tag: &DevTag) -> Result<(), Strin
     if q.launches.iter().any(|id| id == instance_id) {
         let spec = q.specs.remove(instance_id).unwrap();
         q.launches.retain(|id| id != instance_id);
+        q.order.retain(|id| id != instance_id);
         drop(q);
         if !spec.persistent {
             let _ = std::fs::remove_dir_all(&spec.jail);
@@ -721,6 +852,7 @@ pub fn shutdown(cx: &mut Cx, instance_id: &str) {
         }
     }
     q.launches.retain(|id| id != instance_id);
+    q.order.retain(|id| id != instance_id);
     let mut rejected = Vec::new();
     let mut keep = VecDeque::new();
     for p in q.requests.drain(..) {
@@ -1937,6 +2069,55 @@ mod tests {
         }
         admit(&mut q, installed).unwrap();
         assert!(q.specs.contains_key("other") && q.specs.contains_key("another"));
+    }
+
+    #[test]
+    fn reopen_replaces_same_turn_preview_and_reclaims_oldest_idle_creator_slot() {
+        let mut q = Queue::default();
+        let mut installed = review_spec("installed-app", "notes", "r0");
+        installed.persistent = true;
+        installed.app_id = Some("dev.studio.notes".into());
+        installed.review = None;
+
+        let mut old1 = review_spec("old-1", "a", "r1");
+        old1.owner = "creator-preview-turn-1".into();
+        let mut old2 = review_spec("old-2", "b", "r2");
+        old2.owner = "creator-preview-turn-2".into();
+        let mut cur = review_spec("cur-1", "c", "r3");
+        cur.owner = "creator-preview-turn-3".into();
+        cur.source = "View{Label{text: \"v1\"}}".into();
+
+        for spec in [installed.clone(), old1, old2, cur.clone()] {
+            admit(&mut q, spec).unwrap();
+        }
+        q.launches.clear();
+
+        // Reload hint fires only when the checked source differs from the open preview.
+        assert!(!queue_preview_needs_reload(&q, "creator-preview-turn-3", &cur.dev_tag, &cur.source));
+        assert!(queue_preview_needs_reload(
+            &q,
+            "creator-preview-turn-3",
+            &cur.dev_tag,
+            "View{Label{text: \"v2\"}}"
+        ));
+
+        // Reopening within turn-3 closes only turn-3's prior preview.
+        let (waiting, _) = reclaim_for_reopen(&mut q, "creator-preview-turn-3", &cur.dev_tag);
+        assert_eq!(waiting, ["cur-1"]);
+        assert!(q.closes.contains(&"cur-1".to_string()));
+        q.specs.remove("cur-1");
+        q.order.retain(|id| id != "cur-1");
+        q.closes.retain(|id| id != "cur-1");
+
+        // Now fill turn-3 back to MAX_INSTANCES and open a brand-new turn-4:
+        // oldest idle Creator preview ("old-1") should be reclaimed without touching installed-app.
+        let mut cur2 = review_spec("cur-2", "c", "r3");
+        cur2.owner = "creator-preview-turn-3".into();
+        admit(&mut q, cur2).unwrap();
+        q.launches.clear();
+        let (waiting2, _) = reclaim_for_reopen(&mut q, "creator-preview-turn-4", &cur.dev_tag);
+        assert_eq!(waiting2, ["old-1"]);
+        assert!(!q.closes.contains(&"installed-app".to_string()));
     }
 
     #[test]
