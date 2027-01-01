@@ -293,3 +293,105 @@ one_request && held_for_new_run && delivered_once && old_ignored && new_delivere
     assert!(errors.is_empty(), "provider test result script errors: {errors:?}");
     assert_eq!(value.as_bool(), Some(true));
 }
+
+#[test]
+fn saved_key_choice_defaults_to_existing_key_and_switches_cleanly_to_new_key() {
+    let source = include_str!("../src/sheets.rs")
+        .split_once("const ADD_SHEET: &str =")
+        .expect("add-sheet source")
+        .1;
+    let function = |name: &str| {
+        let start = source.find(&format!("\nfn {name}(")).expect("sheet function") + 1;
+        let end = source[start..].find("\n}\n").expect("sheet function end") + 2;
+        &source[start..start + end]
+    };
+    let code = format!(r#"
+let editing = true
+let edit_form = false
+let desk = false
+let busy = false
+let fam = {{id: "openai" label: "OpenAI" has_key: true key_required: true configured: true}}
+let model = {{id: "gpt-5.4" label: "GPT-5.4"}}
+let custom = false
+let route = {{id: "official" label: "Official API" detail: "api.openai.com"}}
+let protocol = "openai"
+let step = 4
+let tested = ""
+let saved_keys = []
+let saved_key_requests = 0
+let key_mode = "new"
+let selected_key_slot = ""
+let key_text = ""
+let key_input_visible = true
+let key_choices_visible = false
+let key_focused = false
+let callbacks = []
+let field = {{set_text: fn(v) {{}} set_visible: fn(v) {{}} text: fn() {{ "" }} }}
+let view = {{render: fn() {{}} set_visible: fn(v) {{}} }}
+let ui = {{
+    key_choices_row: {{set_visible: fn(v) {{ key_choices_visible = v }} }}
+    key_choices_label: view
+    key_label: view
+    key_input_gap: view
+    key_input_row: {{set_visible: fn(v) {{ key_input_visible = v }} }}
+    key_choices: view
+    key_note: field
+    footer: view
+    sum_key: field
+    custom_model: field
+    base_url: field
+    key: {{text: fn() {{ key_text }} focus: fn() {{ key_focused = true }} }}
+}}
+let host = {{request: fn(method, args, callback) {{ callbacks.push(callback) }} }}
+fn wizard_current() {{ true }}
+fn remember_touch() {{}}
+fn form_sync() {{}}
+fn show(label, text) {{}}
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+load_saved_keys()
+callbacks[0]({{is_ok: true data: {{default_slot: "OPENAI_API_KEY" keys: [
+    {{slot: "OPENAI_API_KEY" tail: "••••1234" label: "Use existing saved key (••••1234)" detail: "Used by OpenAI · gpt-5.4-mini"}}
+    {{slot: "OPENAI_2_API_KEY" tail: "••••9999" label: "Use existing saved key (••••9999)" detail: "Used by OpenAI · gpt-5.4"}}
+]}}}})
+let default_saved = key_mode == "saved" && selected_key_slot == "OPENAI_API_KEY" && key_choices_visible && !key_input_visible && valid()
+let saved_form = form(false)
+let saved_payload_ok = saved_form.key == "" && saved_form.key_slot == "OPENAI_API_KEY" && key_summary() == "Existing key (••••1234)"
+choose_saved_key("OPENAI_2_API_KEY")
+let switched_slot = selected_key_slot == "OPENAI_2_API_KEY" && form(false).key_slot == "OPENAI_2_API_KEY" && key_summary() == "Existing key (••••9999)"
+choose_new_key()
+let switched_new = key_mode == "new" && key_input_visible && key_focused && !valid()
+key_text = "sk-fresh-key"
+let new_form = form(false)
+let new_payload_ok = valid() && new_form.key == "sk-fresh-key" && new_form.key_slot == "" && key_summary() == "New key typed"
+default_saved && saved_payload_ok && switched_slot && switched_new && new_payload_ok
+;"#,
+        function("selected_key_tail"),
+        function("key_summary"),
+        function("key_note"),
+        function("sync_key_ui"),
+        function("choose_saved_key"),
+        function("choose_new_key"),
+        function("load_saved_keys"),
+        function("valid"),
+        function("form"),
+        "",
+    );
+    let mut host = ScriptVmHost::new((), ());
+    let mut vm = ScriptVm { host: &mut host, bx: Box::new(ScriptVmBase::new()) };
+    vm.bx.captured_errors = Some(Vec::new());
+    let value = vm.with_instruction_limit(500_000, |vm| vm.eval(ScriptMod {
+        file: "provider_saved_key_choice.splash".into(), code, ..Default::default()
+    }));
+    let errors = vm.take_errors();
+    assert!(errors.is_empty(), "provider saved key script errors: {errors:?}");
+    assert_eq!(value.as_bool(), Some(true));
+}

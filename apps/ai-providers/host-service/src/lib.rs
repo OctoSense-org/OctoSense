@@ -471,9 +471,9 @@ fn family_rank(f: &catalog::CatalogFamily, query: &str) -> Option<u8> {
 }
 
 /// The families for the add sheet's first step, sorted by name. `env_vars`
-/// is the profile's (a family with a value for its key env var is
-/// `configured`; the vault is not read).
-fn families(query: &str, env_vars: &BTreeMap<String, String>) -> Value {
+/// and `saved` are from the profile (a family with a value in its primary,
+/// numbered, or saved-provider key slot is `configured`; the vault is not read).
+fn families(query: &str, env_vars: &BTreeMap<String, String>, saved: &[Provider]) -> Value {
     let query = query.trim().to_lowercase();
     let mut list: Vec<(u8, &catalog::CatalogFamily)> =
         catalog::families().iter().filter_map(|f| Some((family_rank(f, &query)?, f))).collect();
@@ -484,7 +484,12 @@ fn families(query: &str, env_vars: &BTreeMap<String, String>) -> Value {
         .map(|f| {
             let fam = f.family;
             let key_env = registry::key_env_for(fam.id);
-            let configured = env_vars.get(&key_env).is_some_and(|v| !v.trim().is_empty());
+            let non_empty = |slot: &str| env_vars.get(slot).is_some_and(|v| !v.trim().is_empty());
+            let configured = non_empty(&key_env)
+                || env_vars.iter().any(|(k, v)| !v.trim().is_empty() && model::is_family_slot(k, fam.id))
+                || saved.iter().any(|p| {
+                    registry::lookup(&p.family).map(|rf| rf.id) == Some(fam.id) && non_empty(&p.key_env)
+                });
             let n = f.models.len();
             let default = f.default_model();
             json!({
@@ -611,6 +616,67 @@ impl LlmService {
         }
     }
 
+    /// Apply `keep_slot` and, when no new key was typed and the sheet chose a
+    /// verified existing saved key slot (`key_slot`), bind the route to it.
+    fn apply_key_slot(
+        store: &ProfileStore,
+        edit: Option<&str>,
+        typed_key: &str,
+        chosen_slot: Option<&str>,
+        route: &mut Provider,
+    ) -> Result<(), String> {
+        Self::keep_slot(&store.list, edit, route);
+        if !typed_key.is_empty() {
+            return Ok(());
+        }
+        let Some(slot) = chosen_slot.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        let allowed = store.saved_key_slots(&route.family, route.route_id.as_deref(), edit);
+        if allowed.iter().any(|k| k.slot == slot) {
+            route.key_env = slot.to_string();
+            Ok(())
+        } else {
+            Err("That saved key is no longer available. Choose another key or enter a new one.".into())
+        }
+    }
+
+    /// Valid, masked saved API keys available for the sheet's chosen family and
+    /// route (host-sheet only; never returns raw keys).
+    fn sheet_saved_keys(&mut self, args: &Value, reply: Replier) {
+        let edit = match self.pending_kind() {
+            Some(Kind::Add) => None,
+            Some(Kind::Edit(id)) => Some(id),
+            _ => return reply.send(Err("No app is waiting for this sheet.".into())),
+        };
+        let family = text(args, "family").trim().to_string();
+        if family.is_empty() {
+            return reply.send(Ok(json!({"keys": [], "default_slot": ""})));
+        }
+        let route = args["route"].as_str().map(str::to_string);
+        let shared = self.shared.clone();
+        work(move || {
+            let answer = shared.open().map(|store| {
+                let slots = store.saved_key_slots(&family, route.as_deref(), edit.as_deref());
+                let default_slot = slots.first().map(|k| k.slot.clone()).unwrap_or_default();
+                let keys: Vec<Value> = slots
+                    .into_iter()
+                    .map(|k| {
+                        json!({
+                            "slot": k.slot,
+                            "masked": k.masked,
+                            "tail": k.tail,
+                            "label": format!("Use saved key ({})", k.tail),
+                            "detail": k.detail,
+                        })
+                    })
+                    .collect();
+                json!({"keys": keys, "default_slot": default_slot})
+            });
+            reply.send(answer);
+        });
+    }
+
     fn submit(&mut self, args: &Value, reply: Replier) {
         let edit = match self.pending_kind() {
             Some(Kind::Add) => None,
@@ -625,13 +691,14 @@ impl LlmService {
             Ok(k) => k,
             Err(e) => return reply.send(Err(e)),
         };
+        let key_slot = args["key_slot"].as_str().map(str::to_string);
         let check = args["check"].as_bool() == Some(true);
         let (shared, pending) = (self.shared.clone(), self.pending.clone());
         work(move || {
             if check {
                 // Test before saving; a failure keeps the sheet up and says why.
                 let tested = shared.open().map(|store| {
-                    Self::keep_slot(&store.list, edit.as_deref(), &mut route);
+                    Self::apply_key_slot(&store, edit.as_deref(), &key, key_slot.as_deref(), &mut route)?;
                     let saved = store.key(&route);
                     let key = Some(key.as_str()).filter(|k| !k.is_empty()).or(saved.as_deref());
                     if key.is_none() && model::key_required(&route.family) {
@@ -649,7 +716,7 @@ impl LlmService {
                 }
             }
             let saved = shared.change(|store, list| {
-                Self::keep_slot(list, edit.as_deref(), &mut route);
+                Self::apply_key_slot(store, edit.as_deref(), &key, key_slot.as_deref(), &mut route)?;
                 match &edit {
                     Some(id) => {
                         let at = model::index_of(list, id)?;
@@ -696,17 +763,18 @@ impl LlmService {
             Ok(v) => v,
             Err(e) => return reply.send(Err(e)),
         };
+        let key_slot = args["key_slot"].as_str().map(str::to_string);
         let shared = self.shared.clone();
         work(move || {
-            reply.send(shared.open().map(|store| {
+            reply.send(shared.open().and_then(|store| {
                 let mut route = route;
-                Self::keep_slot(&store.list, edit.as_deref(), &mut route);
+                Self::apply_key_slot(&store, edit.as_deref(), &key, key_slot.as_deref(), &mut route)?;
                 let saved = store.key(&route);
                 let key = Some(key.as_str()).filter(|k| !k.is_empty()).or(saved.as_deref());
                 if key.is_none() && model::key_required(&route.family) {
-                    return json!({"ok": false, "ms": 0, "error": "Type the provider's API key first.", "network": false, "reason": "no key"});
+                    return Ok(json!({"ok": false, "ms": 0, "error": "Type the provider's API key first.", "network": false, "reason": "no key"}));
                 }
-                probe::run(&route, key)
+                Ok(probe::run(&route, key))
             }))
         });
     }
@@ -714,9 +782,11 @@ impl LlmService {
     /// "Fetch models from provider": the endpoint's own model list, with the
     /// typed key, else the saved one.
     fn sheet_fetch_models(&mut self, args: &Value, reply: Replier) {
-        if !matches!(self.pending_kind(), Some(Kind::Add | Kind::Edit(_))) {
-            return reply.send(Err("No app is waiting for this sheet.".into()));
-        }
+        let edit = match self.pending_kind() {
+            Some(Kind::Add) => None,
+            Some(Kind::Edit(id)) => Some(id),
+            _ => return reply.send(Err("No app is waiting for this sheet.".into())),
+        };
         // The list does not depend on the model: any id makes the route.
         let mut form = args.clone();
         if text(args, "model").trim().is_empty() {
@@ -726,9 +796,12 @@ impl LlmService {
             Ok(v) => v,
             Err(e) => return reply.send(Err(e)),
         };
+        let key_slot = args["key_slot"].as_str().map(str::to_string);
         let shared = self.shared.clone();
         work(move || {
             let answer = shared.open().and_then(|store| {
+                let mut route = route;
+                Self::apply_key_slot(&store, edit.as_deref(), &key, key_slot.as_deref(), &mut route)?;
                 let saved = store.key(&route);
                 let key = Some(key.as_str()).filter(|k| !k.is_empty()).or(saved.as_deref());
                 if key.is_none() && model::key_required(&route.family) {
@@ -1132,8 +1205,8 @@ impl HostService for LlmService {
             "families" => {
                 let (shared, query) = (self.shared.clone(), text(&call.args, "query").to_string());
                 work(move || {
-                    let env = shared.open().map(|s| s.env_vars).unwrap_or_default();
-                    reply.send(Ok(families(&query, &env)));
+                    let (env, saved) = shared.open().map(|s| (s.env_vars, s.list)).unwrap_or_default();
+                    reply.send(Ok(families(&query, &env, &saved)));
                 });
             }
             "models" => reply.send(models(text(&call.args, "family"), text(&call.args, "query"))),
@@ -1213,6 +1286,7 @@ impl HostService for LlmService {
                 reply.send(Ok(json!({})));
             }
             "sheet.submit" => self.submit(&call.args, reply),
+            "sheet.saved_keys" => self.sheet_saved_keys(&call.args, reply),
             "sheet.test" => self.sheet_test(&call.args, reply),
             "sheet.fetch_models" => self.sheet_fetch_models(&call.args, reply),
             "sheet.qr" => self.export_ready(reply),
