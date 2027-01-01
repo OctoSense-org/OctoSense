@@ -1694,6 +1694,9 @@ pub fn execute(
                 verify,
             )?;
         }
+        if call.name == "studio.input" && preview_id.is_some() {
+            crate::studio_app::store::record_input_tested(&call.turn_id, &instance_id);
+        }
         if let Some(summary) = opened_summary {
             result["instance_id"] = json!(instance_id);
             result["bundle"] = summary;
@@ -1723,7 +1726,9 @@ pub fn execute(
                 })
                 .transpose()?
                 .unwrap_or(0);
-            result = compact_inspect(&result, artifact.path(), offset)?;
+            let input_untested = preview_id.is_some()
+                && crate::studio_app::store::is_input_tested(&call.turn_id, &instance_id) == Some(false);
+            result = compact_inspect_with_input(&result, artifact.path(), offset, input_untested)?;
             // Both guards unlink on any error, including revocation or a
             // replaced context directory during artifact serialization.
             verify()?;
@@ -1844,7 +1849,17 @@ fn ranked_findings(raw: &[Value]) -> Vec<&Value> {
     ranked.into_iter().map(|(_, finding)| finding).collect()
 }
 
+#[cfg(test)]
 fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<Value, String> {
+    compact_inspect_with_input(full, snapshot_path, offset, false)
+}
+
+fn compact_inspect_with_input(
+    full: &Value,
+    snapshot_path: &str,
+    offset: usize,
+    input_untested: bool,
+) -> Result<Value, String> {
     let widgets: Vec<&Value> = full["snapshot"]["widgets"]
         .as_array()
         .ok_or("studio_snapshot_widgets_missing")?
@@ -1897,6 +1912,12 @@ fn compact_inspect(full: &Value, snapshot_path: &str, offset: usize) -> Result<V
     }
     if !runtime_errors.is_empty() {
         checks_out["runtime_errors"] = Value::Array(runtime_errors.clone());
+    }
+    if input_untested {
+        checks_out["input_tested"] = json!(false);
+        checks_out["input_hint"] = json!(
+            "Run studio.input on at least one interactive control, then studio.inspect to verify its visible effect."
+        );
     }
     let mut result = json!({
         "instance_id": full["instance_id"], "path": full["path"],
@@ -2314,6 +2335,40 @@ mod tests {
             compact_inspect(&bare, "artifact.json", 0).unwrap_err(),
             "studio_widget_selector_exceeds_reply_budget"
         );
+    }
+
+    #[test]
+    fn compact_inspect_preserves_input_untested_hint_on_dense_screens() {
+        let widgets: Vec<Value> = (0..45)
+            .map(|n| json!({
+                "id": format!("row_{n}"),
+                "selector": format!("row_{n}@0"),
+                "type": "Label",
+                "visible": true,
+                "enabled": true,
+                "text": format!("Reading Log Entry Number {n} — Author Name")
+            }))
+            .collect();
+        let full = json!({
+            "instance_id": "inst-dense",
+            "path": ".studio-dense.png",
+            "width": 1080,
+            "height": 2094,
+            "settled": true,
+            "snapshot": {
+                "widgets": widgets,
+                "checks": {
+                    "pass": true,
+                    "label_contrast": {"status": "no_low_contrast_found", "checked": 10, "low": 0, "unknown": 0},
+                    "findings": []
+                }
+            }
+        });
+        let page = compact_inspect_with_input(&full, "artifact.json", 0, true).unwrap();
+        let checks = &page["snapshot"]["checks"];
+        assert_eq!(checks["input_tested"], json!(false));
+        assert!(checks["input_hint"].as_str().is_some_and(|s| s.contains("studio.input")));
+        assert!(serde_json::to_vec(&page).unwrap().len() <= INSPECT_REPLY_BYTES);
     }
 
     fn owner() -> Owner {

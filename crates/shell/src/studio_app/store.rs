@@ -4,12 +4,12 @@
 
 mod generated;
 pub use generated::{apply_generated, discard_generated, has_generated, invalidate_request,
-    open_generated, pending_generated, review_contrast, review_generated};
+    open_generated, pending_generated, review_contrast, review_generated, review_input_notice};
 pub(crate) use generated::follow_up;
 #[cfg(unix)]
 pub(crate) use generated::refinement_files;
 #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
-pub(crate) use generated::{capture_generated, main_splash_changed, record_contrast};
+pub(crate) use generated::{capture_generated, is_input_tested, main_splash_changed, record_contrast, record_input_tested};
 
 use super::templates::{
     find_style_variant, find_template, generate_listing, generate_manifest,
@@ -459,6 +459,118 @@ pub fn build_from_template(template_id: &str) -> StudioProject {
     build_from_template_custom(template_id, None, None)
 }
 
+/// Extract an explicit app name from prompts like
+/// `"Build an offline Reading Log app called PageMark with 3 preloaded books"`
+/// or `"Make an app named \"Habit Pulse\" for workouts"`.
+fn extract_explicit_app_name(prompt: &str) -> Option<String> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Check ASCII English markers ("called", "named", "titled") at word boundaries.
+    let lower = trimmed.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut after: Option<&str> = None;
+    for marker in ["called", "named", "titled"] {
+        let mut search = 0;
+        while let Some(rel) = lower[search..].find(marker) {
+            let start = search + rel;
+            let end = start + marker.len();
+            let before_ok = start == 0 || !is_word(bytes[start - 1]);
+            let after_ok = end < bytes.len() && bytes[end].is_ascii_whitespace();
+            if before_ok && after_ok {
+                after = Some(trimmed[end..].trim_start());
+                break;
+            }
+            search = start + 1;
+        }
+        if after.is_some() {
+            break;
+        }
+    }
+
+    // Check common Chinese explicit naming markers.
+    if after.is_none() {
+        for marker in ["叫做", "名为", "叫"] {
+            if let Some(pos) = trimmed.find(marker) {
+                let rest = trimmed[pos + marker.len()..].trim_start();
+                if !rest.is_empty() {
+                    after = Some(rest);
+                    break;
+                }
+            }
+        }
+    }
+
+    let rest = after?;
+    if rest.is_empty() {
+        return None;
+    }
+
+    // If explicitly quoted, read up to the matching closing quote.
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    let closing = match first {
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        '“' => Some('”'),
+        '‘' => Some('’'),
+        '《' => Some('》'),
+        '「' => Some('」'),
+        _ => None,
+    };
+    let candidate = if let Some(close) = closing {
+        let inner = chars.as_str();
+        let end = inner.find(close)?;
+        inner[..end].trim().to_string()
+    } else {
+        // Stop at clause punctuation or CJK particle `的`, then take up to 3 words
+        // stopping before English connector/clause words.
+        let clause_end = rest
+            .find(|c: char| {
+                matches!(
+                    c,
+                    ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '—' | '–'
+                        | '，' | '。' | '、' | '；' | '：' | '！' | '？' | '的'
+                )
+            })
+            .unwrap_or(rest.len());
+        let clause = rest[..clause_end].trim();
+        let stop_words = [
+            "with", "that", "which", "for", "where", "to", "using", "featuring",
+            "showing", "having", "and", "in", "on", "by", "from", "as", "whose",
+            "after", "app", "application",
+        ];
+        let mut words = Vec::new();
+        for raw_word in clause.split_whitespace() {
+            let clean = raw_word.trim_matches(|c: char| {
+                matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | ',' | '.' | ':' | ';')
+            });
+            if clean.is_empty() {
+                continue;
+            }
+            if stop_words.contains(&clean.to_ascii_lowercase().as_str()) {
+                break;
+            }
+            words.push(clean);
+            if words.len() >= 3 {
+                break;
+            }
+        }
+        words.join(" ")
+    };
+
+    let candidate = candidate.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    let short: String = candidate.chars().take(24).collect();
+    let short = short.trim();
+    (!short.is_empty()).then(|| short.to_string())
+}
+
 /// Extract a crisp app title from a natural-language Chinese or English voice/text
 /// prompt spoken on top of a template (e.g., `"用这个模版做一个东京美食攻略 app"` -> `"东京美食攻略"`,
 /// `"Make a Tokyo Ramen Guide app with this template"` -> `"Tokyo Ramen Guide"`).
@@ -471,6 +583,9 @@ pub fn extract_title_from_template_prompt(prompt: &str, fallback: &str) -> Strin
     });
     if s.is_empty() {
         return fallback.to_string();
+    }
+    if let Some(explicit) = extract_explicit_app_name(s) {
+        return explicit;
     }
 
     // Strip common Chinese lead-in phrases (longest first).
@@ -1244,6 +1359,9 @@ pub fn reload_project(id: &str) -> Option<StudioProject> {
 }
 
 fn infer_title_from_idea(idea: &str) -> String {
+    if let Some(explicit) = extract_explicit_app_name(idea) {
+        return explicit;
+    }
     let lower = idea.to_lowercase();
     if lower.contains("paris") || lower.contains("seine") || lower.contains("eiffel") || idea.contains("巴黎") {
         return "Paris Lumière".to_string();
@@ -1470,6 +1588,35 @@ mod tests {
         assert_eq!(
             extract_title_from_template_prompt("Use this template to build a surf weather tracker", "SkyPulse"),
             "Surf Weather Tracker"
+        );
+        assert_eq!(
+            extract_title_from_template_prompt(
+                "Build an offline Reading Log app called PageMark with 3 preloaded books",
+                "My Studio App"
+            ),
+            "PageMark"
+        );
+        assert_eq!(
+            extract_title_from_template_prompt(
+                "Build a simple offline counter app called QuickCount with a big count number",
+                "My Studio App"
+            ),
+            "QuickCount"
+        );
+        assert_eq!(
+            extract_title_from_template_prompt(
+                "Make an app named \"Habit Pulse\" for daily workouts",
+                "My Studio App"
+            ),
+            "Habit Pulse"
+        );
+        assert_eq!(
+            extract_title_from_template_prompt("帮我做一个叫书签日记的阅读应用", "My Studio App"),
+            "书签日记"
+        );
+        assert_eq!(
+            build_from_idea("Build a habit tracker called StreakBox with streaks", StylePreset::SunsetTide).title,
+            "StreakBox"
         );
 
         let tmp = std::env::temp_dir().join(format!("octo-studio-voice-tpl-{}", uuid::Uuid::new_v4()));

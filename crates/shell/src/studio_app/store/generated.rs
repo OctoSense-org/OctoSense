@@ -19,6 +19,7 @@ struct Proposal {
     key: String,
     instance: String,
     contrast: Contrast,
+    input_tested: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -143,6 +144,12 @@ pub fn review_contrast(p: &StudioProject) -> Option<&'static str> {
     }
 }
 
+pub fn review_input_notice(p: &StudioProject) -> Option<&'static str> {
+    let ready = p.request.as_ref()?.ready.lock().unwrap();
+    (!ready.as_ref()?.input_tested)
+        .then_some("Interactions not auto-tested — tap controls in Review")
+}
+
 pub fn invalidate_request(p: &mut StudioProject) {
     p.request = None;
 }
@@ -233,6 +240,29 @@ impl Route {
                 _ => Contrast::Unknown,
             };
         }
+    }
+
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    fn record_input_tested(&self, turn: &str, instance: &str) {
+        if self.applied || self.turn != turn || turn.is_empty() || instance.is_empty() {
+            return;
+        }
+        let mut ready = self.request.ready.lock().unwrap();
+        if let Some(proposal) = ready.as_mut().filter(|p| p.instance == instance) {
+            proposal.input_tested = true;
+        }
+    }
+
+    #[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+    fn input_tested(&self, turn: &str, instance: &str) -> Option<bool> {
+        if self.applied || self.turn != turn || turn.is_empty() || instance.is_empty() {
+            return None;
+        }
+        let ready = self.request.ready.lock().unwrap();
+        ready
+            .as_ref()
+            .filter(|p| p.instance == instance)
+            .map(|p| p.input_tested)
     }
 
     #[cfg(unix)]
@@ -353,6 +383,22 @@ pub(crate) fn record_contrast(turn: &str, instance: &str, status: &str) {
     if let Some(route) = CURRENT.lock().unwrap().as_ref() {
         route.record_contrast(turn, instance, status);
     }
+}
+
+#[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+pub(crate) fn record_input_tested(turn: &str, instance: &str) {
+    if let Some(route) = CURRENT.lock().unwrap().as_ref() {
+        route.record_input_tested(turn, instance);
+    }
+}
+
+#[cfg(all(unix, any(feature = "app-hub", native_mobile)))]
+pub(crate) fn is_input_tested(turn: &str, instance: &str) -> Option<bool> {
+    CURRENT
+        .lock()
+        .unwrap()
+        .as_ref()?
+        .input_tested(turn, instance)
 }
 
 // The admitted manifest includes the digest of the entire payload. Pin its
