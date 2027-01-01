@@ -769,13 +769,13 @@ impl Driver {
                                 return;
                             }
                             Ok(PreviewSource::New) =>
-                                "This new app starts in an empty folder. First read the app-studio skill \
-                                 files from the absolute path shown in <skills> (SKILL.md, recipes.md, and \
-                                 template/main.splash) with read_file before writing code — main.splash is \
-                                 Splash, not SwiftUI or JavaScript. Use the app-studio template as a \
-                                 reference. Then create manifest.json and main.splash here with write_file \
-                                 before reading or editing those destination files. If an initial read \
-                                 returns File not found, create the missing file in this same folder.",
+                                "This new app starts in an empty folder. First read SKILL.md, recipes.md, \
+                                 storage.md, and template/main.splash from that same app-studio skill \
+                                 directory shown in <skills> with read_file before writing code — \
+                                 main.splash is Splash, not SwiftUI or JavaScript. Use the app-studio \
+                                 template as a reference. Then create manifest.json and main.splash here \
+                                 with write_file before reading or editing those destination files. If an \
+                                 initial read returns File not found, create the missing file in this same folder.",
                             Ok(PreviewSource::Saved) =>
                                 "Studio copied the saved revision of this same app into this folder. \
                                  Read both files here first. Use the app-studio skill to edit the copy in place, \
@@ -802,10 +802,16 @@ impl Driver {
                              Style: {style}. Override draw blocks with '+:' (draw_bg +: {{color: ...}}, \
                              draw_text +: {{color: ...}}, never plain ':'); use 'if cond {{ a }} else {{ b }}' \
                              (never '? :' ternary); never close a container '}}' on the same line before its \
-                             indented children; put border_size/border_color/border_radius inside draw_bg; use \
-                             flow: Flow.Right{{wrap: true}} or a second row instead of dropping requested controls. \
+                             indented children; put border_size/border_color/border_radius inside draw_bg; \
+                             for multi-screen phone apps render one full-width screen at a time via tabs/pages \
+                             in on_render (never side-by-side list+detail panes); wrap dense chip/star rows \
+                             with flow: Flow.Right{{wrap: true}} inside a height: Fit row (buttons height: 44 \
+                             margin: 0); bind widget IDs inside the root widget with `name := Widget{{...}}` \
+                             and refresh on_render views on load and every filter/tab click. \
                              Wait for studio.bundle_check to pass before calling studio.open \
-                             in a separate batch. Use bundle_path \"{folder}\" for both. On a brace error check \
+                             in a separate batch. After editing main.splash, re-run studio.bundle_check and \
+                             call studio.open again to reload the live preview before studio.inspect. Use \
+                             bundle_path \"{folder}\" for both. On a brace error check \
                              earlier Views for premature closure. Edit with unique context and recheck. \
                              Call render() only on views with their own on_render. \
                              For lists, add a sample row and run studio.inspect before clearing it. Check \

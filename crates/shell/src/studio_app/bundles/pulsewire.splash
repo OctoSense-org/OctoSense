@@ -119,15 +119,19 @@ fn fetch_topic(t){
     render_all()
 }
 
+fn matches_query(hay, q){
+    try { regex(q, "i").test(hay) } catch { hay.search(q) >= 0 }
+}
+
 fn run_search(){
-    let q = ui.search_box.text().trim().to_lowercase()
+    let q = ui.search_box.text().trim()
     search_query = q
     if q == "" { fetch_topic("Top") return }
     topic = "Search"
     selected_idx = -1
     let filtered = []
     for s in all_stories {
-        if s.title.to_lowercase().contains(q) || s.tag.to_lowercase().contains(q) || s.domain.to_lowercase().contains(q) {
+        if matches_query(s.title, q) || matches_query(s.tag, q) || matches_query(s.domain, q) {
             filtered.push(s)
         }
     }

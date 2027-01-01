@@ -163,12 +163,16 @@ fn select_city(idx){
     }
 }
 
+fn matches_city(hay, q){
+    try { regex(q, "i").test(hay) } catch { hay.search(q) >= 0 }
+}
+
 fn search_city(){
-    let q = ui.city_search_input.text().trim().to_lowercase()
+    let q = ui.city_search_input.text().trim()
     if q == "" { return }
     let matches = []
     for p in city_presets {
-        if p.name.to_lowercase().contains(q) || p.region.to_lowercase().contains(q) {
+        if matches_city(p.name, q) || matches_city(p.region, q) {
             matches.push({name: p.name, country: p.region, latitude: p.lat, longitude: p.lon})
         }
     }
