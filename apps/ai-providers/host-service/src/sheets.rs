@@ -568,6 +568,10 @@ let model = nil
 let custom = false
 let route = nil
 let protocol = "@API@"
+let saved_keys = []
+let saved_key_requests = 0
+let key_mode = "new"
+let selected_key_slot = ""
 let open = ""
 let step = 1
 let tested = ""
@@ -625,11 +629,89 @@ fn route_label(){
     if route.id == "custom" { return "Custom endpoint · " + ui.base_url.text().trim() }
     return route.label + " · " + route.detail
 }
+fn selected_key_tail(){
+    for k in saved_keys {
+        if k.slot == selected_key_slot { return k.tail }
+    }
+    return ""
+}
 fn key_summary(){
     if !fam.has_key { return "Not needed" }
+    if key_mode == "saved" && selected_key_slot != "" {
+        let tail = selected_key_tail()
+        if tail != "" { return "Existing key (" + tail + ")" }
+        return "Existing saved key"
+    }
     if ui.key.text().trim() != "" { return "New key typed" }
     if editing || fam.configured { return "Saved key" }
     return "Missing"
+}
+fn sync_key_ui(){
+    let has_saved = saved_keys.len() > 0
+    let use_saved = key_mode == "saved" && has_saved && selected_key_slot != ""
+    ui.key_choices_row.set_visible(has_saved)
+    ui.key_choices_label.set_visible(edit_form && has_saved)
+    ui.key_label.set_visible(edit_form && !has_saved)
+    ui.key_input_gap.set_visible(edit_form && has_saved)
+    ui.key_input_row.set_visible(!use_saved)
+    ui.key_choices.render()
+    if fam != nil { show(ui.key_note, key_note()) }
+    ui.footer.render()
+}
+fn choose_saved_key(slot){
+    key_mode = "saved"
+    selected_key_slot = slot
+    tested = ""
+    sync_key_ui()
+    form_sync()
+    remember_touch()
+}
+fn choose_new_key(){
+    key_mode = "new"
+    tested = ""
+    sync_key_ui()
+    form_sync()
+    remember_touch()
+    ui.key.focus()
+}
+fn load_saved_keys(){
+    if fam == nil || !fam.has_key {
+        saved_keys = []
+        key_mode = "new"
+        selected_key_slot = ""
+        sync_key_ui()
+        return
+    }
+    let rid = "official"
+    if route != nil { rid = route.id }
+    saved_key_requests = saved_key_requests + 1
+    let request = saved_key_requests
+    let wanted_family = fam.id
+    host.request("llm.sheet.saved_keys", {family: wanted_family route: rid}, fn(r){
+        if !wizard_current() || request != saved_key_requests || fam == nil || fam.id != wanted_family { return }
+        if !r.is_ok {
+            saved_keys = []
+            key_mode = "new"
+            selected_key_slot = ""
+            sync_key_ui()
+            return
+        }
+        saved_keys = r.data.keys
+        if saved_keys.len() > 0 {
+            let keep = false
+            for k in saved_keys { if k.slot == selected_key_slot { keep = true } }
+            if !keep { selected_key_slot = r.data.default_slot }
+            if selected_key_slot == "" { selected_key_slot = saved_keys[0].slot }
+            // Default to reusing the existing valid saved key unless the user
+            // already started typing a new one.
+            if ui.key.text().trim() == "" { key_mode = "saved" }
+        } else {
+            selected_key_slot = ""
+            key_mode = "new"
+        }
+        sync_key_ui()
+        if step == 5 { ui.sum_key.set_text(key_summary()) }
+    })
 }
 fn heading(){
     heading_touch()
@@ -654,7 +736,7 @@ fn heading_touch(){
     if step == 4 {
         ui.step.set_text("Step 4 of 5 · API key")
         ui.title.set_text("API key")
-        ui.sub.set_text("For " + fam.label + ". Typed here, kept by OctoSense; the app sees only that a key is set.")
+        ui.sub.set_text("For " + fam.label + ". Kept by OctoSense; the app sees only that a key is set.")
     }
     if step == 5 {
         ui.step.set_text("Step 5 of 5 · Test connection & save")
@@ -696,6 +778,7 @@ fn go(n){
         if by(false, true) { bring_model_into_view() }
     }
     if n == 3 { ui.route_list.render() }
+    if n == 4 { load_saved_keys() }
     if n == 5 { ui.test_box.render() }
     ui.footer.render()
     remember_touch()
@@ -705,6 +788,7 @@ fn valid(){
     if edit_form {
         if tested == "testing" || route == nil { return false }
         if custom && ui.custom_model.text().trim() == "" { return false }
+        if fam != nil && fam.has_key && fam.key_required && key_mode == "new" && saved_keys.len() > 0 && ui.key.text().trim() == "" { return false }
         return route.id != "custom" || ui.base_url.text().trim() != ""
     }
     if step == 1 { return fam != nil }
@@ -717,7 +801,10 @@ fn valid(){
         if route.id == "custom" { return ui.base_url.text().trim() != "" }
         return true
     }
-    if step == 4 { return ui.key.text().trim() != "" || !fam.key_required || fam.configured || editing }
+    if step == 4 {
+        if key_mode == "saved" && selected_key_slot != "" { return true }
+        return ui.key.text().trim() != "" || !fam.key_required || (saved_keys.len() == 0 && (fam.configured || editing))
+    }
     return tested == "ok"
 }
 fn next_text(){
@@ -774,7 +861,7 @@ fn form_open(){
     ui.summary.set_visible(false)
     go(5)
     form_sync()
-    if fam.has_key { ui.key.focus() }
+    load_saved_keys()
 }
 fn form_sync(){
     if !edit_form { return }
@@ -820,6 +907,8 @@ fn route_chosen(title){
 }
 fn key_note(){
     if !fam.key_required { return "Optional for this provider." }
+    if key_mode == "saved" && saved_keys.len() > 0 { return "Your existing saved key will be reused. Choose \"Enter a new API key\" above to use a different key." }
+    if saved_keys.len() > 0 { return "Paste a new API key, or select your existing saved key above." }
     if editing { return "Leave blank to keep the saved key." }
     if fam.configured { return "A key for " + fam.label + " is saved. Leave blank to keep it." }
     return "Required. Paste it from the provider's console."
@@ -913,6 +1002,7 @@ fn select_route(r){
     ui.endpoint_box.set_visible(r.id == "custom")
     ui.protocol_row.render()
     ui.route_list.render()
+    load_saved_keys()
     ui.footer.render()
     form_sync()
     remember_touch()
@@ -978,7 +1068,10 @@ fn form(check){
     if custom { mid = ui.custom_model.text() } else { if model != nil { mid = model.id } }
     let rid = "official"
     if route != nil { rid = route.id }
-    let args = {family: fam.id model: mid route: rid base_url: ui.base_url.text() api_type: protocol key: ui.key.text() check: check}
+    let use_saved = key_mode == "saved" && selected_key_slot != ""
+    let send_key = if use_saved { "" } else { ui.key.text() }
+    let send_slot = if use_saved { selected_key_slot } else { "" }
+    let args = {family: fam.id model: mid route: rid base_url: ui.base_url.text() api_type: protocol key: send_key key_slot: send_slot check: check}
     return args
 }
 fn apply_test_result(r){
@@ -1135,6 +1228,8 @@ fn restore_touch(){
         let chosen = fam
         fam = nil
         choose_family(chosen)
+    } else if fam != nil && fam.has_key {
+        load_saved_keys()
     }
     if step == 1 { load_families(ui.search.text()) } else { ui.fam_list.render() }
     if tested == "testing" {
@@ -1586,8 +1681,71 @@ let WizardCard = RoundedView{width: Fill max_width: by(9999, 560) height: by(Fil
             }
             page4_host := View{width: Fill height: Fit flow: Down
             page4 := View{visible: false width: Fill height: Fit flow: Down spacing: 8
-                View{width: Fill height: Fit flow: Right spacing: by(0, 8) align: Align{y: 0.5}
+                key_choices_row := View{visible: false width: Fill height: Fit flow: Right spacing: by(0, 8)
+                    key_choices_label := DeskKey{visible: false text: "API Key:"}
+                    key_choices := View{width: Fill height: Fit flow: Down spacing: 6 on_render: || {
+                        View{width: Fill height: 0}
+                        if saved_keys.len() > 0 {
+                            for k in saved_keys {
+                                let chosen = key_mode == "saved" && selected_key_slot == k.slot
+                                GestureView{width: Fill height: Fit on_tap: |x, y| choose_saved_key(k.slot)
+                                    if desk_mac && chosen {
+                                        OptSel{
+                                            View{width: Fill height: Fit flow: Down spacing: 2
+                                                OptTitleSel{text: k.label}
+                                                OptNoteSel{text: k.detail}
+                                            }
+                                        }
+                                    } else if chosen {
+                                        OptOn{
+                                            View{width: Fill height: Fit flow: Down spacing: 2
+                                                OptTitleOn{text: k.label}
+                                                OptNote{text: k.detail}
+                                            }
+                                            Tick{text: "@CHECK@"}
+                                        }
+                                    } else {
+                                        Opt{
+                                            View{width: Fill height: Fit flow: Down spacing: 2
+                                                OptTitle{text: k.label}
+                                                OptNote{text: k.detail}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let entering_new = key_mode == "new"
+                            GestureView{width: Fill height: Fit on_tap: |x, y| choose_new_key()
+                                if desk_mac && entering_new {
+                                    OptSel{
+                                        View{width: Fill height: Fit flow: Down spacing: 2
+                                            OptTitleSel{text: "Enter a new API key"}
+                                            OptNoteSel{text: "Paste a different key for " + fam.label}
+                                        }
+                                    }
+                                } else if entering_new {
+                                    OptOn{
+                                        View{width: Fill height: Fit flow: Down spacing: 2
+                                            OptTitleOn{text: "Enter a new API key"}
+                                            OptNote{text: "Paste a different key for " + fam.label}
+                                        }
+                                        Tick{text: "@CHECK@"}
+                                    }
+                                } else {
+                                    Opt{
+                                        View{width: Fill height: Fit flow: Down spacing: 2
+                                            OptTitle{text: "Enter a new API key"}
+                                            OptNote{text: "Paste a different key for " + fam.label}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }}
+                }
+                key_input_row := View{width: Fill height: Fit flow: Right spacing: by(0, 8) align: Align{y: 0.5}
                     key_label := DeskKey{visible: false text: "API Key:"}
+                    key_input_gap := View{visible: false width: 90 height: 1}
                     key := Field{empty_text: "Paste the key" is_password: true on_change: |text| changed() on_return: |text| next()}
                 }
                 View{width: Fill height: Fit flow: Right spacing: by(0, 8)

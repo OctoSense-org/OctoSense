@@ -368,6 +368,99 @@ impl ProfileStore {
         }
         qr::Provisioning { set: set_of(chosen), secrets }
     }
+
+    /// Valid, readable saved keys available to reuse for `family` (and optional
+    /// catalog `route` / edited provider `edit_id`), in priority order. Never
+    /// returns raw keys — only env var slot names and masked tails.
+    pub(crate) fn saved_key_slots(
+        &self,
+        family: &str,
+        route: Option<&str>,
+        edit_id: Option<&str>,
+    ) -> Vec<SavedKeySlot> {
+        let canonical = registry::lookup(family).map(|f| f.id).unwrap_or(family);
+        let route_id = route.map(str::trim).filter(|r| !r.is_empty() && *r != catalog::OFFICIAL && *r != "custom");
+        let mut candidates: Vec<String> = Vec::new();
+        let mut push = |slot: String| {
+            if !slot.trim().is_empty() && !candidates.contains(&slot) {
+                candidates.push(slot);
+            }
+        };
+
+        // 1. If editing a provider of the same family on the same route, prefer its own slot first.
+        let edited = edit_id
+            .and_then(|id| index_of(&self.list, id).ok())
+            .map(|at| &self.list[at])
+            .filter(|old| registry::lookup(&old.family).map(|f| f.id).unwrap_or(&old.family) == canonical);
+        if let Some(old) = edited.filter(|old| old.route_id.as_deref() == route_id) {
+            push(old.key_env.clone());
+        }
+
+        // 2. The target catalog route's dedicated api_key_env (if any).
+        if let Some(rid) = route_id {
+            if let Some(fam) = catalog::family(canonical) {
+                if let Some(r) = fam.routes().into_iter().find(|r| r.id == rid) {
+                    if let Some(env) = r.api_key_env {
+                        push(env);
+                    }
+                }
+            }
+        }
+
+        // 3. The family's primary env var slot.
+        push(registry::key_env_for(canonical));
+
+        // 4. Edited provider's previous slot (even across route change, as a fallback option).
+        if let Some(old) = edited {
+            push(old.key_env.clone());
+        }
+
+        // 5. Any other saved provider of the same family (e.g. numbered or route-specific slots).
+        for p in &self.list {
+            if registry::lookup(&p.family).map(|f| f.id).unwrap_or(&p.family) == canonical {
+                push(p.key_env.clone());
+            }
+        }
+
+        // 6. Any remaining numbered family slots present in profile env_vars.
+        for env in self.env_vars.keys() {
+            if is_family_slot(env, canonical) {
+                push(env.clone());
+            }
+        }
+
+        let mut out = Vec::new();
+        for slot in candidates {
+            let Ok(Some(secret)) = resolve_key(&self.env_vars, &slot, self.vault.as_ref()) else {
+                continue;
+            };
+            if secret.trim().is_empty() {
+                continue;
+            }
+            let masked = mask_key(&secret);
+            let tail = masked.strip_prefix("set ").unwrap_or(&masked).to_string();
+            let users: Vec<&Provider> = self.list.iter().filter(|p| p.key_env == slot).collect();
+            let detail = match users.as_slice() {
+                [only] => match effective_model(only) {
+                    Some(m) => format!("Used by {} · {m}", family_label(&only.family)),
+                    None => format!("Used by {}", family_label(&only.family)),
+                },
+                many if many.len() > 1 => format!("Used by {} saved models", many.len()),
+                _ => format!("Saved for {}", family_label(canonical)),
+            };
+            out.push(SavedKeySlot { slot, masked, tail, detail });
+        }
+        out
+    }
+}
+
+/// A masked description of an existing readable API key slot that can be reused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedKeySlot {
+    pub(crate) slot: String,
+    pub(crate) masked: String,
+    pub(crate) tail: String,
+    pub(crate) detail: String,
 }
 
 /// What importing a code into the saved list does (names only, never keys).
@@ -396,7 +489,7 @@ fn key_stem(family: &str) -> String {
 
 /// Whether `env` is one of `family`'s key slots: its own key env var, or a
 /// numbered one an import made (`DEEPSEEK_2_API_KEY`).
-fn is_family_slot(env: &str, family: &str) -> bool {
+pub(crate) fn is_family_slot(env: &str, family: &str) -> bool {
     if env == registry::key_env_for(family) {
         return true;
     }

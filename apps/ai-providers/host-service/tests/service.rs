@@ -1102,3 +1102,74 @@ fn the_sheet_tests_and_lists_models_with_the_typed_or_saved_key() {
     let saved: Value = serde_json::from_str(&rig.profile_text()).unwrap();
     assert_eq!(saved["config"]["llm"]["primary"]["route"]["base_url"], base.as_str());
 }
+
+#[test]
+fn changing_or_adding_a_model_for_the_same_provider_can_reuse_existing_saved_keys() {
+    let mut rig = Rig::new("reuse-saved-key", None);
+    // Primary DeepSeek with REAL_KEY (DEEPSEEK_API_KEY), plus QR import adding
+    // a second DeepSeek key in DEEPSEEK_2_API_KEY and a Z.ai key in ZAI_API_KEY.
+    real_primary(&mut rig);
+    import(&mut rig, &qr_a_code(), QR_A_PIN);
+
+    // Only the host sheet may inspect saved key choices; the app cannot.
+    assert!(rig.ask("llm.sheet.saved_keys", json!({"family": "deepseek"})).unwrap_err().contains("for the host's sheet"));
+
+    // Open Add sheet for the same provider: both valid saved DeepSeek keys are
+    // offered with masked tails only (never raw keys) and no Z.ai keys leak.
+    let waiting = rig.send(APP, "llm.add_provider", Value::Null, false);
+    assert!(rig.host.body().contains("llm.sheet.saved_keys"));
+    assert!(rig.host.body().contains("Enter a new API key"));
+    let choices = rig.sheet("llm.sheet.saved_keys", json!({"family": "deepseek", "route": "official"})).unwrap();
+    let choices_text = choices.to_string();
+    assert!(!choices_text.contains(REAL_KEY) && !choices_text.contains(QR_A_DEEPSEEK), "never expose raw keys: {choices_text}");
+    assert_eq!(choices["default_slot"], "DEEPSEEK_API_KEY");
+    let keys = choices["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2, "{choices}");
+    assert_eq!(keys[0]["slot"], "DEEPSEEK_API_KEY");
+    assert_eq!(keys[0]["tail"], "••••fcb0");
+    assert_eq!(keys[1]["slot"], "DEEPSEEK_2_API_KEY");
+    assert_eq!(keys[1]["tail"], "••••0000");
+
+    // Cross-family key_slot injection is refused.
+    let bad = rig.sheet("llm.sheet.submit", json!({
+        "family": "deepseek", "model": "deepseek-reasoner", "route": "official",
+        "base_url": "", "api_type": "openai", "key": "", "key_slot": "ZAI_API_KEY", "check": false
+    })).unwrap_err();
+    assert!(bad.contains("saved key"), "{bad}");
+
+    // Adding a new DeepSeek model by reusing the numbered saved key slot works
+    // without re-entering the API key.
+    rig.sheet("llm.sheet.submit", json!({
+        "family": "deepseek", "model": "deepseek-reasoner", "route": "official",
+        "base_url": "", "api_type": "openai", "key": "", "key_slot": "DEEPSEEK_2_API_KEY", "check": false
+    })).unwrap();
+    let added = wait(waiting).unwrap();
+    assert_eq!(added["label"], "DeepSeek · deepseek-reasoner");
+    let list = saved(&rig);
+    let reasoner = list.iter().find(|p| p.model.as_deref() == Some("deepseek-reasoner")).unwrap();
+    assert_eq!(reasoner.key_env, "DEEPSEEK_2_API_KEY");
+
+    // Editing that provider to change its model defaults to its own saved slot
+    // and keeps reusing it cleanly without asking for a new key.
+    let waiting = rig.send(APP, "llm.edit_provider", json!({"id": added["id"]}), false);
+    let edit_choices = rig.sheet("llm.sheet.saved_keys", json!({"family": "deepseek", "route": "official"})).unwrap();
+    assert_eq!(edit_choices["default_slot"], "DEEPSEEK_2_API_KEY");
+    rig.sheet("llm.sheet.submit", json!({
+        "family": "deepseek", "model": "deepseek-v4-pro", "route": "official",
+        "base_url": "", "api_type": "openai", "key": "", "key_slot": "DEEPSEEK_2_API_KEY", "check": false
+    })).unwrap();
+    let edited = wait(waiting).unwrap();
+    assert_eq!(edited["label"], "DeepSeek · deepseek-v4-pro");
+    let list = saved(&rig);
+    let pro = list.iter().find(|p| p.model.as_deref() == Some("deepseek-v4-pro")).unwrap();
+    assert_eq!(pro.key_env, "DEEPSEEK_2_API_KEY");
+
+    // Even if only a numbered slot remains for DeepSeek, llm.families still marks
+    // DeepSeek as configured.
+    let providers = all(&rig.ask("llm.providers", Value::Null).unwrap());
+    let primary_id = providers[0]["id"].as_str().unwrap().to_string();
+    rig.ask("llm.remove", json!({"id": primary_id})).unwrap();
+    let fams = rig.ask("llm.families", json!({"query": "deepseek"})).unwrap();
+    assert_eq!(fams[0]["id"], "deepseek");
+    assert_eq!(fams[0]["configured"], true);
+}
