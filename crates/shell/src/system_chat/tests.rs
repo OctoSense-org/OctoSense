@@ -28,6 +28,8 @@ struct Script {
     unavailable: Option<Unavailable>,
     /// `session/open` fails with this message.
     open_error: Option<String>,
+    /// Reject the next `peer/tools/register`.
+    register_error: Option<String>,
     /// Reject the next `turn/start` before a prompt reaches history.
     start_error: Option<String>,
     compact_reply: Value,
@@ -43,8 +45,11 @@ impl Fake {
     fn s(&self) -> std::sync::MutexGuard<'_, Script> {
         self.0.lock().unwrap()
     }
-    fn notify(&self, method: &str, mut params: Value) {
-        params["session_id"] = json!(SYSTEM_SESSION);
+    fn notify(&self, method: &str, params: Value) {
+        self.notify_session(SYSTEM_SESSION, method, params);
+    }
+    fn notify_session(&self, session_id: &str, method: &str, mut params: Value) {
+        params["session_id"] = json!(session_id);
         self.s().inbox.push_back(json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string());
     }
     fn sent(&self, method: &str) -> Vec<Value> {
@@ -64,8 +69,13 @@ impl Link for FakeLink {
         let reply = match method.as_str() {
             "session/open" => match &s.open_error {
                 Some(e) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": e}}),
-                None => json!({"jsonrpc": "2.0", "id": id, "result": {"opened": {"session_id": SYSTEM_SESSION, "workspace_root": s.opened_workspace}}}),
+                None => {
+                    let opened_sid = v["params"]["session_id"].as_str().unwrap_or(SYSTEM_SESSION);
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"opened": {"session_id": opened_sid, "workspace_root": s.opened_workspace}}})
+                }
             },
+            "peer/tools/register" if s.register_error.is_some() =>
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": s.register_error.take()}}),
             "session/hydrate" | "session/messages_page" if s.history_unavailable =>
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "history unavailable"}}),
             "session/hydrate" => json!({"jsonrpc": "2.0", "id": id, "result": {"messages": s.history.clone()}}),
@@ -319,13 +329,21 @@ fn history_replaces_the_transcript_and_keeps_what_is_still_open() {
     assert_eq!(m.open_question(), Some(("q1", 1)), "an open question survives a reload");
 }
 
-fn studio_call(fake: &Fake, turn: &str, id: &str, name: &str, args: Value) {
-    fake.notify("peer/tool/call", json!({
+fn studio_session() -> String {
+    super::session::studio_session_id("dev.studio.test")
+}
+
+fn studio_call_in(fake: &Fake, session_id: &str, turn: &str, id: &str, name: &str, args: Value) {
+    fake.notify_session(session_id, "peer/tool/call", json!({
         "turn_id":turn, "call_id":id, "tool_call_id":format!("tc-{id}"), "args_digest":"d",
         "name":name, "app":name.split('.').next().unwrap(),
-        "caller":{"kind":"system", "session_id":SYSTEM_SESSION, "turn_id":turn},
+        "caller":{"kind":"system", "session_id":session_id, "turn_id":turn},
         "args":args, "risk":"destructive", "confirm_required":false, "timeout_ms":30000, "tools_version":1,
     }));
+}
+
+fn studio_call(fake: &Fake, turn: &str, id: &str, name: &str, args: Value) {
+    studio_call_in(fake, &studio_session(), turn, id, name, args);
 }
 
 fn start_preview(d: &mut Driver) {
@@ -349,7 +367,7 @@ const STUDIO_CONTEXT_ERROR: &str = r#"HTTP 400 - {
 fn context_failure() -> (Driver, Fake) {
     let (mut d, fake) = opened();
     start_preview(&mut d);
-    fake.notify("turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
+    fake.notify_session(&studio_session(), "turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
     settle(&mut d);
     (d, fake)
 }
@@ -373,8 +391,12 @@ fn compact() -> Command {
 }
 
 fn installed() -> Value {
+    installed_for(&studio_session())
+}
+
+fn installed_for(session_id: &str) -> Value {
     json!({"result": {
-        "session_id": SYSTEM_SESSION, "status": "installed", "compacted": true,
+        "session_id": session_id, "status": "installed", "compacted": true,
         "token_estimate_before": 4000, "token_estimate_after": 1500,
     }})
 }
@@ -391,11 +413,11 @@ fn studio_context_reduction_is_explicit_single_use_and_keeps_the_transcript() {
     assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Pending));
     settle(&mut d);
     assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Reduced));
-    fake.notify("turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
+    fake.notify_session(&studio_session(), "turn/error", json!({"turn_id":"build", "message":STUDIO_CONTEXT_ERROR}));
     settle(&mut d);
     d.command(compact());
     assert_eq!(fake.sent("session/compact"), vec![json!({
-        "session_id":SYSTEM_SESSION, "profile_id":super::session::SYSTEM_PROFILE
+        "session_id":studio_session(), "profile_id":super::session::SYSTEM_PROFILE
     })]);
     assert_eq!(fake.sent("turn/start").len(), 1);
     assert_eq!(d.model.items, before);
@@ -411,7 +433,7 @@ fn studio_context_requires_the_latest_owned_preview_and_exact_provider_code() {
     ] {
         let (mut d, fake) = opened();
         start_preview(&mut d);
-        fake.notify("turn/error", json!({"turn_id":"build","message":message}));
+        fake.notify_session(&studio_session(), "turn/error", json!({"turn_id":"build","message":message}));
         settle(&mut d);
         d.command(compact());
         assert_eq!(d.model.context_recovery("build"), None);
@@ -438,7 +460,7 @@ fn studio_context_checks_rpc_success_and_reduction_before_reporting_it() {
     use ContextRecovery::{Failed, Unchanged};
     for (reply, expected) in [
         (json!({"error":{"message":"private RPC details"}}), Failed),
-        (json!({"result":{"session_id":SYSTEM_SESSION, "compacted":false, "status":"failed",
+        (json!({"result":{"session_id":studio_session(), "compacted":false, "status":"failed",
             "reason":"no_safe_semantic_boundary"}}), Unchanged),
         ({ let mut r = installed(); r["result"]["token_estimate_after"] = json!(4000); r }, Unchanged),
         ({ let mut r = installed(); r["result"]["token_estimate_after"] = Value::Null; r }, Failed),
@@ -487,15 +509,15 @@ fn studio_context_never_queues_across_disconnects_or_reuses_a_stale_reply() {
 fn studio_context_rechecks_the_latest_turn_across_a_history_refresh() {
     let (mut d, fake) = context_failure();
     fake.s().history = json!([{"role":"user","thread_id":"build","content":"Build a counter"}]);
-    d.command(Command::Open);
+    d.command(Command::OpenStudio);
     settle(&mut d);
     assert_eq!(d.model.context_recovery("build"), Some(ContextRecovery::Available));
 
-    // Another client used the same session while the pane was disconnected.
+    // Another client used the same Studio session while the pane was disconnected.
     d.command(Command::Close);
     fake.s().history = json!([{"role":"user","thread_id":"newer","content":"A different turn"}]);
-    d.command(Command::Open);
-    d.step(Duration::ZERO); // open acknowledged, history still in flight
+    d.command(Command::OpenStudio);
+    d.step(Duration::ZERO); // open acknowledged, Studio session open / history still in flight
     d.command(compact());
     settle(&mut d);
     d.command(compact());
@@ -505,7 +527,7 @@ fn studio_context_rechecks_the_latest_turn_across_a_history_refresh() {
     let (mut d, fake) = context_failure();
     d.command(Command::Close);
     fake.s().history_unavailable = true;
-    d.command(Command::Open);
+    d.command(Command::OpenStudio);
     settle(&mut d);
     d.command(compact());
     assert!(fake.sent("session/compact").is_empty());
@@ -534,14 +556,24 @@ fn studio_preview_uses_a_temporary_tool_set_on_a_cold_connection() {
     grants.0.lock().unwrap().0 = vec![json!({"name":"agents.list"})];
     let (mut d, fake, _) = driver_with(grants);
     start_preview(&mut d);
+    let sid = studio_session();
     let previews = ["studio.bundle_check", "studio.open", "studio.input", "studio.inspect", "studio.close"];
     assert_eq!(d.registered_tools().unwrap(), previews);
     {
         let sent = &fake.s().sent;
         let start = sent.iter().position(|(m, _)| m == "turn/start").unwrap();
-        assert!(sent[..start].iter().any(|(m, p)| m == "peer/tools/register" && p["tools"][0]["name"] == previews[0]));
+        assert!(sent[..start].iter().any(|(m, p)| m == "session/open" && p["session_id"] == sid));
+        assert!(sent[..start].iter().any(|(m, p)| {
+            m == "session/tool_list/set"
+                && p["session_id"] == sid
+                && p["generic_tools"] == json!(["read_file", "write_file", "edit_file", "diff_edit", "apply_patch", "list_dir", "glob", "grep", "view_image"])
+        }));
+        assert!(sent[..start].iter().any(|(m, p)| {
+            m == "peer/tools/register" && p["session_id"] == sid && p["tools"][0]["name"] == previews[0]
+        }));
+        assert_eq!(sent[start].1["session_id"], sid);
     }
-    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    fake.notify_session(&sid, "turn/completed", json!({"turn_id":"build"}));
     settle(&mut d);
     assert_eq!(d.registered_tools().unwrap(), ["agents.list"]);
 }
@@ -569,6 +601,7 @@ fn studio_preview_registers_validation_in_the_same_serial_phase_as_file_writes()
 #[cfg(all(unix, dev_mode, any(feature = "app-hub", native_mobile)))]
 fn studio_preview_never_sends_the_idea_if_registration_fails() {
     let (mut d, fake) = opened();
+    fake.s().register_error = Some("denied".into());
     d.command(Command::SendNoted {
         text: "Only for a preview".into(), turn: "build".into(),
         note: super::session::TurnNote::StudioPreview {
@@ -576,11 +609,6 @@ fn studio_preview_never_sends_the_idea_if_registration_fails() {
         },
     });
     assert!(fake.sent("turn/start").is_empty());
-    {
-        let mut s = fake.s();
-        let ack: Value = serde_json::from_str(&s.inbox.pop_front().unwrap()).unwrap();
-        s.inbox.push_back(json!({"id":ack["id"],"error":{"message":"denied"}}).to_string());
-    }
     settle(&mut d);
     assert!(fake.sent("turn/start").is_empty());
     assert!(d.model.turn_failed("build"));
@@ -593,6 +621,7 @@ fn studio_preview_never_sends_the_idea_if_registration_fails() {
     settle(&mut d);
     assert_eq!(fake.sent("turn/start").len(), 1);
     assert_eq!(fake.sent("turn/start")[0]["turn_id"], "retry");
+    assert_eq!(fake.sent("turn/start")[0]["session_id"], studio_session());
 }
 
 #[test]
@@ -606,15 +635,16 @@ fn studio_preview_interrupted_while_registering_restores_chat_before_sending() {
     });
     d.command(Command::Interrupt);
     d.command(Command::Send("Hello".into()));
-    assert!(fake.sent("turn/start").is_empty());
     settle(&mut d);
-    assert_eq!(d.registered_tools().unwrap().len(), 0);
+    assert!(d.registered_tools().unwrap_or(&[]).is_empty());
     assert_eq!(fake.sent("turn/start").len(), 1);
+    assert_eq!(fake.sent("turn/start")[0]["session_id"], SYSTEM_SESSION);
     assert_eq!(fake.sent("turn/start")[0]["input"][0]["text"], "Hello");
 }
 
 #[test]
 fn studio_preview_stops_on_interruption_or_a_superseding_client() {
+    let sid = studio_session();
     for interrupt in [true, false] {
         let (mut d, fake) = opened();
         d.command(Command::SendNoted {
@@ -628,14 +658,14 @@ fn studio_preview_stops_on_interruption_or_a_superseding_client() {
         } else {
             let mut s = fake.s();
             s.inbox.push_front(json!({"method":"turn/started","params":{
-                "session_id":SYSTEM_SESSION,"turn_id":"other"
+                "session_id":sid,"turn_id":"other"
             }}).to_string());
         }
         settle(&mut d);
         assert!(fake.sent("turn/start").is_empty());
         assert!(d.model.turn_failed("build"));
         if !interrupt { assert_eq!(d.model.phase().running_turn(), Some("other")); }
-        fake.notify("turn/started", json!({"turn_id":"build"}));
+        fake.notify_session(&sid, "turn/started", json!({"turn_id":"build"}));
         settle(&mut d);
         assert_eq!(d.model.active_preview(), None);
         assert_ne!(d.model.phase().running_turn(), Some("build"));
@@ -673,13 +703,14 @@ fn studio_preview_is_limited_to_its_folder_and_ready_instance() {
 #[test]
 fn studio_preview_cannot_be_revived_by_replaying_a_turn_id() {
     let (mut d, fake) = opened();
+    let sid = studio_session();
     start_preview(&mut d);
     let args = json!({"bundle_path":"studio-test"});
     assert!(d.model.preview_refusal("build", "studio.open", &args).is_none());
-    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    fake.notify_session(&sid, "turn/completed", json!({"turn_id":"build"}));
     settle(&mut d);
     assert_eq!(d.model.phase(), &Phase::Ready);
-    fake.notify("turn/started", json!({"turn_id":"build"}));
+    fake.notify_session(&sid, "turn/started", json!({"turn_id":"build"}));
     settle(&mut d);
     assert!(d.model.preview_refusal("build", "studio.open", &args).is_some());
 }
@@ -696,12 +727,18 @@ fn studio_preview_never_sends_a_delegation_or_install_to_the_shell() {
         assert_eq!(results.len(), i + 1);
         assert_eq!(results[i]["ok"], false);
     }
+    // A cross-project Studio tool call is refused before touching the shell.
+    let other_studio = super::session::studio_session_id("dev.studio.other");
+    studio_call_in(&fake, &other_studio, "build", "wrong-session", "studio.open", json!({"bundle_path":"studio-test"}));
+    settle(&mut d);
+    assert!(d.effects.is_empty());
+    assert_eq!(fake.sent("peer/tool/result").last().unwrap()["error"]["kind"], "not_this_hosts_session");
     // A matching line in ordinary chat cannot change its tool policy.
     d.model.end_turn("build", None);
     d.command(Command::Send("[OctoSense Studio preview] project information".into()));
     settle(&mut d);
     let chat = fake.sent("turn/start")[1]["turn_id"].as_str().unwrap().to_string();
-    studio_call(&fake, &chat, "ordinary", "agents.list", json!({}));
+    studio_call_in(&fake, SYSTEM_SESSION, &chat, "ordinary", "agents.list", json!({}));
     settle(&mut d);
     assert!(matches!(d.effects.as_slice(), [Effect::ToolCall { .. }]));
 }
@@ -723,9 +760,10 @@ fn studio_preview_context_stays_out_of_history_and_requests_direct_authoring() {
 }
 
 #[test]
-fn studio_project_switch_and_long_sessions_compact_context_and_isolate_instructions() {
+fn studio_projects_use_isolated_sessions_narrow_tools_and_per_session_compaction() {
     let (mut d, fake) = opened();
     let run_preview = |d: &mut Driver, fake: &Fake, turn: &str, folder: &str, app_id: &str| {
+        let sid = super::session::studio_session_id(app_id);
         d.command(Command::SendNoted {
             text: format!("Build {app_id}"),
             turn: turn.into(),
@@ -736,46 +774,63 @@ fn studio_project_switch_and_long_sessions_compact_context_and_isolate_instructi
             },
         });
         settle(d);
-        fake.notify("turn/completed", json!({"turn_id": turn}));
+        fake.notify_session(&sid, "turn/completed", json!({"turn_id": turn}));
         settle(d);
+        sid
     };
 
-    // First build on project A does not trigger an unnecessary compaction.
-    run_preview(&mut d, &fake, "t1", "studio-test", "dev.studio.alpha");
+    // Project Alpha gets its own isolated Studio session with narrowed kernel tools.
+    let alpha_sid = run_preview(&mut d, &fake, "t1", "studio-test", "dev.studio.alpha");
+    assert!(super::session::is_studio_session(&alpha_sid));
     assert!(fake.sent("session/compact").is_empty());
-    let first_input = fake.sent("turn/start")[0]["input"][0]["text"].as_str().unwrap().to_string();
-    assert!(!first_input.contains("Project switch:"));
+    let first_req = &fake.sent("turn/start")[0];
+    assert_eq!(first_req["session_id"], alpha_sid);
+    let first_input = first_req["input"][0]["text"].as_str().unwrap().to_string();
     assert!(first_input.contains("view_image"));
+    assert_eq!(fake.sent("session/tool_list/set").len(), 1);
+    assert_eq!(fake.sent("session/tool_list/set")[0]["session_id"], alpha_sid);
 
-    // A follow-up refinement on the same project keeps recent context uncompacted.
+    // Follow-up refinement on Alpha reuses Alpha's session without reopening or compacting.
     run_preview(&mut d, &fake, "t2", "studio-revision", "dev.studio.alpha");
     assert!(fake.sent("session/compact").is_empty());
+    assert_eq!(fake.sent("session/open").iter().filter(|p| p["session_id"] == alpha_sid).count(), 1);
 
-    // Switching to a different project compacts first and adds a boundary marker,
-    // still starting the turn cleanly even if compaction declines.
-    fake.s().compact_reply = json!({"result":{"session_id":SYSTEM_SESSION,"compacted":false,"status":"failed"}});
-    run_preview(&mut d, &fake, "t3", "studio-next", "dev.studio.beta");
-    assert_eq!(fake.sent("session/compact").len(), 1);
-    let beta_req = fake.sent("turn/start").into_iter().find(|r| r["turn_id"] == "t3").unwrap();
-    let beta_input = beta_req["input"][0]["text"].as_str().unwrap();
-    assert!(beta_input.contains("Project switch:"), "{beta_input}");
-    assert_eq!(crate::agents::strip_note(beta_input), "Build dev.studio.beta");
+    // Switching to project Beta opens a distinct isolated session: no compaction needed
+    // and SYSTEM_SESSION never receives any Studio turns or preview tool registrations.
+    let beta_sid = run_preview(&mut d, &fake, "t3", "studio-next", "dev.studio.beta");
+    assert_ne!(alpha_sid, beta_sid);
+    assert!(fake.sent("session/compact").is_empty());
+    assert!(fake.sent("turn/start").iter().all(|r| r["session_id"] != SYSTEM_SESSION));
+    assert!(fake.sent("peer/tools/register").iter().all(|r| r["session_id"] != SYSTEM_SESSION));
 
-    // /new resets tracking so the next project starts cleanly without a redundant compact.
+    // Opening Assistant from Home reloads SYSTEM_SESSION; OpenStudio reloads Beta's session.
+    d.command(Command::Open);
+    settle(&mut d);
+    assert_eq!(fake.sent("session/hydrate").last().unwrap()["session_id"], SYSTEM_SESSION);
+    d.command(Command::OpenStudio);
+    settle(&mut d);
+    assert_eq!(fake.sent("session/hydrate").last().unwrap()["session_id"], beta_sid);
+
+    // /new clears the viewed Studio session and resets its auto-compaction counter.
     d.command(Command::NewConversation);
     settle(&mut d);
-    fake.notify("turn/completed", json!({"turn_id": fake.sent("turn/start").last().unwrap()["turn_id"]}));
+    let clear_turn = fake.sent("turn/start").pop().unwrap();
+    assert_eq!(clear_turn["session_id"], beta_sid);
+    fake.notify_session(&beta_sid, "turn/completed", json!({"turn_id": clear_turn["turn_id"]}));
     settle(&mut d);
-    run_preview(&mut d, &fake, "t4", "studio-test", "dev.studio.gamma");
-    assert_eq!(fake.sent("session/compact").len(), 1);
 
     // Consecutive turns on the same project auto-compact on turn 7 (after 6 uncompacted).
+    let gamma_sid = run_preview(&mut d, &fake, "g1", "studio-test", "dev.studio.gamma");
     for n in 2..=6 {
         run_preview(&mut d, &fake, &format!("g{n}"), "studio-revision", "dev.studio.gamma");
     }
-    assert_eq!(fake.sent("session/compact").len(), 1);
+    assert!(fake.sent("session/compact").is_empty());
+    fake.s().compact_reply = installed_for(&gamma_sid);
     run_preview(&mut d, &fake, "g7", "studio-next", "dev.studio.gamma");
-    assert_eq!(fake.sent("session/compact").len(), 2);
+    assert_eq!(fake.sent("session/compact"), vec![json!({
+        "session_id": gamma_sid,
+        "profile_id": super::session::SYSTEM_PROFILE,
+    })]);
 }
 
 fn send_preview(d: &mut Driver, turn: &str, app_id: &str) {
@@ -792,8 +847,9 @@ fn send_preview(d: &mut Driver, turn: &str, app_id: &str) {
     settle(d);
 }
 
-fn finish(d: &mut Driver, fake: &Fake, turn: &str) {
-    fake.notify("turn/completed", json!({"turn_id": turn}));
+fn finish_project(d: &mut Driver, fake: &Fake, app_id: &str, turn: &str) {
+    let sid = super::session::studio_session_id(app_id);
+    fake.notify_session(&sid, "turn/completed", json!({"turn_id": turn}));
     settle(d);
 }
 
@@ -807,80 +863,94 @@ fn started(fake: &Fake, turn: &str) -> Option<String> {
 #[test]
 fn a_compaction_that_never_answers_holds_no_turn() {
     let (mut d, fake) = opened();
-    send_preview(&mut d, "a1", "dev.studio.alpha");
-    finish(&mut d, &fake, "a1");
+    for n in 1..=6 {
+        let turn = format!("a{n}");
+        send_preview(&mut d, &turn, "dev.studio.alpha");
+        finish_project(&mut d, &fake, "dev.studio.alpha", &turn);
+    }
 
     // The kernel takes the compaction and the turn in order; the shell does
     // not wait between them, so a compaction that hangs holds nothing here.
     fake.s().compact_unanswered = true;
-    send_preview(&mut d, "b1", "dev.studio.beta");
+    send_preview(&mut d, "a7", "dev.studio.alpha");
     assert_eq!(fake.sent("session/compact").len(), 1);
     let order: Vec<String> = fake.s().sent.iter().map(|(method, _)| method.clone()).collect();
     let compact = order.iter().rposition(|m| m == "session/compact").unwrap();
     let start = order.iter().rposition(|m| m == "turn/start").unwrap();
     assert!(compact < start, "the compaction goes ahead of its turn: {order:?}");
-    assert!(started(&fake, "b1").is_some_and(|input| input.contains("Project switch:")));
+    assert!(started(&fake, "a7").is_some());
 
-    // Stop, then an ordinary message: it goes out.
+    // Stop, then an ordinary message: it goes out on SYSTEM_SESSION.
     d.command(Command::Interrupt);
     settle(&mut d);
     d.command(Command::Send("Are you there?".into()));
     settle(&mut d);
     let last = fake.sent("turn/start").pop().unwrap();
+    assert_eq!(last["session_id"], SYSTEM_SESSION);
     assert_eq!(last["input"][0]["text"], "Are you there?");
 }
 
 #[test]
-fn a_new_project_whose_first_turn_is_refused_is_still_new_on_the_retry() {
+fn a_refused_studio_turn_does_not_advance_the_compaction_count() {
     let (mut d, fake) = opened();
-    fake.s().compact_reply = installed();
-    send_preview(&mut d, "a1", "dev.studio.alpha");
-    finish(&mut d, &fake, "a1");
+    let alpha_sid = super::session::studio_session_id("dev.studio.alpha");
+    fake.s().compact_reply = installed_for(&alpha_sid);
+    for n in 1..=5 {
+        let turn = format!("a{n}");
+        send_preview(&mut d, &turn, "dev.studio.alpha");
+        finish_project(&mut d, &fake, "dev.studio.alpha", &turn);
+    }
 
     fake.s().start_error = Some("The model is unavailable".into());
-    send_preview(&mut d, "b1", "dev.studio.beta");
-    assert_eq!(fake.sent("session/compact").len(), 1);
+    send_preview(&mut d, "a6_fail", "dev.studio.alpha");
+    assert!(fake.sent("session/compact").is_empty());
     assert_eq!(d.model.phase().running_turn(), None, "the kernel refused the turn");
 
-    // The refused turn never ran, so the retry is still beta's first turn:
-    // it carries the boundary and compacts again.
-    send_preview(&mut d, "b2", "dev.studio.beta");
-    assert!(started(&fake, "b2").unwrap().contains("Project switch:"));
-    assert_eq!(fake.sent("session/compact").len(), 2);
-    finish(&mut d, &fake, "b2");
+    // The refused turn never ran, so the 6th accepted turn still needs no compaction.
+    send_preview(&mut d, "a6", "dev.studio.alpha");
+    assert!(fake.sent("session/compact").is_empty());
+    finish_project(&mut d, &fake, "dev.studio.alpha", "a6");
 
-    // Once a turn of beta's has been accepted, beta is the current project.
-    send_preview(&mut d, "b3", "dev.studio.beta");
-    assert!(!started(&fake, "b3").unwrap().contains("Project switch:"));
-    assert_eq!(fake.sent("session/compact").len(), 2);
+    // The 7th turn triggers auto-compaction on Alpha's session.
+    send_preview(&mut d, "a7", "dev.studio.alpha");
+    assert_eq!(fake.sent("session/compact").len(), 1);
+    assert_eq!(fake.sent("session/compact")[0]["session_id"], alpha_sid);
 }
 
 #[test]
 fn a_failed_compaction_is_asked_for_again_and_an_unneeded_one_is_not() {
     let (mut d, fake) = opened();
-    send_preview(&mut d, "a1", "dev.studio.alpha");
-    finish(&mut d, &fake, "a1");
+    let alpha_sid = super::session::studio_session_id("dev.studio.alpha");
+    for n in 1..=6 {
+        let turn = format!("a{n}");
+        send_preview(&mut d, &turn, "dev.studio.alpha");
+        finish_project(&mut d, &fake, "dev.studio.alpha", &turn);
+    }
 
     fake.s().compact_reply = json!({"error": {"code": -32000, "message": "compaction failed"}});
-    send_preview(&mut d, "b1", "dev.studio.beta");
-    finish(&mut d, &fake, "b1");
+    send_preview(&mut d, "a7", "dev.studio.alpha");
+    finish_project(&mut d, &fake, "dev.studio.alpha", "a7");
     assert_eq!(fake.sent("session/compact").len(), 1);
 
-    // Alpha's context is still there: the next beta turn asks again.
-    fake.s().compact_reply = json!({"result": {"session_id": SYSTEM_SESSION, "compacted": false, "status": "failed"}});
-    send_preview(&mut d, "b2", "dev.studio.beta");
-    finish(&mut d, &fake, "b2");
+    // Compaction failed: the next turn on Alpha asks again.
+    fake.s().compact_reply = json!({"result": {"session_id": alpha_sid, "compacted": false, "status": "failed"}});
+    send_preview(&mut d, "a8", "dev.studio.alpha");
+    finish_project(&mut d, &fake, "dev.studio.alpha", "a8");
     assert_eq!(fake.sent("session/compact").len(), 2);
-    assert!(!started(&fake, "b2").unwrap().contains("Project switch:"));
 
     // The kernel had nothing to compact: that is an answer, not a failure.
-    send_preview(&mut d, "b3", "dev.studio.beta");
-    finish(&mut d, &fake, "b3");
+    send_preview(&mut d, "a9", "dev.studio.alpha");
+    finish_project(&mut d, &fake, "dev.studio.alpha", "a9");
     assert_eq!(fake.sent("session/compact").len(), 2);
 
     // A compaction whose reply is lost with the link is asked for again.
+    for n in 10..=14 {
+        let turn = format!("a{n}");
+        send_preview(&mut d, &turn, "dev.studio.alpha");
+        finish_project(&mut d, &fake, "dev.studio.alpha", &turn);
+    }
     fake.s().compact_unanswered = true;
-    send_preview(&mut d, "c1", "dev.studio.gamma");
+    send_preview(&mut d, "a15", "dev.studio.alpha");
     assert_eq!(fake.sent("session/compact").len(), 3);
     fake.s().close = Some(Closed { why: "restart".into(), restarted: true });
     settle(&mut d);
@@ -888,27 +958,37 @@ fn a_failed_compaction_is_asked_for_again_and_an_unneeded_one_is_not() {
     settle(&mut d);
     assert_eq!(d.model.phase(), &Phase::Ready);
     fake.s().compact_unanswered = false;
-    send_preview(&mut d, "c2", "dev.studio.gamma");
+    send_preview(&mut d, "a16", "dev.studio.alpha");
     assert_eq!(fake.sent("session/compact").len(), 4);
 }
 
 #[test]
 fn studio_refinement_waits_for_its_own_folder_even_when_tool_names_match() {
     let (mut d, fake) = opened();
+    let sid = studio_session();
     let refine = |turn: &str, folder: &str| Command::SendNoted {
         text: "Update the heading".into(), turn: turn.into(),
         note: super::session::TurnNote::StudioPreview {
             folder: folder.into(), app_id: "dev.studio.test".into(), style: "Simple".into(),
         },
     };
-    d.command(refine("first", "studio-revision"));
+    // Open and register once so the isolated session exists on this link.
+    d.command(refine("seed", "studio-revision"));
+    settle(&mut d);
+    fake.notify_session(&sid, "turn/completed", json!({"turn_id": "seed"}));
+    settle(&mut d);
+    let baseline_starts = fake.sent("turn/start").len();
+
+    // Now interrupt during registration and immediately refine with a new folder.
+    d.command(refine("first", "studio-next"));
     d.command(Command::Interrupt);
-    d.command(refine("second", "studio-next"));
-    d.step(Duration::ZERO); // The first registration succeeded after Stop.
-    assert!(fake.sent("turn/start").is_empty());
+    fake.s().register_error = Some("denied".into());
+    d.command(refine("second", "studio-revision"));
+    settle(&mut d);
     let registrations = fake.sent("peer/tools/register");
-    assert_eq!(registrations.len(), 2);
-    for (registration, folder) in registrations.iter().zip(["studio-revision", "studio-next"]) {
+    assert_eq!(registrations.len(), 3);
+    for (registration, folder) in registrations.iter().zip(["studio-revision", "studio-next", "studio-revision"]) {
+        assert_eq!(registration["session_id"], sid);
         assert!(registration.get("generic_tools").is_none());
         for tool in &registration["tools"].as_array().unwrap()[..2] {
             let schema = &tool["input_schema"];
@@ -919,22 +999,17 @@ fn studio_refinement_waits_for_its_own_folder_even_when_tool_names_match() {
         }
     }
     // Refusal of the new registration must not start it with the old schema.
-    {
-        let mut s = fake.s();
-        let ack: Value = serde_json::from_str(&s.inbox.pop_front().unwrap()).unwrap();
-        s.inbox.push_back(json!({"id":ack["id"],"error":{"message":"denied"}}).to_string());
-    }
-    settle(&mut d);
-    assert!(fake.sent("turn/start").is_empty());
+    assert_eq!(fake.sent("turn/start").len(), baseline_starts);
     assert!(d.model.turn_failed("second"));
     d.command(refine("retry", "studio-next"));
     settle(&mut d);
-    assert_eq!(fake.sent("turn/start")[0]["turn_id"], "retry");
+    assert_eq!(fake.sent("turn/start").last().unwrap()["turn_id"], "retry");
 }
 
 #[test]
 fn studio_refinement_recovers_from_a_stale_path_without_reusing_old_diagnostics() {
     let (mut d, fake) = opened();
+    let sid = studio_session();
     d.model.load_history(&json!([{"seq":1, "role":"user", "content":"Keep this chat"}]));
     for (turn, folder) in [("first", "studio-revision"), ("second", "studio-next")] {
         d.command(Command::SendNoted {
@@ -947,7 +1022,7 @@ fn studio_refinement_recovers_from_a_stale_path_without_reusing_old_diagnostics(
         if turn == "first" {
             d.model.preview_check_result(turn, &json!({"ok":false, "error":{"kind":"studio_app_failed",
                 "message":"main.splash: unexpected closing '}' on line 42"}}));
-            fake.notify("turn/completed", json!({"turn_id":turn}));
+            fake.notify_session(&sid, "turn/completed", json!({"turn_id":turn}));
             settle(&mut d);
         }
     }
@@ -1268,12 +1343,13 @@ fn studio_tool_outcomes_need_completion_evidence() {
 #[test]
 fn studio_tool_outcomes_survive_reopening_assistant() {
     let (mut d, fake) = opened();
+    let sid = studio_session();
     start_preview(&mut d);
-    fake.notify("tool/started", json!({"turn_id":"build", "tool_call_id":"check", "tool_name":"studio_bundle_check"}));
-    fake.notify("tool/completed", json!({"turn_id":"build", "tool_call_id":"check", "success":false}));
+    fake.notify_session(&sid, "tool/started", json!({"turn_id":"build", "tool_call_id":"check", "tool_name":"studio_bundle_check"}));
+    fake.notify_session(&sid, "tool/completed", json!({"turn_id":"build", "tool_call_id":"check", "success":false}));
     // The serial dispatcher never started the sibling. Only the hydrated
     // transcript has its synthetic result, without an is_error flag.
-    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    fake.notify_session(&sid, "turn/completed", json!({"turn_id":"build"}));
     settle(&mut d);
     let cancelled = "Tool 'studio_open' cancelled due to earlier sibling error in the same batch. Re-issue this call on the next turn if still needed.";
     fake.s().history = json!([
@@ -1283,7 +1359,7 @@ fn studio_tool_outcomes_survive_reopening_assistant() {
         {"role":"tool", "thread_id":"build", "tool_call_id":"read", "tool_name":"read_file", "is_error":false, "content":cancelled},
         {"role":"tool", "thread_id":"build", "tool_call_id":"other", "tool_name":"read_file", "content":cancelled},
     ]);
-    d.command(Command::Open);
+    d.command(Command::OpenStudio);
     settle(&mut d);
     let rows: Vec<_> = d.model.items.iter().filter_map(|row| match row {
         Item::Tool { name, status, .. } => Some((name.as_str(), status.clone())),
@@ -1300,15 +1376,16 @@ fn studio_tool_outcomes_survive_reopening_assistant() {
 #[test]
 fn legacy_tool_history_preserves_completed_studio_calls_in_the_same_turn() {
     let (mut d, fake) = opened();
+    let sid = studio_session();
     start_preview(&mut d);
     for (id, name, success) in [
         ("a", "read_file", true), ("b", "edit_file", false),
         ("c", "studio_bundle_check", true), ("d", "studio_open", true),
     ] {
-        fake.notify("tool/started", json!({"turn_id":"build", "tool_call_id":id, "tool_name":name}));
-        fake.notify("tool/completed", json!({"turn_id":"build", "tool_call_id":id, "success":success}));
+        fake.notify_session(&sid, "tool/started", json!({"turn_id":"build", "tool_call_id":id, "tool_name":name}));
+        fake.notify_session(&sid, "tool/completed", json!({"turn_id":"build", "tool_call_id":id, "success":success}));
     }
-    fake.notify("turn/completed", json!({"turn_id":"build"}));
+    fake.notify_session(&sid, "turn/completed", json!({"turn_id":"build"}));
     settle(&mut d);
     fake.s().history = json!([
         {"role":"tool", "thread_id":"build", "content":"Expense tracker"},
@@ -1318,7 +1395,7 @@ fn legacy_tool_history_preserves_completed_studio_calls_in_the_same_turn() {
         {"role":"tool", "thread_id":"other", "content":"opened", "tool_name":"studio_open", "tool_call_id":"d"},
     ]);
     for _ in 0..2 {
-        d.command(Command::Open);
+        d.command(Command::OpenStudio);
         settle(&mut d);
         let rows: Vec<_> = d.model.items.iter().filter_map(|item| match item {
             Item::Tool {name, status, ..} => Some((name.as_str(), status.clone())),

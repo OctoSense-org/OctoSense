@@ -333,6 +333,15 @@ pub fn open() {
     command(Command::Open);
 }
 
+/// Open Assistant focused on the most recent Studio project's isolated session.
+pub fn open_studio() {
+    with(|c| {
+        c.open = true;
+        c.ui_generation += 1;
+    });
+    command(Command::OpenStudio);
+}
+
 pub fn close() {
     with(|c| {
         c.open = false;
@@ -597,9 +606,11 @@ fn progress_for(model: &ChatModel, turn: &str, pending: bool) -> TurnProgress {
 pub(crate) fn preview_target(call: &crate::ai_host::app_peers::host_tools::HostToolCall) -> Option<String> {
     use crate::ai_host::app_peers::{host_tools::CallerKind, TurnTrigger};
     use crate::host_tools::SYSTEM;
+    let valid_session = call.session_id == session::SYSTEM_SESSION
+        || session::is_studio_session(&call.session_id);
     if call.app != SYSTEM || call.calling_app != SYSTEM
         || call.caller_kind != CallerKind::System || call.trigger != TurnTrigger::Person
-        || call.session_id != session::SYSTEM_SESSION || call.peer.is_some()
+        || !valid_session || call.peer.is_some()
         || call.account.is_some() || call.context_id.is_some() || call.client.is_some()
     {
         return None;

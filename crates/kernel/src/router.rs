@@ -183,9 +183,11 @@ impl Router {
         };
         if obj.get("method").and_then(Value::as_str) == Some("session/open") {
             if let Some(params) = obj.get_mut("params").and_then(Value::as_object_mut) {
-                if params.get("session_id").and_then(Value::as_str) == Some(crate::SYSTEM_SESSION)
-                    && !params.contains_key("cwd")
-                {
+                let is_workspace_session = params
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sid| sid == crate::SYSTEM_SESSION || crate::is_studio_session(sid));
+                if is_workspace_session && !params.contains_key("cwd") {
                     if let Some(workspace) = self.system_workspace_hint() {
                         params.insert("cwd".into(), workspace.into());
                     }
@@ -723,6 +725,20 @@ mod tests {
         assert_eq!(cwd_sent_for(&dir), None, "a folder that holds the core dir is refused as well");
         // A workspace elsewhere is still sent.
         assert_eq!(cwd_sent_for(&outside), Some(json!(outside.to_string_lossy())));
+        // Isolated per-project App Studio sessions receive the same system workspace cwd,
+        // while arbitrary non-Studio topics do not.
+        let studio_open = json!({"jsonrpc":"2.0","id":"2","method":"session/open",
+            "params":{"session_id":format!("{}0123456789abcdef", crate::STUDIO_SESSION_PREFIX),"profile_id":"_main"}}).to_string();
+        assert_eq!(
+            parse(&kernel(r.consumer_frame(1, &studio_open)))["params"].get("cwd").cloned(),
+            Some(json!(outside.to_string_lossy()))
+        );
+        let other_open = json!({"jsonrpc":"2.0","id":"3","method":"session/open",
+            "params":{"session_id":"_main:api:octosense#other","profile_id":"_main"}}).to_string();
+        assert_eq!(
+            parse(&kernel(r.consumer_frame(1, &other_open)))["params"].get("cwd").cloned(),
+            None
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

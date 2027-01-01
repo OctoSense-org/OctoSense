@@ -28,6 +28,17 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 pub const SYSTEM_SESSION: &str = "_main:api:octosense#system";
+pub const STUDIO_SESSION_PREFIX: &str = "_main:api:octosense#studio-";
+
+/// Whether `session_id` is one of the shell's isolated per-project App Studio
+/// sessions (`_main:api:octosense#studio-<16 lowercase hex chars>`).
+pub fn is_studio_session(session_id: &str) -> bool {
+    session_id
+        .strip_prefix(STUDIO_SESSION_PREFIX)
+        .is_some_and(|suffix| {
+            suffix.len() == 16 && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
 pub const CONNECTION_FILE: &str = "client-connection.json";
 pub(crate) const SYSTEM_WORKSPACE_FILE: &str = "system-workspace.txt";
 /// `{"enabled": true}` while Talk to Octos is on (the person's choice).

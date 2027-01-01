@@ -45,7 +45,10 @@ use tokio::sync::{mpsc, watch};
 pub mod dirs;
 mod kernel;
 mod network;
-pub use network::{connection_file, pairing_link, ClientAccess, Pairing, CONNECTION_FILE, SYSTEM_SESSION};
+pub use network::{
+    connection_file, is_studio_session, pairing_link, ClientAccess, Pairing, CONNECTION_FILE,
+    STUDIO_SESSION_PREFIX, SYSTEM_SESSION,
+};
 pub mod launch;
 mod port;
 pub use port::{Deliver, PortEvent, PortHandle};
