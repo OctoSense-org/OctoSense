@@ -243,6 +243,7 @@ fn lint_authored_source_with_id(
         push_lint_error(&mut errors, err);
     }
     collect_ui_targets(&tokens, &mut errors);
+    collect_ui_calls_outside_handlers(&tokens, &mut errors);
     collect_render_targets(&code, &mut errors);
     collect_conditional_and_scroll_traps(&tokens, &mut errors);
     collect_direct_widget_wrap(&tokens, &mut errors);
@@ -1332,6 +1333,223 @@ fn collect_conditional_and_scroll_traps(tokens: &[&str], errors: &mut Vec<String
                 }
             }
         }
+    }
+}
+
+/// Catch `ui.<id>.<member>` calls executed synchronously at top level, during
+/// static widget construction, or directly inside `on_render: || { ... }`
+/// (outside nested event handlers like `on_click` / `on_tap` / `on_change` or
+/// `fn` bodies). Because `ui` is injected only after Frame-1 body evaluation,
+/// calling `ui.*` inside `on_render` triggers a `StackError` that discards the
+/// rendered widget subtree.
+fn collect_ui_calls_outside_handlers(tokens: &[&str], errors: &mut Vec<String>) {
+    if !tokens.contains(&"ui") {
+        return;
+    }
+    if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "ui"])) {
+        return;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum UiScope {
+        OnRender,
+        DeferredHandler,
+        Other,
+    }
+
+    struct FrameState {
+        scope: UiScope,
+        unbraced_closure_paren: Option<usize>,
+        paren_depth: usize,
+    }
+
+    let is_on_render_open = |brace_idx: usize| -> bool {
+        if brace_idx < 4 || tokens[brace_idx - 1] != "|" {
+            return false;
+        }
+        let mut k = brace_idx - 2;
+        while k > 0 && tokens[k] != "|" && !matches!(tokens[k], "{" | "}" | ";") {
+            k -= 1;
+        }
+        tokens[k] == "|" && k >= 2 && tokens[k - 1] == ":" && tokens[k - 2] == "on_render"
+    };
+
+    let is_fn_open = |brace_idx: usize| -> bool {
+        if brace_idx < 3 || tokens[brace_idx - 1] != ")" {
+            return false;
+        }
+        let mut paren = 1i32;
+        let mut k = brace_idx - 1;
+        while k > 0 && paren > 0 {
+            k -= 1;
+            match tokens[k] {
+                ")" => paren += 1,
+                "(" => paren -= 1,
+                _ => {}
+            }
+        }
+        paren == 0
+            && ((k >= 1 && tokens[k - 1] == "fn") || (k >= 2 && tokens[k - 2] == "fn"))
+    };
+
+    // Detect `||` or `|a, b|` closure headers (distinct from logical OR `a || b`).
+    // Returns the index of the closing `|` when `start` begins a closure header.
+    let closure_header_end = |start: usize| -> Option<usize> {
+        if tokens.get(start) != Some(&"|") {
+            return None;
+        }
+        let prev = start.checked_sub(1).map(|k| tokens[k]);
+        if !matches!(prev, Some(":" | "," | "(" | "=" | "return")) {
+            return None;
+        }
+        if tokens.get(start + 1) == Some(&"|") {
+            return Some(start + 1);
+        }
+        let mut k = start + 1;
+        while k < tokens.len() && k <= start + 16 {
+            let t = tokens[k];
+            if t == "|" {
+                return Some(k);
+            }
+            if t != "," && !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return None;
+            }
+            k += 1;
+        }
+        None
+    };
+
+    let mut stack = vec![FrameState {
+        scope: UiScope::Other,
+        unbraced_closure_paren: None,
+        paren_depth: 0,
+    }];
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i];
+
+        if let Some(end_pipe) = closure_header_end(i) {
+            let is_on_render = i >= 2 && tokens[i - 1] == ":" && tokens[i - 2] == "on_render";
+            if !is_on_render && tokens.get(end_pipe + 1) != Some(&"{") {
+                if let Some(top) = stack.last_mut() {
+                    top.unbraced_closure_paren = Some(top.paren_depth);
+                }
+            }
+            i = end_pipe + 1;
+            continue;
+        }
+
+        match tok {
+            "(" => {
+                if let Some(top) = stack.last_mut() {
+                    top.paren_depth += 1;
+                }
+            }
+            ")" => {
+                if let Some(top) = stack.last_mut() {
+                    top.paren_depth = top.paren_depth.saturating_sub(1);
+                    if let Some(min_depth) = top.unbraced_closure_paren {
+                        if top.paren_depth < min_depth {
+                            top.unbraced_closure_paren = None;
+                        }
+                    }
+                }
+            }
+            ";" => {
+                if let Some(top) = stack.last_mut() {
+                    top.unbraced_closure_paren = None;
+                }
+            }
+            "{" => {
+                let in_unbraced = stack
+                    .last()
+                    .is_some_and(|top| top.unbraced_closure_paren.is_some());
+                let is_upper_widget = i > 0
+                    && tokens[i - 1]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+                    && (i < 2 || tokens[i - 2] != ".");
+                if is_upper_widget {
+                    if let Some(top) = stack.last_mut() {
+                        top.unbraced_closure_paren = None;
+                    }
+                }
+                let scope = if is_on_render_open(i) {
+                    UiScope::OnRender
+                } else if is_fn_open(i)
+                    || (i > 0 && tokens[i - 1] == "|")
+                    || (in_unbraced && !is_upper_widget)
+                {
+                    UiScope::DeferredHandler
+                } else {
+                    UiScope::Other
+                };
+                stack.push(FrameState {
+                    scope,
+                    unbraced_closure_paren: None,
+                    paren_depth: 0,
+                });
+            }
+            "}" => {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+            }
+            "ui" if matches!(&tokens[i..], ["ui", ".", _, ".", _, ..])
+                && (i == 0 || tokens[i - 1] != ".") =>
+            {
+                let id = tokens[i + 2];
+                let member = tokens[i + 4];
+                let in_unbraced = stack
+                    .last()
+                    .is_some_and(|top| top.unbraced_closure_paren.is_some());
+                if !in_unbraced {
+                    let nearest = stack.iter().rev().find_map(|f| match f.scope {
+                        UiScope::Other => None,
+                        s => Some(s),
+                    });
+                    match nearest {
+                        Some(UiScope::DeferredHandler) => {}
+                        Some(UiScope::OnRender) => {
+                            push_lint_error(
+                                errors,
+                                format!(
+                                    "main.splash: ui.{id}.{member} cannot run directly inside on_render: || {{ ... }} (Frame-1 evaluation runs before `ui` is bound and discards the rendered view). Store values in top-level `let` state updated by `on_change` / `on_return` / `on_click` handlers and read that state in `on_render`."
+                                ),
+                            );
+                        }
+                        None => {
+                            push_lint_error(
+                                errors,
+                                format!(
+                                    "main.splash: ui.{id}.{member} cannot run at top level or directly inside widget construction because `ui` is bound only after initial body eval. Move `ui.*` calls into a `fn` or an event/timer handler (`on_click`, `on_change`, `start_timeout`)."
+                                ),
+                            );
+                        }
+                        Some(UiScope::Other) => {}
+                    }
+                }
+            }
+            _ => {
+                // A new widget property (`prop:` or `prop +:`) at the closure's
+                // paren depth ends an unbraced callback expression like
+                // `ButtonFlat{on_click: || add() text: ui.other.text()}`.
+                if let Some(top) = stack.last_mut() {
+                    if let Some(min_depth) = top.unbraced_closure_paren {
+                        if top.paren_depth == min_depth
+                            && tok.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                            && matches!(&tokens[i + 1..], [":", ..] | ["+", ":", ..])
+                            && !matches!(&tokens[i + 1..], [":", "=", ..])
+                        {
+                            top.unbraced_closure_paren = None;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
     }
 }
 
@@ -4133,6 +4351,72 @@ App{width: Fill height: Fill
         let nested_unclosed = "SolidView{\n    View{\n        Label{text: \"hi\"}\n";
         let err = lint_authored_source(nested_unclosed).unwrap_err();
         assert!(err.contains("unclosed '{'") && err.contains("line 2") && err.contains("line 1"), "{err}");
+    }
+
+    #[test]
+    fn authored_lints_reject_ui_calls_directly_inside_on_render_or_static_body() {
+        let ui_in_render = r#"
+let q = ""
+SolidView{width: Fill height: Fill
+    search := TextInput{width: Fill height: 44}
+    body := ScrollYView{width: Fill height: Fill on_render: || {
+        if q != ui.search.text() { q = ui.search.text() }
+        Label{text: q}
+    }}
+}"#;
+        let err = lint_authored_source(ui_in_render).unwrap_err();
+        assert!(err.contains("ui.search.text") && err.contains("on_render"), "{err}");
+
+        // Logical `||` inside `on_render` must not fool the unbraced-closure detector.
+        let ui_after_logical_or = r#"
+let q = ""
+SolidView{width: Fill height: Fill
+    search := TextInput{width: Fill height: 44}
+    body := ScrollYView{width: Fill height: Fill on_render: || {
+        if q == "" || ui.search.text() == "" { Label{text: "all"} }
+    }}
+}"#;
+        let err = lint_authored_source(ui_after_logical_or).unwrap_err();
+        assert!(err.contains("ui.search.text") && err.contains("on_render"), "{err}");
+
+        // Next widget property after an unbraced callback still catches direct `ui.*`.
+        let ui_on_next_prop = r#"
+fn noop(){}
+SolidView{width: Fill height: Fill
+    search := TextInput{width: Fill height: 44}
+    body := ScrollYView{width: Fill height: Fill on_render: || {
+        ButtonFlat{on_click: || noop() text: ui.search.text()}
+    }}
+}"#;
+        let err = lint_authored_source(ui_on_next_prop).unwrap_err();
+        assert!(err.contains("ui.search.text") && err.contains("on_render"), "{err}");
+
+        // Direct `ui.*` during static root widget construction must be rejected.
+        let ui_in_static_body = r#"
+SolidView{width: Fill height: Fill
+    search := TextInput{width: Fill height: 44}
+    Label{text: ui.search.text()}
+}"#;
+        let err = lint_authored_source(ui_in_static_body).unwrap_err();
+        assert!(err.contains("ui.search.text") && err.contains("body eval"), "{err}");
+
+        // Valid uses inside fn, braced/unbraced event closures, and start_timeout must pass.
+        let valid = r#"
+let q = ""
+let ready = true
+fn load(){ ui.body.render() }
+start_timeout(0.05, || ui.body.render())
+SolidView{width: Fill height: Fill
+    search := TextInput{width: Fill height: 44 on_change: |t| { q = t; ui.body.render() }}
+    ButtonFlat{text: "Refresh" on_click: || ui.body.render()}
+    body := ScrollYView{width: Fill height: Fill on_render: || {
+        Label{text: q}
+        ButtonFlat{text: "Reload" on_click: || ui.body.render()}
+        ButtonFlat{text: "Cond" on_click: || if ready { ui.body.render() }}
+        GestureView{on_tap: |x, y| { ui.body.render() }}
+    }}
+}"#;
+        lint_authored_source(valid).unwrap();
     }
 }
 
