@@ -799,7 +799,12 @@ impl Driver {
                              assignments ended with their turns. The folder for this turn only is {folder}. \
                              Work exclusively in that folder. {task} Use workspace file tools on \
                              {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
-                             Style: {style}. Wait for studio.bundle_check to pass before calling studio.open \
+                             Style: {style}. Override draw blocks with '+:' (draw_bg +: {{color: ...}}, \
+                             draw_text +: {{color: ...}}, never plain ':'); use 'if cond {{ a }} else {{ b }}' \
+                             (never '? :' ternary); never close a container '}}' on the same line before its \
+                             indented children; put border_size/border_color/border_radius inside draw_bg; use \
+                             flow: Flow.Right{{wrap: true}} or a second row instead of dropping requested controls. \
+                             Wait for studio.bundle_check to pass before calling studio.open \
                              in a separate batch. Use bundle_path \"{folder}\" for both. On a brace error check \
                              earlier Views for premature closure. Edit with unique context and recheck. \
                              Call render() only on views with their own on_render. \

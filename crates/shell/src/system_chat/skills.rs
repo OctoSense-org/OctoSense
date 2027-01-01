@@ -306,11 +306,23 @@ mod tests {
                 (own_or("hero muted", "muted"), "hero"),
                 ("accent ink", "accent"),
             ];
-            for text in ["ink", "muted", "accent", "ok", "danger", "cyan"] {
-                if !roles.contains_key(text) && matches!(text, "ok" | "danger" | "cyan") {
+            for text in ["ink", "muted", "accent", "success", "danger", "cyan"] {
+                if !roles.contains_key(text) && matches!(text, "success" | "danger" | "cyan") {
                     continue;
                 }
                 pairings.extend([(text, "page"), (text, "card")]);
+            }
+            // No palette role may collide with a reserved Splash keyword (e.g. `ok`).
+            const RESERVED_SPLASH: &[&str] = &[
+                "me", "scope", "self", "nil", "true", "false", "ok", "let", "var", "mut", "fn",
+                "if", "elif", "else", "for", "in", "while", "loop", "match", "return", "break",
+                "continue", "and", "or", "is", "do", "try", "use",
+            ];
+            for role in roles.keys() {
+                assert!(
+                    !RESERVED_SPLASH.contains(&role.as_str()),
+                    "{title}: palette role '{role}' is a reserved Splash keyword"
+                );
             }
             for (text, surface) in pairings {
                 let ratio = contrast(color(text), color(surface));

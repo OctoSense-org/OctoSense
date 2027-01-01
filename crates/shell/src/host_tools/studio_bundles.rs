@@ -140,8 +140,18 @@ pub fn stage(
     owner: Owner,
     tag: DevTag,
 ) -> Result<Arc<Bundle>, String> {
-    let bundle = stage_snapshot(scope, relative, owner, tag)?;
-    lint_authored_source(&bundle.source)?;
+    stage_with_expected_id(scope, relative, owner, tag, None)
+}
+
+fn stage_with_expected_id(
+    scope: &Workspace,
+    relative: &str,
+    owner: Owner,
+    tag: DevTag,
+    expected_id: Option<&str>,
+) -> Result<Arc<Bundle>, String> {
+    let bundle = stage_snapshot_inner(scope, relative, owner, tag, false)?;
+    lint_authored_source_with_id(&bundle.source, expected_id, &bundle.id)?;
     Ok(bundle)
 }
 
@@ -172,45 +182,98 @@ pub(crate) fn check_authored_source(source: &str) -> Result<(), String> {
     lint_authored_source(source)
 }
 
-fn lint_authored_source(source: &str) -> Result<(), String> {
-    lint_deferred_restore(source)?;
-    let code = scrub_splash(source)?;
-    lint_premature_container_close(&code)?;
-    lint_pixel_shaders(&code)?;
-    let tokens = splash_tokens(&code);
-    lint_reserved_bindings(&tokens)?;
-    lint_unsupported_widgets(&tokens)?;
-    lint_has_root_widget(&tokens)?;
-    lint_ui_targets(&tokens)?;
-    if !source.contains("wrap") || !source.contains("Label") {
-        return Ok(());
+const MAX_BATCHED_LINT_ERRORS: usize = 8;
+
+fn push_lint_error(errors: &mut Vec<String>, msg: String) {
+    if !errors.contains(&msg) {
+        errors.push(msg);
     }
-    if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "Label"])) {
-        return Ok(());
-    }
-    // A row in an empty list may never be evaluated during the initial
-    // preview. Check only direct fields of unqualified Label constructors.
-    let mut labels = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
-        match *token {
-            "{" => {
-                let prefix = &tokens[..i];
-                labels.push(prefix.ends_with(&["Label"]) && !prefix.ends_with(&[".", "Label"]));
+}
+
+fn format_lint_errors(mut errors: Vec<String>) -> Result<(), String> {
+    match errors.len() {
+        0 => Ok(()),
+        1 => Err(errors.pop().unwrap()),
+        total => {
+            let shown: Vec<String> = errors.into_iter().take(MAX_BATCHED_LINT_ERRORS).collect();
+            let extra = total.saturating_sub(shown.len());
+            let mut out = format!(
+                "main.splash has {total} static issues (fix all before rechecking):\n- {}",
+                shown.join("\n- ")
+            );
+            if extra > 0 {
+                out.push_str(&format!("\n- ...and {extra} more"));
             }
-            "}" => { labels.pop(); }
-            "wrap" if labels.last() == Some(&true)
-                && !tokens[..i].ends_with(&["."])
-                && tokens[i + 1..].starts_with(&[":"])
-                && !tokens[i + 1..].starts_with(&[":", "="]) =>
-            {
-                return Err("main.splash: Label has no direct wrap property. Use \
-                    flow: Flow.Right { wrap: true } with width: Fill and height: Fit. \
-                    Test a populated row with a long title.".into());
-            }
-            _ => {}
+            Err(out)
         }
     }
-    Ok(())
+}
+
+fn lint_authored_source(source: &str) -> Result<(), String> {
+    lint_authored_source_with_id(source, None, "")
+}
+
+fn lint_authored_source_with_id(
+    source: &str,
+    expected_id: Option<&str>,
+    actual_id: &str,
+) -> Result<(), String> {
+    let code = scrub_splash(source)?;
+    let tokens = splash_tokens(&code);
+    let mut errors = Vec::new();
+    if expected_id.is_some_and(|id| id != actual_id) {
+        push_lint_error(
+            &mut errors,
+            "Use the assigned Studio project ID in manifest.json.".into(),
+        );
+    }
+    if let Err(err) = lint_deferred_restore(source) {
+        push_lint_error(&mut errors, err);
+    }
+    collect_premature_container_close(&code, &mut errors);
+    collect_pixel_shaders(&code, &mut errors);
+    collect_reserved_bindings(&tokens, &mut errors);
+    collect_unsupported_widgets(&tokens, &mut errors);
+    collect_draw_override_syntax(&code, &mut errors);
+    collect_js_ternary(&code, &mut errors);
+    if let Err(err) = lint_has_root_widget(&tokens) {
+        push_lint_error(&mut errors, err);
+    }
+    collect_ui_targets(&tokens, &mut errors);
+    collect_render_targets(&code, &mut errors);
+    if source.contains("wrap")
+        && source.contains("Label")
+        && !tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "Label"]))
+    {
+        // A row in an empty list may never be evaluated during the initial
+        // preview. Check only direct fields of unqualified Label constructors.
+        let mut labels = Vec::new();
+        for (i, token) in tokens.iter().enumerate() {
+            match *token {
+                "{" => {
+                    let prefix = &tokens[..i];
+                    labels.push(prefix.ends_with(&["Label"]) && !prefix.ends_with(&[".", "Label"]));
+                }
+                "}" => { labels.pop(); }
+                "wrap" if labels.last() == Some(&true)
+                    && !tokens[..i].ends_with(&["."])
+                    && tokens[i + 1..].starts_with(&[":"])
+                    && !tokens[i + 1..].starts_with(&[":", "="]) =>
+                {
+                    push_lint_error(
+                        &mut errors,
+                        "main.splash: Label has no direct wrap property. Use \
+                        flow: Flow.Right { wrap: true } with width: Fill and height: Fit. \
+                        Test a populated row with a long title."
+                            .into(),
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    format_lint_errors(errors)
 }
 
 const STUDIO_CONTAINERS: &[&str] = &[
@@ -242,11 +305,11 @@ fn premature_container_line(raw: &str, child: &str) -> Option<&'static str> {
     }
 }
 
-/// Catch a single-line container with `flow:` that closes `}` immediately before
+/// Catch single-line containers with `flow:` that close `}` immediately before
 /// strictly more-indented child widgets even when overall braces balance (a
 /// common broken repair where the model deletes a later `}` instead of opening
-/// the container properly).
-fn lint_premature_container_close(code: &str) -> Result<(), String> {
+/// the container properly). Collects all occurrences in one pass.
+fn collect_premature_container_close(code: &str, errors: &mut Vec<String>) {
     let mut lines = code
         .lines()
         .enumerate()
@@ -257,23 +320,25 @@ fn lint_premature_container_close(code: &str) -> Result<(), String> {
             break;
         };
         if let Some(kind) = premature_container_line(raw, child) {
-            return Err(format!(
-                "main.splash:{}: {kind} has flow: but closes '}}' on the same line before its indented child on line {}. Remove the premature '}}' on line {} and close {kind} after its children.",
-                i + 1,
-                child_i + 1,
-                i + 1
-            ));
+            push_lint_error(
+                errors,
+                format!(
+                    "main.splash:{}: {kind} has flow: but closes '}}' on the same line before its indented child on line {}. Remove the premature '}}' on line {} and close {kind} after its children.",
+                    i + 1,
+                    child_i + 1,
+                    i + 1
+                ),
+            );
         }
     }
-    Ok(())
 }
 
 /// Reject common GLSL shader hallucinations in `pixel: fn(...)` bodies:
 /// non-empty parameter lists, placing `pixel:` directly on a widget outside
 /// `draw_*`, or calling Splash script functions inside GPU shaders.
-fn lint_pixel_shaders(code: &str) -> Result<(), String> {
+fn collect_pixel_shaders(code: &str, errors: &mut Vec<String>) {
     if !code.contains("pixel:") && !code.contains("pixel :") {
-        return Ok(());
+        return;
     }
     const DIRECT_WIDGETS: &[&str] = &[
         "View",
@@ -325,9 +390,12 @@ fn lint_pixel_shaders(code: &str) -> Result<(), String> {
             "pixel" if tokens[i + 1..].starts_with(&[":", "fn", "("]) => {
                 if let Some(Some(parent)) = blocks.last() {
                     if DIRECT_WIDGETS.contains(parent) {
-                        return Err(format!(
-                            "main.splash: pixel: fn() must be inside draw_bg +: {{ ... }}, not directly on {parent}."
-                        ));
+                        push_lint_error(
+                            errors,
+                            format!(
+                                "main.splash: pixel: fn() must be inside draw_bg +: {{ ... }}, not directly on {parent}."
+                            ),
+                        );
                     }
                 }
                 let param_start = i + 4;
@@ -336,7 +404,8 @@ fn lint_pixel_shaders(code: &str) -> Result<(), String> {
                     continue;
                 };
                 if rel_close > 0 {
-                    return Err(
+                    push_lint_error(
+                        errors,
                         "main.splash: pixel: fn(...) takes no parameters in Splash; use pixel: fn() and read self.pos, self.rect_size, and uniform(...) fields.".into(),
                     );
                 }
@@ -352,18 +421,24 @@ fn lint_pixel_shaders(code: &str) -> Result<(), String> {
                                 if tokens.get(j + 1) == Some(&".")
                                     && tokens.get(j.saturating_sub(1)) != Some(&".") =>
                             {
-                                return Err(format!(
-                                    "main.splash: pixel: fn() runs on the GPU and cannot access script object '{}.*'; pass values through uniform(...) fields on draw_bg.",
-                                    tokens[j]
-                                ));
+                                push_lint_error(
+                                    errors,
+                                    format!(
+                                        "main.splash: pixel: fn() runs on the GPU and cannot access script object '{}.*'; pass values through uniform(...) fields on draw_bg.",
+                                        tokens[j]
+                                    ),
+                                );
                             }
                             name if SCRIPT_ONLY_CALLS.contains(&name)
                                 && tokens.get(j + 1) == Some(&"(")
                                 && tokens.get(j.saturating_sub(1)) != Some(&".") =>
                             {
-                                return Err(format!(
-                                    "main.splash: pixel: fn() runs on the GPU and cannot call script function '{name}()'; pass values through uniform(...) fields on draw_bg or remove the custom shader."
-                                ));
+                                push_lint_error(
+                                    errors,
+                                    format!(
+                                        "main.splash: pixel: fn() runs on the GPU and cannot call script function '{name}()'; pass values through uniform(...) fields on draw_bg or remove the custom shader."
+                                    ),
+                                );
                             }
                             _ => {}
                         }
@@ -377,12 +452,11 @@ fn lint_pixel_shaders(code: &str) -> Result<(), String> {
             _ => i += 1,
         }
     }
-    Ok(())
 }
 
 /// Reject `let <keyword>` / `fn <keyword>` using Splash reserved words
 /// (e.g. `let ok = ...`), which otherwise silently corrupt or abort handlers.
-fn lint_reserved_bindings(tokens: &[&str]) -> Result<(), String> {
+fn collect_reserved_bindings(tokens: &[&str], errors: &mut Vec<String>) {
     const RESERVED: &[&str] = &[
         "me", "scope", "self", "nil", "true", "false", "ok", "let", "var", "mut", "fn", "if",
         "elif", "else", "for", "in", "while", "loop", "match", "return", "break", "continue",
@@ -391,19 +465,21 @@ fn lint_reserved_bindings(tokens: &[&str]) -> Result<(), String> {
     for w in tokens.windows(3) {
         match w {
             ["let", name, "="] | ["fn", name, "("] if RESERVED.contains(name) => {
-                return Err(format!(
-                    "main.splash: '{name}' is a reserved Splash keyword and cannot be used as a variable or function name; choose another identifier."
-                ));
+                push_lint_error(
+                    errors,
+                    format!(
+                        "main.splash: '{name}' is a reserved Splash keyword and cannot be used as a variable or function name; choose another identifier."
+                    ),
+                );
             }
             _ => {}
         }
     }
-    Ok(())
 }
 
 /// Reject hallucinated widget names from SwiftUI / Flutter / Android / HTML
 /// unless the script explicitly defined a local binding with that name.
-fn lint_unsupported_widgets(tokens: &[&str]) -> Result<(), String> {
+fn collect_unsupported_widgets(tokens: &[&str], errors: &mut Vec<String>) {
     use std::collections::HashSet;
 
     const UNSUPPORTED: &[&str] = &[
@@ -456,12 +532,86 @@ fn lint_unsupported_widgets(tokens: &[&str]) -> Result<(), String> {
                 "Stack" => "Use View{flow: Overlay}.",
                 _ => "Use supported Splash widgets (View, SolidView, RoundedView, ScrollYView, Label, TextInput, ButtonFlat, GestureView, CheckBox, Slider, Hr).",
             };
-            return Err(format!(
-                "main.splash: '{name}' is not a supported Splash widget. {hint}"
-            ));
+            push_lint_error(
+                errors,
+                format!("main.splash: '{name}' is not a supported Splash widget. {hint}"),
+            );
         }
     }
-    Ok(())
+}
+
+/// Catch plain `draw_bg: { ... }` / `draw_text: { ... }` instead of Splash's
+/// `+:` override operator (`draw_bg +: { ... }`), which otherwise fails VM
+/// validation with an opaque `expected DrawQuad/DrawText, got object` error.
+fn collect_draw_override_syntax(code: &str, errors: &mut Vec<String>) {
+    const DRAW_BLOCKS: &[&str] = &[
+        "draw_bg",
+        "draw_text",
+        "draw_icon",
+        "draw_line",
+        "draw_quad",
+        "draw_select",
+        "draw_cursor",
+    ];
+    let mut lines = Vec::new();
+    for (idx, line) in code.lines().enumerate() {
+        let line_tokens = splash_tokens(line);
+        let bad = line_tokens.windows(3).enumerate().any(|(i, w)| {
+            matches!(w, [name, ":", "{"] if DRAW_BLOCKS.contains(name))
+                && (i == 0 || line_tokens[i - 1] != ".")
+        });
+        if bad {
+            lines.push((idx + 1).to_string());
+        }
+    }
+    if !lines.is_empty() {
+        let sample = lines.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        let more = if lines.len() > 6 {
+            format!(" (+{} more)", lines.len() - 6)
+        } else {
+            String::new()
+        };
+        push_lint_error(
+            errors,
+            format!(
+                "main.splash: use '+:' (not ':') to override Splash draw blocks, e.g. draw_bg +: {{color: ...}} and draw_text +: {{color: ...}} (found plain ':' on line(s) {sample}{more})."
+            ),
+        );
+    }
+}
+
+/// Reject JavaScript-style `cond ? a : b` ternary expressions, which Splash
+/// does not support (use `if cond { a } else { b }` instead).
+fn collect_js_ternary(code: &str, errors: &mut Vec<String>) {
+    let mut lines = Vec::new();
+    for (idx, line) in code.lines().enumerate() {
+        let line_tokens = splash_tokens(line);
+        let has_ternary = line_tokens.iter().enumerate().any(|(i, tok)| {
+            *tok == "?"
+                && (i == 0 || line_tokens[i - 1] != "?")
+                && line_tokens
+                    .get(i + 1)
+                    .is_some_and(|next| !matches!(*next, "?" | "." | ")" | ","))
+                && line_tokens[i + 1..].contains(&":")
+        });
+        if has_ternary {
+            lines.push((idx + 1).to_string());
+        }
+    }
+    if !lines.is_empty() {
+        let sample = lines.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        let more = if lines.len() > 6 {
+            format!(" (+{} more)", lines.len() - 6)
+        } else {
+            String::new()
+        };
+        push_lint_error(
+            errors,
+            format!(
+                "main.splash: Splash does not support the '? :' ternary operator (line(s) {sample}{more}); use 'if cond {{ a }} else {{ b }}' instead."
+            ),
+        );
+    }
 }
 
 /// Reject scripts that contain only declarations and no root widget constructor.
@@ -479,14 +629,14 @@ fn lint_has_root_widget(tokens: &[&str]) -> Result<(), String> {
 
 /// Catch `ui.<id>.<member>` calls targeting a widget ID that was never declared
 /// with `<id> :=` anywhere in `main.splash`.
-fn lint_ui_targets(tokens: &[&str]) -> Result<(), String> {
+fn collect_ui_targets(tokens: &[&str], errors: &mut Vec<String>) {
     use std::collections::BTreeSet;
 
     if !tokens.contains(&"ui") {
-        return Ok(());
+        return;
     }
     if tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "ui"])) {
-        return Ok(());
+        return;
     }
     let mut declared = BTreeSet::new();
     declared.insert("root");
@@ -509,13 +659,15 @@ fn lint_ui_targets(tokens: &[&str]) -> Result<(), String> {
                 } else {
                     known.join(", ")
                 };
-                return Err(format!(
-                    "main.splash: ui.{id} references an undeclared widget ID (declared IDs: {list}). Declare `{id} := ...` or fix the ID spelling."
-                ));
+                push_lint_error(
+                    errors,
+                    format!(
+                        "main.splash: ui.{id} references an undeclared widget ID (declared IDs: {list}). Declare `{id} := ...` or fix the ID spelling."
+                    ),
+                );
             }
         }
     }
-    Ok(())
 }
 
 fn stage_snapshot(
@@ -524,12 +676,22 @@ fn stage_snapshot(
     owner: Owner,
     tag: DevTag,
 ) -> Result<Arc<Bundle>, String> {
+    stage_snapshot_inner(scope, relative, owner, tag, true)
+}
+
+fn stage_snapshot_inner(
+    scope: &Workspace,
+    relative: &str,
+    owner: Owner,
+    tag: DevTag,
+    check_render_targets: bool,
+) -> Result<Arc<Bundle>, String> {
     let snapshots = private_child(&base()?, "bundles")?;
     let root = snapshots.join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&root).map_err(|e| e.to_string())?;
     let result = (|| {
         scope.copy_bundle(relative, &root, MAX_FILES, MAX_BYTES, MAX_FILE_BYTES)?;
-        admit_snapshot(root.clone(), owner, tag, None)
+        admit_snapshot_inner(root.clone(), owner, tag, None, check_render_targets)
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&root);
@@ -541,6 +703,16 @@ fn admit_snapshot(
     owner: Owner,
     tag: DevTag,
     expected: Option<(&str, &str)>,
+) -> Result<Bundle, String> {
+    let check_render_targets = expected.is_none();
+    admit_snapshot_inner(root, owner, tag, expected, check_render_targets)
+}
+fn admit_snapshot_inner(
+    root: PathBuf,
+    owner: Owner,
+    tag: DevTag,
+    expected: Option<(&str, &str)>,
+    check_render_targets: bool,
 ) -> Result<Bundle, String> {
     let manifest_path = root.join("manifest.json");
     // The first thing an agent gets wrong is the shape of a bundle: say what
@@ -626,7 +798,7 @@ fn admit_snapshot(
     }
     // Only new submissions need the redraw check. An unchanged install still
     // has to pass the receipt, offline policy and original syntax checks.
-    lint_splash_source(&written, expected.is_none())?;
+    lint_splash_source(&written, check_render_targets)?;
     if expected.is_none() {
         std::fs::write(&manifest_path, &text).map_err(|e| e.to_string())?;
     }
@@ -747,7 +919,7 @@ fn unexpected_closing_brace(code: &str, line: usize) -> String {
             continue;
         }
         suspects.push(format!("line {}", i + 1));
-        if suspects.len() == 4 {
+        if suspects.len() == MAX_BATCHED_LINT_ERRORS {
             break;
         }
     }
@@ -934,10 +1106,16 @@ fn lint_deferred_restore(source: &str) -> Result<(), String> {
 /// static parent aborts the handler even if a child has an on_render.
 /// Use only the simple forms in the Studio reference, on scrubbed source.
 fn lint_render_targets(code: &str) -> Result<(), String> {
+    let mut errors = Vec::new();
+    collect_render_targets(code, &mut errors);
+    format_lint_errors(errors)
+}
+
+fn collect_render_targets(code: &str, errors: &mut Vec<String>) {
     use std::collections::{HashMap, HashSet};
 
     if !code.contains("render") {
-        return Ok(());
+        return;
     }
     let tokens = splash_tokens(code);
     let mut views = HashMap::new();
@@ -976,14 +1154,16 @@ fn lint_render_targets(code: &str) -> Result<(), String> {
         if matches!(kind, "View" | "RoundedView" | "SolidView" | "ScrollYView" | "ScrollXView" | "ScrollXYView")
             && !aliases.contains(kind) && !aliases.contains("ui") && !handlers.contains(id)
         {
-            return Err(format!(
-                "main.splash: ui.{id}.render() would stop the handler because {id} has no on_render. \
-                 Move changing children into on_render: || {{ ... }} on {id}, target the child that owns on_render, \
-                 or use set_text(...) on a named label."
-            ));
+            push_lint_error(
+                errors,
+                format!(
+                    "main.splash: ui.{id}.render() would stop the handler because {id} has no on_render. \
+                     Move changing children into on_render: || {{ ... }} on {id}, target the child that owns on_render, \
+                     or use set_text(...) on a named label."
+                ),
+            );
         }
     }
-    Ok(())
 }
 
 /// Returns true when `ident` appears as a standalone identifier not preceded
@@ -1421,7 +1601,14 @@ fn await_vm_check(
         }
         match verdict.recv_timeout(std::time::Duration::from_millis(25)) {
             Ok(Ok(())) => return Ok("passed".into()),
-            Ok(Err(CheckError::Source(detail))) => return Err(detail),
+            Ok(Err(CheckError::Source(detail))) => {
+                if detail.contains("expected Draw") && detail.contains("got object") {
+                    return Err(format!(
+                        "{detail} (Hint: use '+:' instead of ':' to override Splash draw blocks, e.g. draw_bg +: {{color: ...}} and draw_text +: {{color: ...}})"
+                    ));
+                }
+                return Err(detail);
+            }
             Ok(Err(CheckError::Unavailable(reason))) => return Ok(format!("skipped: {reason}")),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok("skipped: check_dropped".into()),
@@ -1538,11 +1725,12 @@ pub fn execute(
         let mut output = None;
         let (instance_id, action) = match call.name.as_str() {
             "studio.bundle_check" | "studio.install" => {
-                let bundle = stage(
+                let bundle = stage_with_expected_id(
                     &scope,
                     call.args["bundle_path"].as_str().unwrap_or(""),
                     owner,
                     tag.clone(),
+                    preview_id.as_deref(),
                 )?;
                 check_id(&bundle)?;
                 if cancel.load(std::sync::atomic::Ordering::Acquire) || !reply.is_open() {
@@ -1583,7 +1771,13 @@ pub fn execute(
                 let bundle = if let Some(id) = id {
                     installed(id, Some(&owner))?
                 } else {
-                    stage(&scope, path.unwrap(), owner.clone(), tag.clone())?
+                    stage_with_expected_id(
+                        &scope,
+                        path.unwrap(),
+                        owner.clone(),
+                        tag.clone(),
+                        preview_id.as_deref(),
+                    )?
                 };
                 check_id(&bundle)?;
                 // Keep the admitted bytes alive through layout. The Assistant
@@ -2725,6 +2919,46 @@ mod tests {
         lint_splash_source(source, false).unwrap();
         lint_authored_source(&source.replace("Right wrap: true", "Flow.Right { wrap: true }")).unwrap();
         assert!(lint_authored_source("Label { wrap /* misplaced */ : false }").is_err());
+    }
+
+    #[test]
+    fn lint_authored_source_batches_multiple_static_issues_in_one_call() {
+        let broken = r#"
+let ok = #x2f7d4e
+let active = true
+fn update() {
+    ui.hero.render()
+    ui.filterAll.set_text("All")
+}
+SolidView{width: Fill height: Fill flow: Down draw_bg: {color: #xffffff}
+    hero := RoundedView{width: Fill height: 120
+        Label{text: "Hero" draw_text: {color: active ? #x111111 : #x555555}}
+    }
+    View{width: Fill height: Fit flow: Down}
+        Label{text: "Title"}
+    View{width: Fill height: Fit flow: Right}
+        ButtonFlat{text: "Add" on_click: || update()}
+}
+"#;
+        let err = lint_authored_source_with_id(broken, Some("dev.studio.expected"), "dev.studio.wrong")
+            .expect_err("multiple static defects");
+        assert!(err.contains("static issues (fix all before rechecking)"), "{err}");
+        assert!(err.contains("Use the assigned Studio project ID"), "expected manifest id mismatch: {err}");
+        assert!(err.contains("main.splash:12:"), "expected first premature closure: {err}");
+        assert!(err.contains("main.splash:14:"), "expected second premature closure: {err}");
+        assert!(err.contains("'ok' is a reserved Splash keyword"), "expected reserved keyword: {err}");
+        assert!(err.contains("use '+:' (not ':') to override Splash draw blocks"), "expected draw block lint: {err}");
+        assert!(err.contains("does not support the '? :' ternary operator"), "expected ternary lint: {err}");
+        assert!(err.contains("ui.filterAll references an undeclared widget ID"), "expected undeclared ui target: {err}");
+        assert!(err.contains("ui.hero.render() would stop the handler"), "expected render target lint: {err}");
+
+        let clean = r#"
+let active = true
+SolidView{width: Fill height: Fill flow: Down draw_bg +: {color: #xffffff}
+    Label{text: "Question? Yes: ok" draw_text +: {color: if active { #x111111 } else { #x555555 }}}
+}
+"#;
+        lint_authored_source(clean).unwrap();
     }
 
     #[test]
