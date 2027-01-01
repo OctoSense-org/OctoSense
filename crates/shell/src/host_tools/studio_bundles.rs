@@ -221,10 +221,10 @@ fn lint_authored_source_with_id(
     let code = scrub_splash(source)?;
     let tokens = splash_tokens(&code);
     let mut errors = Vec::new();
-    if expected_id.is_some_and(|id| id != actual_id) {
+    if let Some(id) = expected_id.filter(|id| *id != actual_id) {
         push_lint_error(
             &mut errors,
-            "Use the assigned Studio project ID in manifest.json.".into(),
+            format!("manifest.json: Use the assigned Studio project ID \"{id}\" (found \"{actual_id}\")."),
         );
     }
     if let Err(err) = lint_deferred_restore(source) {
@@ -236,44 +236,162 @@ fn lint_authored_source_with_id(
     collect_unsupported_widgets(&tokens, &mut errors);
     collect_draw_override_syntax(&code, &mut errors);
     collect_js_ternary(&code, &mut errors);
+    collect_unsupported_methods(&code, &mut errors);
+    collect_invalid_theme_fonts(&code, &mut errors);
+    collect_js_template_strings(source, &mut errors);
     if let Err(err) = lint_has_root_widget(&tokens) {
         push_lint_error(&mut errors, err);
     }
     collect_ui_targets(&tokens, &mut errors);
     collect_render_targets(&code, &mut errors);
-    if source.contains("wrap")
-        && source.contains("Label")
-        && !tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "Label"]))
-    {
-        // A row in an empty list may never be evaluated during the initial
-        // preview. Check only direct fields of unqualified Label constructors.
-        let mut labels = Vec::new();
-        for (i, token) in tokens.iter().enumerate() {
-            match *token {
-                "{" => {
-                    let prefix = &tokens[..i];
-                    labels.push(prefix.ends_with(&["Label"]) && !prefix.ends_with(&[".", "Label"]));
-                }
-                "}" => { labels.pop(); }
-                "wrap" if labels.last() == Some(&true)
-                    && !tokens[..i].ends_with(&["."])
-                    && tokens[i + 1..].starts_with(&[":"])
-                    && !tokens[i + 1..].starts_with(&[":", "="]) =>
-                {
-                    push_lint_error(
-                        &mut errors,
-                        "main.splash: Label has no direct wrap property. Use \
-                        flow: Flow.Right { wrap: true } with width: Fill and height: Fit. \
-                        Test a populated row with a long title."
-                            .into(),
-                    );
-                    break;
-                }
-                _ => {}
-            }
+    collect_conditional_and_scroll_traps(&tokens, &mut errors);
+    collect_direct_widget_wrap(&tokens, &mut errors);
+    collect_invalid_widget_props(&tokens, &mut errors);
+    format_lint_errors(errors)
+}
+
+fn collect_direct_widget_wrap(tokens: &[&str], errors: &mut Vec<String>) {
+    use std::collections::HashSet;
+
+    const WRAP_WIDGETS: &[&str] = &[
+        "Label",
+        "View",
+        "RoundedView",
+        "SolidView",
+        "ScrollYView",
+        "ScrollXView",
+        "ScrollXYView",
+        "GestureView",
+        "Button",
+        "ButtonFlat",
+        "ButtonFlatter",
+        "TextInput",
+    ];
+    if !tokens.contains(&"wrap") {
+        return;
+    }
+    let mut shadowed = HashSet::new();
+    for w in tokens.windows(2) {
+        if matches!(w, ["let" | "fn", name] if WRAP_WIDGETS.contains(name)) {
+            shadowed.insert(w[1]);
         }
     }
-    format_lint_errors(errors)
+    let mut stack: Vec<Option<&str>> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match *token {
+            "{" => {
+                let owner = tokens[..i]
+                    .last()
+                    .copied()
+                    .filter(|name| {
+                        WRAP_WIDGETS.contains(name)
+                            && !shadowed.contains(name)
+                            && !tokens[..i.saturating_sub(1)].ends_with(&["."])
+                    });
+                stack.push(owner);
+            }
+            "}" => {
+                stack.pop();
+            }
+            "wrap"
+                if !tokens[..i].ends_with(&["."])
+                    && tokens[i + 1..].starts_with(&[":"])
+                    && !tokens[i + 1..].starts_with(&[":", "="]) =>
+            {
+                if let Some(Some(kind)) = stack.last() {
+                    push_lint_error(
+                        errors,
+                        format!(
+                            "main.splash: {kind} has no direct wrap property. Use \
+                             flow: Flow.Right {{ wrap: true }} with width: Fill and height: Fit. \
+                             Test a populated row with a long title."
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Catch common hallucinated widget properties (`id:` instead of `name :=`,
+/// `on_tap:` on ButtonFlat instead of `on_click:`, and `placeholder:` on
+/// TextInput instead of `empty_text:`).
+fn collect_invalid_widget_props(tokens: &[&str], errors: &mut Vec<String>) {
+    const WIDGETS: &[&str] = &[
+        "View",
+        "SolidView",
+        "RoundedView",
+        "ScrollYView",
+        "ScrollXView",
+        "ScrollXYView",
+        "GestureView",
+        "Label",
+        "LinkLabel",
+        "Button",
+        "ButtonFlat",
+        "ButtonFlatter",
+        "TextInput",
+        "CheckBox",
+        "Slider",
+        "Hr",
+    ];
+    let mut stack: Vec<Option<&str>> = Vec::new();
+    for (i, tok) in tokens.iter().enumerate() {
+        match *tok {
+            "{" => {
+                let owner = tokens[..i].last().copied().filter(|name| {
+                    WIDGETS.contains(name) && !tokens[..i.saturating_sub(1)].ends_with(&["."])
+                });
+                stack.push(owner);
+            }
+            "}" => {
+                stack.pop();
+            }
+            "id" if !tokens[..i].ends_with(&["."])
+                && tokens[i + 1..].starts_with(&[":"])
+                && !tokens[i + 1..].starts_with(&[":", "="]) =>
+            {
+                if let Some(Some(kind)) = stack.last() {
+                    push_lint_error(
+                        errors,
+                        format!(
+                            "main.splash: {kind} has no `id:` property in Splash; bind widget IDs as `name := {kind}{{...}}` inside the widget tree."
+                        ),
+                    );
+                }
+            }
+            "on_tap"
+                if !tokens[..i].ends_with(&["."])
+                    && tokens[i + 1..].starts_with(&[":"])
+                    && !tokens[i + 1..].starts_with(&[":", "="]) =>
+            {
+                if let Some(Some(kind @ ("Button" | "ButtonFlat" | "ButtonFlatter"))) = stack.last()
+                {
+                    push_lint_error(
+                        errors,
+                        format!(
+                            "main.splash: {kind} uses `on_click: || ...`, not `on_tap:` (`on_tap: |x, y|` is for GestureView)."
+                        ),
+                    );
+                }
+            }
+            "placeholder"
+                if !tokens[..i].ends_with(&["."])
+                    && tokens[i + 1..].starts_with(&[":"])
+                    && !tokens[i + 1..].starts_with(&[":", "="]) =>
+            {
+                if let Some(Some("TextInput")) = stack.last() {
+                    push_lint_error(
+                        errors,
+                        "main.splash: TextInput uses `empty_text: \"...\"`, not `placeholder:`."
+                            .into(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 const STUDIO_CONTAINERS: &[&str] = &[
@@ -483,6 +601,7 @@ fn collect_unsupported_widgets(tokens: &[&str], errors: &mut Vec<String>) {
     use std::collections::HashSet;
 
     const UNSUPPORTED: &[&str] = &[
+        "App",
         "Stack",
         "Divider",
         "ProgressBar",
@@ -523,6 +642,7 @@ fn collect_unsupported_widgets(tokens: &[&str], errors: &mut Vec<String>) {
             && !local_defs.contains(name)
         {
             let hint = match name {
+                "App" => "Use SolidView{width: Fill height: Fill ...} as the single root widget.",
                 "Divider" => "Use Hr{height: 1 width: Fill}.",
                 "ProgressBar" => "Use Slider{value: 0.5 is_read_only: true} or a nested RoundedView bar.",
                 "TabBar" => "Use a View{flow: Right} of styled ButtonFlat widgets.",
@@ -614,6 +734,183 @@ fn collect_js_ternary(code: &str, errors: &mut Vec<String>) {
     }
 }
 
+/// Reject common JS/Rust/Python array and string methods that do not exist in
+/// Splash (e.g. `.sort()`, `.insert()`, `.lower()`, `.contains()`), which
+/// otherwise pass static eval and blank `on_render` / `load()` at runtime.
+fn collect_unsupported_methods(code: &str, errors: &mut Vec<String>) {
+    const UNSUPPORTED_ARRAY_METHODS: &[&str] = &[
+        "sort", "insert", "filter", "map", "slice", "join", "includes", "indexOf", "splice",
+        "reverse",
+    ];
+    const UNSUPPORTED_STRING_METHODS: &[&str] = &[
+        "to_lowercase",
+        "to_lower",
+        "toLowerCase",
+        "lower",
+        "to_uppercase",
+        "to_upper",
+        "toUpperCase",
+        "upper",
+        "contains",
+        "starts_with",
+        "ends_with",
+    ];
+    let mut array_hits = Vec::new();
+    let mut string_hits = Vec::new();
+    for (idx, line) in code.lines().enumerate() {
+        let line_tokens = splash_tokens(line);
+        for (i, w) in line_tokens.windows(3).enumerate() {
+            let [".", method, "("] = w else { continue };
+            if i > 0 && matches!(line_tokens[i - 1], "fs" | "host" | "ui") {
+                continue;
+            }
+            if UNSUPPORTED_ARRAY_METHODS.contains(&method) {
+                let entry = format!(".{method}() (line {})", idx + 1);
+                if !array_hits.contains(&entry) {
+                    array_hits.push(entry);
+                }
+            } else if UNSUPPORTED_STRING_METHODS.contains(&method) {
+                let entry = format!(".{method}() (line {})", idx + 1);
+                if !string_hits.contains(&entry) {
+                    string_hits.push(entry);
+                }
+            }
+        }
+    }
+    if !array_hits.is_empty() {
+        let sample = array_hits.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+        push_lint_error(
+            errors,
+            format!(
+                "main.splash: unsupported Splash array method(s): {sample}. Splash arrays only support push, pop, clear, len, remove(i), retain(fn); use a for-loop (e.g. swap loop for sorting)."
+            ),
+        );
+    }
+    if !string_hits.is_empty() {
+        let sample = string_hits.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+        push_lint_error(
+            errors,
+            format!(
+                "main.splash: unsupported Splash string method(s): {sample}. Splash strings have no case-conversion or .contains(); use s.search(pat) >= 0 or regex(pat, \"i\").test(s)."
+            ),
+        );
+    }
+}
+
+/// Reject nonexistent `theme.font*` names (e.g. `theme.font{...}` or
+/// `theme.font_med{...}`), guiding directly to `theme.font_regular` / `theme.font_bold`.
+fn collect_invalid_theme_fonts(code: &str, errors: &mut Vec<String>) {
+    const INVALID_FONTS: &[&str] = &[
+        "font",
+        "font_med",
+        "font_medium",
+        "font_semibold",
+        "font_light",
+        "font_thin",
+        "font_black",
+    ];
+    let mut hits = Vec::new();
+    for (idx, line) in code.lines().enumerate() {
+        let line_tokens = splash_tokens(line);
+        for w in line_tokens.windows(4) {
+            if let ["theme", ".", name, "{"] = w {
+                if INVALID_FONTS.contains(&name) {
+                    let entry = format!("theme.{name} (line {})", idx + 1);
+                    if !hits.contains(&entry) {
+                        hits.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    if !hits.is_empty() {
+        let sample = hits.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+        push_lint_error(
+            errors,
+            format!(
+                "main.splash: invalid font style {sample}; use theme.font_regular{{font_size: ...}} or theme.font_bold{{font_size: ...}}."
+            ),
+        );
+    }
+}
+
+/// Catch JavaScript `${expr}` interpolation inside Splash double-quoted string
+/// literals, which otherwise renders literal `${...}` text on screen.
+fn collect_js_template_strings(source: &str, errors: &mut Vec<String>) {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    let mut line = 1usize;
+    let mut hits = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'"' {
+            let start_line = line;
+            i += 1;
+            let mut saw_dollar_brace = false;
+            let mut found = false;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'\n' {
+                        line += 1;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if c == b'\n' {
+                    line += 1;
+                } else if c == b'"' {
+                    i += 1;
+                    break;
+                } else if c == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                    saw_dollar_brace = true;
+                } else if c == b'}' && saw_dollar_brace {
+                    found = true;
+                }
+                i += 1;
+            }
+            if found {
+                let entry = start_line.to_string();
+                if !hits.contains(&entry) {
+                    hits.push(entry);
+                }
+            }
+            continue;
+        }
+        if b == b'\n' {
+            line += 1;
+        }
+        i += 1;
+    }
+    if !hits.is_empty() {
+        let sample = hits.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        push_lint_error(
+            errors,
+            format!(
+                "main.splash: Splash strings do not interpolate '${{...}}' (line(s) {sample}); use string concatenation like \"\" + count + \" items\"."
+            ),
+        );
+    }
+}
+
 /// Reject scripts that contain only declarations and no root widget constructor.
 fn lint_has_root_widget(tokens: &[&str]) -> Result<(), String> {
     let has_widget = tokens.windows(2).any(|w| {
@@ -639,10 +936,27 @@ fn collect_ui_targets(tokens: &[&str], errors: &mut Vec<String>) {
         return;
     }
     let mut declared = BTreeSet::new();
+    let mut bad_ui_decls = BTreeSet::new();
     declared.insert("root");
     for i in 0..tokens.len() {
+        if let ["ui", ".", id, ":", "=", ..] = &tokens[i..] {
+            if (i == 0 || tokens[i - 1] != ".")
+                && id.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            {
+                bad_ui_decls.insert(*id);
+                push_lint_error(
+                    errors,
+                    format!(
+                        "main.splash: declare widget IDs as `{id} := Widget{{...}}`, not `ui.{id} := ...`."
+                    ),
+                );
+                continue;
+            }
+        }
         if let [id, ":", "=", ..] = &tokens[i..] {
-            if id.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+            if (i < 2 || !matches!(&tokens[i - 2..i], ["ui", "."]))
+                && id.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            {
                 declared.insert(*id);
             }
         }
@@ -652,7 +966,7 @@ fn collect_ui_targets(tokens: &[&str], errors: &mut Vec<String>) {
             if i > 0 && tokens[i - 1] == "." {
                 continue;
             }
-            if !declared.contains(id) {
+            if !declared.contains(id) && !bad_ui_decls.contains(id) {
                 let known: Vec<&str> = declared.iter().copied().filter(|k| *k != "root").take(12).collect();
                 let list = if known.is_empty() {
                     "none declared yet".to_string()
@@ -662,9 +976,360 @@ fn collect_ui_targets(tokens: &[&str], errors: &mut Vec<String>) {
                 push_lint_error(
                     errors,
                     format!(
-                        "main.splash: ui.{id} references an undeclared widget ID (declared IDs: {list}). Declare `{id} := ...` or fix the ID spelling."
+                        "main.splash: ui.{id} references an undeclared widget ID (declared IDs: {list}). Declare `{id} := Widget{{...}}` inside the root widget tree (not at top level and not via `id:`) or fix the ID spelling."
                     ),
                 );
+            }
+        }
+    }
+}
+
+/// Catch three complex-app runtime/layout traps before preview open:
+/// 1. `ScrollYView{height: Fill}` inside a `height: Fit` ancestor (collapses to 0px).
+/// 2. Mutated-state `if` branches directly inside a static widget outside `on_render`
+///    (only evaluates once at startup; switching tabs never redraws).
+/// 3. `ui.<id>.render()` targeting a widget declared inside an `if`/`elif`/`else` branch
+///    (crashes with `widget '<id>' not found in tree` whenever that branch is inactive).
+fn collect_conditional_and_scroll_traps(tokens: &[&str], errors: &mut Vec<String>) {
+    use std::collections::HashSet;
+
+    const WIDGETS: &[&str] = &[
+        "View",
+        "SolidView",
+        "RoundedView",
+        "ScrollYView",
+        "ScrollXView",
+        "ScrollXYView",
+        "GestureView",
+        "Label",
+        "LinkLabel",
+        "Button",
+        "ButtonFlat",
+        "ButtonFlatter",
+        "TextInput",
+        "CheckBox",
+        "Slider",
+        "Hr",
+    ];
+    let shadowed_ui = tokens.windows(2).any(|w| matches!(w, ["let" | "fn", "ui"]));
+
+    // Collect top-level `let` bindings that are mutated somewhere in the script.
+    let mut top_lets = HashSet::new();
+    let mut depth = 0i32;
+    for i in 0..tokens.len() {
+        match tokens[i] {
+            "{" => depth += 1,
+            "}" => depth = (depth - 1).max(0),
+            "let" if depth == 0 => {
+                if let Some(name) = tokens.get(i + 1) {
+                    top_lets.insert(*name);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut mutated_lets = HashSet::new();
+    for i in 0..tokens.len() {
+        let name = tokens[i];
+        if !top_lets.contains(name) {
+            continue;
+        }
+        let prev = i.checked_sub(1).map(|k| tokens[k]);
+        if matches!(prev, Some("let" | "." | ":" | "=" | "!" | "<" | ">")) {
+            continue;
+        }
+        let assigned = match &tokens[i + 1..] {
+            ["=", next, ..] if *next != "=" => true,
+            ["+" | "-" | "*" | "/", "=", ..] => true,
+            _ => false,
+        };
+        if assigned {
+            mutated_lets.insert(name);
+        }
+    }
+
+    enum Frame<'a> {
+        Widget {
+            kind: &'a str,
+            height_fit: bool,
+            has_fill_scroll_child: bool,
+        },
+        OnRender,
+        FnOrClosure,
+        Conditional {
+            is_stmt: bool,
+            outside_render: bool,
+            cond_mutated_var: Option<&'a str>,
+            has_widget_child: bool,
+        },
+        Other,
+    }
+
+    let is_on_render_open = |brace_idx: usize| -> bool {
+        if brace_idx < 4 || tokens[brace_idx - 1] != "|" {
+            return false;
+        }
+        let mut k = brace_idx - 2;
+        while k > 0 && tokens[k] != "|" && !matches!(tokens[k], "{" | "}" | ";") {
+            k -= 1;
+        }
+        tokens[k] == "|" && k >= 2 && tokens[k - 1] == ":" && tokens[k - 2] == "on_render"
+    };
+
+    let is_fn_or_closure_open = |brace_idx: usize| -> bool {
+        if brace_idx == 0 {
+            return false;
+        }
+        if tokens[brace_idx - 1] == "|" {
+            return true;
+        }
+        if tokens[brace_idx - 1] == ")" {
+            let mut paren = 1i32;
+            let mut k = brace_idx - 1;
+            while k > 0 && paren > 0 {
+                k -= 1;
+                match tokens[k] {
+                    ")" => paren += 1,
+                    "(" => paren -= 1,
+                    _ => {}
+                }
+            }
+            if paren == 0 {
+                if k >= 1 && tokens[k - 1] == "fn" {
+                    return true;
+                }
+                if k >= 2 && tokens[k - 2] == "fn" {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    let find_conditional_kw = |brace_idx: usize| -> Option<usize> {
+        let mut paren = 0i32;
+        let mut bracket = 0i32;
+        let mut k = brace_idx;
+        while k > 0 {
+            k -= 1;
+            match tokens[k] {
+                ")" => paren += 1,
+                "(" => {
+                    if paren == 0 {
+                        return None;
+                    }
+                    paren -= 1;
+                }
+                "]" => bracket += 1,
+                "[" => {
+                    if bracket == 0 {
+                        return None;
+                    }
+                    bracket -= 1;
+                }
+                "{" | "}" | ";" if paren == 0 && bracket == 0 => return None,
+                "if" | "elif" if paren == 0 && bracket == 0 => return Some(k),
+                "for" | "while" | "fn" | "match" if paren == 0 && bracket == 0 => return None,
+                _ => {}
+            }
+        }
+        None
+    };
+
+    let mut frames: Vec<Frame<'_>> = Vec::new();
+    let mut conditional_widget_ids = HashSet::new();
+    let mut last_cond_stmt = false;
+    let mut last_cond_outside_render = false;
+
+    for i in 0..tokens.len() {
+        match tokens[i] {
+            "{" => {
+                let in_render_or_fn = frames
+                    .iter()
+                    .any(|f| matches!(f, Frame::OnRender | Frame::FnOrClosure));
+                let in_widget = frames.iter().any(|f| matches!(f, Frame::Widget { .. }));
+                if is_on_render_open(i) {
+                    frames.push(Frame::OnRender);
+                } else if is_fn_or_closure_open(i) {
+                    frames.push(Frame::FnOrClosure);
+                } else if i > 0 && tokens[i - 1] == "else" {
+                    frames.push(Frame::Conditional {
+                        is_stmt: last_cond_stmt,
+                        outside_render: last_cond_outside_render,
+                        cond_mutated_var: None,
+                        has_widget_child: false,
+                    });
+                } else if let Some(kw_idx) = find_conditional_kw(i) {
+                    let prev = kw_idx.checked_sub(1).map(|k| tokens[k]);
+                    let (is_stmt, outside_render) = if prev == Some("else") {
+                        (last_cond_stmt, last_cond_outside_render)
+                    } else {
+                        let stmt = !matches!(
+                            prev,
+                            Some(
+                                ":" | "="
+                                    | "+"
+                                    | "-"
+                                    | "*"
+                                    | "/"
+                                    | "%"
+                                    | ","
+                                    | "("
+                                    | "["
+                                    | "return"
+                                    | "?"
+                                    | "&"
+                                    | "|"
+                                    | "!"
+                            )
+                        );
+                        (stmt, stmt && !in_render_or_fn && in_widget)
+                    };
+                    let cond_mutated_var = if outside_render {
+                        (kw_idx + 1..i).find_map(|k| {
+                            let tok = tokens[k];
+                            (mutated_lets.contains(tok)
+                                && (k == 0 || tokens[k - 1] != "."))
+                            .then_some(tok)
+                        })
+                    } else {
+                        None
+                    };
+                    frames.push(Frame::Conditional {
+                        is_stmt,
+                        outside_render,
+                        cond_mutated_var,
+                        has_widget_child: false,
+                    });
+                } else if i > 0
+                    && WIDGETS.contains(&tokens[i - 1])
+                    && (i < 2 || tokens[i - 2] != ".")
+                {
+                    let kind = tokens[i - 1];
+                    for f in frames.iter_mut().rev() {
+                        match f {
+                            Frame::Conditional {
+                                has_widget_child, ..
+                            } => {
+                                *has_widget_child = true;
+                                break;
+                            }
+                            Frame::OnRender | Frame::FnOrClosure => break,
+                            _ => {}
+                        }
+                    }
+                    if let [.., id, ":", "=", _] = &tokens[..i] {
+                        let is_ui_prefixed =
+                            i >= 5 && matches!(&tokens[i - 5..i - 3], ["ui", "."]);
+                        if !is_ui_prefixed
+                            && frames
+                                .iter()
+                                .any(|f| matches!(f, Frame::Conditional { is_stmt: true, .. }))
+                        {
+                            conditional_widget_ids.insert(*id);
+                        }
+                    }
+                    frames.push(Frame::Widget {
+                        kind,
+                        height_fit: false,
+                        has_fill_scroll_child: false,
+                    });
+                } else {
+                    frames.push(Frame::Other);
+                }
+            }
+            "}" => {
+                if let Some(frame) = frames.pop() {
+                    match frame {
+                        Frame::Widget {
+                            kind,
+                            height_fit: true,
+                            has_fill_scroll_child: true,
+                        } => {
+                            push_lint_error(
+                                errors,
+                                format!(
+                                    "main.splash: ScrollYView with height: Fill is inside a {kind} with height: Fit, which collapses the scroll list to 0 height. Change the enclosing {kind} to height: Fill (or use one outer `body := ScrollYView{{width: Fill height: Fill on_render: || {{ ... }}}}`)."
+                                ),
+                            );
+                            last_cond_stmt = false;
+                            last_cond_outside_render = false;
+                        }
+                        Frame::Conditional {
+                            is_stmt,
+                            outside_render,
+                            cond_mutated_var,
+                            has_widget_child,
+                        } => {
+                            if outside_render && has_widget_child {
+                                if let Some(var) = cond_mutated_var {
+                                    push_lint_error(
+                                        errors,
+                                        format!(
+                                            "main.splash: `if {var} ...` directly inside a static widget only runs once at startup and will never update when `{var}` changes. Move the conditional pages inside an `on_render: || {{ ... }}` container (e.g. `body := ScrollYView{{width: Fill height: Fill flow: Down on_render: || {{ ... }}}}`) and call `ui.body.render()` after changing `{var}`."
+                                        ),
+                                    );
+                                }
+                            }
+                            last_cond_stmt = is_stmt;
+                            last_cond_outside_render = outside_render;
+                        }
+                        _ => {
+                            last_cond_stmt = false;
+                            last_cond_outside_render = false;
+                        }
+                    }
+                }
+            }
+            "height" if (i == 0 || tokens[i - 1] != ".") => {
+                if let ["height", ":", "Fit", ..] = &tokens[i..] {
+                    if let Some(Frame::Widget { height_fit, .. }) = frames.last_mut() {
+                        *height_fit = true;
+                    }
+                } else if let ["height", ":", "Fill", ..] = &tokens[i..] {
+                    let is_scroll = matches!(
+                        frames.last(),
+                        Some(Frame::Widget {
+                            kind: "ScrollYView" | "ScrollXYView",
+                            ..
+                        })
+                    );
+                    if is_scroll {
+                        let parent_end = frames.len().saturating_sub(1);
+                        for ancestor in frames[..parent_end].iter_mut().rev() {
+                            match ancestor {
+                                Frame::FnOrClosure => break,
+                                Frame::Widget {
+                                    kind: "ScrollYView" | "ScrollXYView",
+                                    ..
+                                } => break,
+                                Frame::Widget {
+                                    has_fill_scroll_child,
+                                    ..
+                                } => {
+                                    *has_fill_scroll_child = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !shadowed_ui && !conditional_widget_ids.is_empty() {
+        for i in 0..tokens.len() {
+            if let ["ui", ".", id, ".", "render", "(", ")", ..] = &tokens[i..] {
+                if (i == 0 || tokens[i - 1] != ".") && conditional_widget_ids.contains(id) {
+                    push_lint_error(
+                        errors,
+                        format!(
+                            "main.splash: ui.{id}.render() fails with 'widget not found' whenever its if/else branch is inactive. Put conditional screens inside one always-present `body := ScrollYView{{width: Fill height: Fill on_render: || {{ ... }}}}` and call `ui.body.render()` instead."
+                        ),
+                    );
+                }
             }
         }
     }
@@ -723,7 +1388,7 @@ fn admit_snapshot_inner(
     if text.len() > 64 * 1024 {
         return Err("manifest exceeds 64 KiB".into());
     }
-    let mut raw: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut raw: Value = serde_json::from_str(&text).map_err(|e| format!("manifest.json: {e}"))?;
     if raw
         .pointer("/integrity/signature")
         .is_some_and(|s| !s.is_null())
@@ -822,9 +1487,8 @@ fn scrub_splash(source: &str) -> Result<String, String> {
     let mut code = String::with_capacity(source.len());
     let bytes = source.as_bytes();
     let mut i = 0;
-    let mut depth: i32 = 0;
+    let mut open_lines: Vec<usize> = Vec::new();
     let mut line: usize = 1;
-    let mut open_line: usize = 1;
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
@@ -884,22 +1548,26 @@ fn scrub_splash(source: &str) -> Result<String, String> {
         if b == b'\n' {
             line += 1;
         } else if b == b'{' {
-            if depth == 0 {
-                open_line = line;
-            }
-            depth += 1;
+            open_lines.push(line);
         } else if b == b'}' {
-            depth -= 1;
-            if depth < 0 {
+            if open_lines.pop().is_none() {
                 return Err(unexpected_closing_brace(&code, line));
             }
         }
         code.push(b as char);
         i += 1;
     }
-    if depth != 0 {
+    if !open_lines.is_empty() {
+        let missing = open_lines.len();
+        let sites: Vec<String> = open_lines
+            .iter()
+            .rev()
+            .take(4)
+            .map(|l| format!("line {l}"))
+            .collect();
         return Err(format!(
-            "main.splash: unclosed '{{' (missing {depth} closing '}}', started near line {open_line})"
+            "main.splash: unclosed '{{' (missing {missing} closing '}}', innermost unclosed '{{' at {})",
+            sites.join(", ")
         ));
     }
 
@@ -2962,6 +3630,44 @@ SolidView{width: Fill height: Fill flow: Down draw_bg +: {color: #xffffff}
     }
 
     #[test]
+    fn lint_authored_source_catches_unsupported_methods_fonts_widget_wrap_and_js_interpolation() {
+        let broken = r#"
+fn search(items, q) {
+    items.sort(|a, b| a - b)
+    let low = q.to_lowercase()
+    if items[0].contains(low) { items.insert(0, low) }
+}
+SolidView{width: Fill height: Fill flow: Down
+    View{width: Fill height: Fit flow: Right wrap: true
+        Label{text: "${items.len()} places" draw_text +: {color: #x0f172a text_style: theme.font_med{font_size: 16}}}
+    }
+}
+"#;
+        let err = lint_authored_source(broken).expect_err("complex-app Splash traps");
+        assert!(err.contains("unsupported Splash array method(s)"), "{err}");
+        assert!(err.contains(".sort()"), "{err}");
+        assert!(err.contains(".insert()"), "{err}");
+        assert!(err.contains("unsupported Splash string method(s)"), "{err}");
+        assert!(err.contains(".to_lowercase()"), "{err}");
+        assert!(err.contains(".contains()"), "{err}");
+        assert!(err.contains("invalid font style theme.font_med"), "{err}");
+        assert!(err.contains("Splash strings do not interpolate '${...}'"), "{err}");
+        assert!(err.contains("View has no direct wrap property"), "{err}");
+
+        let fixed = r#"
+fn matches_q(hay, q) {
+    try { regex(q, "i").test(hay) } catch { hay.search(q) >= 0 }
+}
+SolidView{width: Fill height: Fill flow: Down
+    View{width: Fill height: Fit flow: Flow.Right { wrap: true }
+        Label{text: "" + 6 + " places" draw_text +: {color: #x0f172a text_style: theme.font_bold{font_size: 16}}}
+    }
+}
+"#;
+        lint_authored_source(fixed).unwrap();
+    }
+
+    #[test]
     fn authored_label_wrap_ignores_unrelated_fields_and_shadowed_names() {
         for source in [
             r#"Label{text: "Label{wrap: true}" /* wrap: false */}"#,
@@ -3312,6 +4018,92 @@ View{
     ButtonFlat{text: "Go" on_click: || refresh()}
 }"#;
         lint_authored_source(valid_ui).unwrap();
+
+        let ui_prefixed_decl = r#"
+fn refresh(){ ui.review_box.render() }
+SolidView{width: Fill height: Fill
+    ui.review_box := View{width: Fill height: Fit on_render: || { Label{text: "ok"} }}
+}"#;
+        let err = lint_authored_source(ui_prefixed_decl).unwrap_err();
+        assert!(err.contains("review_box := Widget") && err.contains("ui.review_box :="), "{err}");
+    }
+
+    #[test]
+    fn authored_lints_catch_scroll_inside_fit_static_branch_and_conditional_render() {
+        let scroll_in_fit = r#"
+SolidView{width: Fill height: Fill flow: Down
+    View{width: Fill height: Fit flow: Down
+        list := ScrollYView{width: Fill height: Fill on_render: || { Label{text: "row"} }}
+    }
+}"#;
+        let err = lint_authored_source(scroll_in_fit).unwrap_err();
+        assert!(err.contains("ScrollYView with height: Fill") && err.contains("height: Fit"), "{err}");
+
+        let static_tab_switch = r#"
+let tab = "discover"
+fn set_tab(t){ tab = t }
+SolidView{width: Fill height: Fill flow: Down
+    ButtonFlat{text: "Saved" on_click: || set_tab("saved")}
+    if tab == "discover" {
+        View{width: Fill height: Fill Label{text: "Discover"}}
+    } else {
+        detail := View{width: Fill height: Fill on_render: || { Label{text: "Detail"} }}
+    }
+}"#;
+        let err = lint_authored_source(static_tab_switch).unwrap_err();
+        assert!(err.contains("if tab") && err.contains("on_render"), "{err}");
+
+        let conditional_render_target = r#"
+let tab = "discover"
+fn refresh(){ ui.detail.render() }
+SolidView{width: Fill height: Fill flow: Down
+    body := ScrollYView{width: Fill height: Fill flow: Down on_render: || {
+        if tab == "detail" {
+            detail := View{width: Fill height: Fit on_render: || { Label{text: "Detail"} }}
+        } else {
+            Label{text: "Discover"}
+        }
+    }}
+}"#;
+        let err = lint_authored_source(conditional_render_target).unwrap_err();
+        assert!(err.contains("ui.detail.render()") && err.contains("ui.body.render()"), "{err}");
+
+        // Valid multi-screen pattern: header + single body ScrollYView with on_render and property `if`.
+        let valid_multi_screen = r#"
+let tab = "discover"
+let ui_apple = false
+fn set_tab(t){ tab = t; ui.header.render(); ui.body.render() }
+SolidView{width: Fill height: Fill flow: Down
+    header := View{width: Fill height: Fit flow: Right on_render: || {
+        ButtonFlat{text: if tab == "discover" { "Discover *" } else { "Discover" } on_click: || set_tab("discover")}
+    }}
+    body := ScrollYView{width: Fill height: Fill flow: Down on_render: || {
+        if tab == "discover" {
+            Label{text: "Discover"}
+        } elif tab == "saved" {
+            Label{text: "Saved"}
+        } else {
+            Label{text: "Detail"}
+        }
+    }}
+}"#;
+        lint_authored_source(valid_multi_screen).unwrap();
+
+        let bad_props = r#"
+let item = {id: 1 name: "Ramen"}
+App{width: Fill height: Fill
+    TextInput{id: search_in placeholder: "Search"}
+    ButtonFlat{text: "Go" on_tap: || {}}
+}"#;
+        let err = lint_authored_source(bad_props).unwrap_err();
+        assert!(err.contains("'App' is not a supported Splash widget"), "{err}");
+        assert!(err.contains("has no `id:` property"), "{err}");
+        assert!(err.contains("empty_text"), "{err}");
+        assert!(err.contains("on_click"), "{err}");
+
+        let nested_unclosed = "SolidView{\n    View{\n        Label{text: \"hi\"}\n";
+        let err = lint_authored_source(nested_unclosed).unwrap_err();
+        assert!(err.contains("unclosed '{'") && err.contains("line 2") && err.contains("line 1"), "{err}");
     }
 }
 
