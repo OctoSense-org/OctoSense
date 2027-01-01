@@ -121,6 +121,41 @@ mod ready {
         assert!(has_generated(&p));
     }
 
+    #[test]
+    fn interactive_input_check_notice_clears_only_for_the_tested_proposal() {
+        let tmp = Fixture::new();
+        let root = &tmp.0;
+        let mut p = project(root);
+        let mut route = begin(root, &mut p).unwrap();
+        let turn = route.turn.clone();
+        let folder = route.folder.clone();
+        let src = ready(root, &p, "First");
+        route.capture(root, &turn, &folder, &p.app_id, &src, || Ok(())).unwrap();
+        route.bind_instance("one");
+
+        // Fresh proposal starts untested and surfaces the review notice.
+        assert_eq!(route.input_tested(&turn, "one"), Some(false));
+        assert!(review_input_notice(&p).is_some());
+
+        // Wrong turn or wrong instance cannot mark this proposal tested.
+        route.record_input_tested("other-turn", "one");
+        route.record_input_tested(&turn, "other-instance");
+        assert_eq!(route.input_tested(&turn, "one"), Some(false));
+        assert!(review_input_notice(&p).is_some());
+
+        // Valid studio.input on the live instance clears the notice.
+        route.record_input_tested(&turn, "one");
+        assert_eq!(route.input_tested(&turn, "one"), Some(true));
+        assert!(review_input_notice(&p).is_none());
+
+        // A new revision (different bundle bytes) resets input_tested.
+        let next = ready(root, &p, "Second");
+        route.capture(root, &turn, &folder, &p.app_id, &next, || Ok(())).unwrap();
+        route.bind_instance("two");
+        assert_eq!(route.input_tested(&turn, "two"), Some(false));
+        assert!(review_input_notice(&p).is_some());
+    }
+
     /// A project whose source Studio generated, as its view holds it.
     fn generated_project(root: &Path) -> StudioProject {
         let mut p = project(root);

@@ -1167,7 +1167,7 @@ impl StudioAppView {
         };
         let insets = cx.display_context.safe_area_insets;
         let phone_portrait = screen.size.y > 700.0 && screen.size.x < 600.0;
-        let keyboard_open = insets.bottom > 120.0;
+        let keyboard_open = insets.bottom > 120.0 || (self.editing_idea && screen.size.x < 600.0);
         let safe_top = insets.top.max(if phone_portrait { 36.0 } else { 10.0 }) + 2.0;
         let safe_bottom = insets.bottom.max(if phone_portrait { 18.0 } else { 8.0 }) + dev_banner_h + 6.0;
         let pad = 16.0;
@@ -1282,7 +1282,8 @@ impl StudioAppView {
                     return;
                 };
                 let dock_h = match project.stage {
-                    ProjectStage::Idea => 68.0,
+                    ProjectStage::Idea if !keyboard_open => 68.0,
+                    ProjectStage::Idea => 12.0,
                     ProjectStage::Develop => 74.0,
                     ProjectStage::Publish | ProjectStage::Live => 12.0,
                 };
@@ -2469,6 +2470,13 @@ impl StudioAppView {
         if let BuildSurface::Review(token) = &surface {
             self.d.label(cx, rect(x, y, w, 24.0), true, 17.0, ink, HAlign::Left, "Generated preview ready");
             if let Some(message) = store::review_contrast(project) {
+                let row = rect(x, y + 30.0, w, 34.0);
+                self.d.rounded(cx, row, 10.0, rgb(0xFF, 0xF7, 0xED));
+                self.d.label_elided(cx, rect(x + 10.0, row.pos.y, w - 20.0, row.size.y),
+                    true, 13.0, rgb(0x9A, 0x34, 0x12), HAlign::Left, message);
+                y += 42.0;
+            }
+            if let Some(message) = store::review_input_notice(project) {
                 let row = rect(x, y + 30.0, w, 34.0);
                 self.d.rounded(cx, row, 10.0, rgb(0xFF, 0xF7, 0xED));
                 self.d.label_elided(cx, rect(x + 10.0, row.pos.y, w - 20.0, row.size.y),
@@ -5084,6 +5092,9 @@ impl StudioAppView {
                 }
                 if let Some(p) = self.current_project_mut() {
                     p.style = style;
+                    if p.template_id.is_none() && !store::has_generated(p) {
+                        p.subtitle = format!("{} · Built in Studio", style.title());
+                    }
                     p.updated_at = store::now_secs();
                     store::write_project_files_async(p.clone());
                 }
@@ -6270,6 +6281,21 @@ mod tests {
         assert!(view.editing_idea);
         view.execute_action(&mut cx, HitAction::FocusIdeaInput);
         assert!(cx.hosted_ime_state().visible, "a fresh tap should reopen the keyboard");
+    }
+
+    #[test]
+    fn selecting_style_updates_draft_subtitle() {
+        let mut cx = Cx::new(Box::new(|_, _| {}));
+        let widget = studio_widget(&mut cx);
+        let mut view = widget.borrow_mut::<StudioAppView>().unwrap();
+        let project = store::build_from_idea("Build an offline Reading Log called PageMark", StylePreset::LiquidOrb);
+        assert_eq!(project.subtitle, "Liquid Glass · Built in Studio");
+        view.screen = Screen::Workspace { project_id: project.id.clone() };
+        view.projects.push(project);
+        view.execute_action(&mut cx, HitAction::SelectStyle(StylePreset::SunsetTide));
+        let updated = view.current_project().unwrap();
+        assert_eq!(updated.style, StylePreset::SunsetTide);
+        assert_eq!(updated.subtitle, "Warm Atelier · Built in Studio");
     }
 
     #[test]
