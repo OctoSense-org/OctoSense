@@ -192,10 +192,12 @@ pub fn declaration(app: &str) -> Value {
 
 fn workspace(call: &HostToolCall) -> Result<PathBuf, String> {
     if call.caller_kind == CallerKind::System {
+        let valid_session = call.session_id == crate::system_chat::session::SYSTEM_SESSION
+            || crate::system_chat::session::is_studio_session(&call.session_id);
         if call.calling_app != SYSTEM
             || call.peer.is_some()
             || call.context_id.is_some()
-            || call.session_id != crate::system_chat::session::SYSTEM_SESSION
+            || !valid_session
         {
             return Err("not the shell's system conversation".into());
         }

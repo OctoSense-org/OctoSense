@@ -1015,7 +1015,7 @@ impl App {
                     }
                 }
                 studio_app::store::ShellAction::OpenAssistant => {
-                    system_chat::open();
+                    system_chat::open_studio();
                     self.focus_system_chat(cx);
                     self.system_chat_changed(cx);
                 }

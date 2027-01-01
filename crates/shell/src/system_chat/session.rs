@@ -37,13 +37,47 @@
 use super::model::{ChatModel, ContextRecovery, Effect, Phase};
 use crate::ai_host::app_peers::host_tools::{self, HostToolCall, ToolOutcome, ToolReply};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The system agent's conversation (octosense-kernel `SYSTEM_SESSION`).
 pub const SYSTEM_SESSION: &str = "_main:api:octosense#system";
+pub const STUDIO_SESSION_PREFIX: &str = "_main:api:octosense#studio-";
 pub const SYSTEM_PROFILE: &str = "_main";
+
+/// Deterministic isolated OUP session ID for one App Studio project (`app_id`).
+/// Keeps Studio builds free of unrelated chat/project history and avoids
+/// polluting the user's primary `_main:api:octosense#system` conversation.
+pub fn studio_session_id(app_id: &str) -> String {
+    let hex = format!("{:x}", Sha256::digest(app_id.as_bytes()));
+    format!("{STUDIO_SESSION_PREFIX}{}", &hex[..16])
+}
+
+/// Whether `session_id` is a shell-managed isolated Studio project session.
+pub fn is_studio_session(session_id: &str) -> bool {
+    session_id
+        .strip_prefix(STUDIO_SESSION_PREFIX)
+        .is_some_and(|suffix| {
+            suffix.len() == 16 && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// Narrow kernel tool set for isolated Studio preview sessions: workspace file
+/// operations + `view_image` only (matching `octosense_kernel::SYSTEM_AGENT_TOOLS`
+/// file/image names, avoiding ~20 unrelated peer/memory/web tools).
+const STUDIO_KERNEL_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "diff_edit",
+    "apply_patch",
+    "list_dir",
+    "glob",
+    "grep",
+    "view_image",
+];
 
 /// How a link ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +205,7 @@ enum PreviewReply {
 }
 
 struct HostResult {
+    session_id: String,
     preview: Option<PreviewReply>,
     fields: Value,
 }
@@ -178,8 +213,11 @@ struct HostResult {
 /// What the UI asks of the driver.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Connect (the pane opened).
+    /// Connect (the pane opened from Home / menu: show the main system chat).
     Open,
+    /// Connect and show the most recent Studio project's isolated session
+    /// (opened from Studio's "Assistant ›" button).
+    OpenStudio,
     /// Let the connection go when nothing runs (the pane closed).
     Close,
     Send(String),
@@ -216,28 +254,36 @@ const STUDIO_AUTO_COMPACT_EVERY: u32 = 6;
 /// that changes nothing, so its retry is still the project's first turn.
 #[derive(Clone, Debug)]
 struct StudioTurn {
-    app_id: String,
-    /// This turn asked for the context to be compacted before it.
+    session_id: String,
+    /// This turn asked for the project session to be compacted before it.
     compacts: bool,
+}
+
+struct WaitingTurn {
+    turn: String,
+    session_id: String,
+    params: Value,
+    studio: Option<StudioTurn>,
 }
 
 #[derive(Clone, Debug)]
 enum Pending {
     Open,
-    History { fallback: bool },
+    OpenStudio { session_id: String },
+    History { session_id: String, fallback: bool },
     Turn { turn: String, studio: Option<StudioTurn> },
-    CompactContext { turn: String },
-    StudioAutoCompact,
+    CompactContext { turn: String, session_id: String },
+    StudioAutoCompact { session_id: String },
     NewConversation,
-    Register { tools: ToolSet },
+    Register { session_id: String, tools: ToolSet },
     Other(&'static str),
 }
 
 /// A successful RPC can still report an unsafe boundary, a rejected
 /// compaction, or a summary no shorter than the input.
-fn compaction_result(result: &Value) -> ContextRecovery {
+fn compaction_result(result: &Value, expected_session: &str) -> ContextRecovery {
     use ContextRecovery::{Failed, Reduced, Unchanged};
-    if result["session_id"] != SYSTEM_SESSION { return Failed; }
+    if result["session_id"] != expected_session { return Failed; }
     if result["compacted"] == false { return Unchanged; }
     if result["compacted"] != true || result["status"] != "installed" { return Failed; }
     match (result["token_estimate_before"].as_u64(), result["token_estimate_after"].as_u64()) {
@@ -264,25 +310,37 @@ pub struct Driver {
     /// Commands that wait for the session to open.
     queued: Vec<Command>,
     opened: bool,
+    /// Which session the Assistant pane is currently showing (`SYSTEM_SESSION`
+    /// for ordinary chat, or `_main:api:octosense#studio-<hash>` during/after
+    /// a Studio preview build).
+    view_session: String,
+    /// The exact session of the currently running turn, if any.
+    active_turn_session: Option<String>,
+    /// Most recent Studio project session started in this run.
+    last_studio_session: Option<String>,
+    /// Studio project sessions already opened on this kernel link.
+    opened_studio_sessions: HashSet<String>,
+    /// A Studio `session/open` currently in flight.
+    opening_studio_session: Option<String>,
     system_host: Box<dyn SystemHost>,
-    /// The host tools registered on the system session over this link.
+    /// The host tools registered on `SYSTEM_SESSION` over this link.
     registered: Option<ToolSet>,
+    /// The host tools registered on each isolated Studio session over this link.
+    studio_registered: HashMap<String, ToolSet>,
     /// A registration is on its way.
     registering: bool,
-    /// Wait for the kernel to acknowledge the restricted preview set before
-    /// sending the idea, including when ordinary registration is in flight.
-    waiting_for_tools: Option<(String, Value, Option<StudioTurn>)>,
-    /// The `app_id` of the last Studio preview turn the kernel accepted in
-    /// this conversation, used to isolate context when switching projects.
-    last_studio_app_id: Option<String>,
-    /// Studio preview turns accepted since the context was last compacted.
-    studio_turns_since_compact: u32,
-    /// A compaction asked for before a Studio turn did not happen (the
-    /// request failed or its reply was lost): the next Studio turn asks again.
-    studio_compact_due: bool,
-    /// The set the kernel refused on this link: not asked again until the
-    /// set changes or the link does.
+    /// Wait for the kernel to open the target session and acknowledge its
+    /// restricted preview tool set before sending the turn.
+    waiting_for_tools: Option<WaitingTurn>,
+    /// Studio preview turns accepted per isolated project session since it was
+    /// last compacted.
+    studio_turns_per_session: HashMap<String, u32>,
+    /// Studio sessions whose pre-turn compaction failed or lost its reply.
+    studio_compact_due_sessions: HashSet<String>,
+    /// The set the kernel refused on `SYSTEM_SESSION` on this link.
     refused: Option<ToolSet>,
+    /// Refused tool sets per isolated Studio session on this link.
+    studio_refused: HashMap<String, ToolSet>,
     /// `peer/tool/result` fields from the relay's answers, for this link.
     outbox: Arc<Mutex<Vec<HostResult>>>,
     waker: Option<std::thread::Thread>,
@@ -306,14 +364,20 @@ impl Driver {
             backoff: Duration::from_millis(500),
             queued: Vec::new(),
             opened: false,
+            view_session: SYSTEM_SESSION.to_string(),
+            active_turn_session: None,
+            last_studio_session: None,
+            opened_studio_sessions: HashSet::new(),
+            opening_studio_session: None,
             system_host: Box::new(ShellSystemHost),
             registered: None,
+            studio_registered: HashMap::new(),
             registering: false,
             waiting_for_tools: None,
-            last_studio_app_id: None,
-            studio_turns_since_compact: 0,
-            studio_compact_due: false,
+            studio_turns_per_session: HashMap::new(),
+            studio_compact_due_sessions: HashSet::new(),
             refused: None,
+            studio_refused: HashMap::new(),
             outbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
             calls: HashMap::new(),
@@ -333,9 +397,50 @@ impl Driver {
         self.waker = Some(thread);
     }
 
-    /// The host tools registered on the system session now.
+    /// The host tools registered on the active session now (the Studio project
+    /// session while a Studio preview is active, otherwise `SYSTEM_SESSION`).
     pub fn registered_tools(&self) -> Option<&[String]> {
+        if let Some(sid) = self.active_studio_session() {
+            return self.studio_registered.get(sid).map(|tools| tools.names.as_slice());
+        }
         self.registered.as_ref().map(|tools| tools.names.as_slice())
+    }
+
+    fn active_studio_session(&self) -> Option<&str> {
+        self.active_turn_session
+            .as_deref()
+            .filter(|sid| is_studio_session(sid))
+    }
+
+    fn current_control_session(&self) -> &str {
+        self.active_turn_session
+            .as_deref()
+            .unwrap_or(self.view_session.as_str())
+    }
+
+    fn ensure_waiting_session_open(&mut self) -> bool {
+        let Some(sid) = self
+            .waiting_for_tools
+            .as_ref()
+            .map(|w| w.session_id.clone())
+            .filter(|sid| is_studio_session(sid))
+        else {
+            return true;
+        };
+        if self.opened_studio_sessions.contains(&sid) {
+            return true;
+        }
+        if self.opening_studio_session.as_deref() != Some(sid.as_str()) {
+            self.opening_studio_session = Some(sid.clone());
+            if !self.request(
+                "session/open",
+                json!({"session_id": sid, "profile_id": SYSTEM_PROFILE}),
+                Pending::OpenStudio { session_id: sid },
+            ) {
+                self.opening_studio_session = None;
+            }
+        }
+        false
     }
 
     /// Register the granted host tools on this link when they differ from
@@ -345,6 +450,28 @@ impl Driver {
             return;
         }
         let preview_folder = self.model.active_preview_folder();
+        if let (Some(folder), Some(studio_sid)) = (preview_folder, self.active_studio_session().map(str::to_owned)) {
+            if !self.opened_studio_sessions.contains(&studio_sid) {
+                return;
+            }
+            let decls = crate::host_tools::studio::preview_declarations(folder);
+            let tools = ToolSet {
+                names: decls.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect(),
+                preview_folder: Some(folder.to_owned()),
+            };
+            if self.studio_refused.get(&studio_sid) == Some(&tools) {
+                return;
+            }
+            if self.studio_registered.get(&studio_sid) == Some(&tools) {
+                return;
+            }
+            self.registering = true;
+            let params = json!({"session_id": studio_sid, "profile_id": SYSTEM_PROFILE, "tools": decls});
+            if !self.request(host_tools::REGISTER, params, Pending::Register { session_id: studio_sid, tools }) {
+                self.registering = false;
+            }
+            return;
+        }
         let decls = if let Some(folder) = preview_folder {
             crate::host_tools::studio::preview_declarations(folder)
         } else {
@@ -367,36 +494,57 @@ impl Driver {
         // `generic_tools` omitted: the system agent keeps its kernel tools.
         // No `host_token`: this is the host's own connection (octos#2657).
         let params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE, "tools": decls});
-        if !self.request(host_tools::REGISTER, params, Pending::Register { tools }) {
+        if !self.request(
+            host_tools::REGISTER,
+            params,
+            Pending::Register { session_id: SYSTEM_SESSION.to_string(), tools },
+        ) {
             self.registering = false;
         }
     }
 
     fn start_registered_turn(&mut self) {
         if self.registering { return; }
-        let Some((turn, params, studio)) = self.waiting_for_tools.take() else { return };
-        if self.model.phase().running_turn() != Some(turn.as_str()) { return; }
-        let preview_set = self.registered_tools().is_some_and(|names| names == crate::host_tools::studio::PREVIEW_TOOLS);
-        let registered_folder = self.registered.as_ref().and_then(|tools| tools.preview_folder.as_deref());
+        if !self.ensure_waiting_session_open() { return; }
+        let Some(waiting) = self.waiting_for_tools.take() else { return };
+        if self.model.phase().running_turn() != Some(waiting.turn.as_str()) { return; }
+        let held = if is_studio_session(&waiting.session_id) {
+            self.studio_registered.get(&waiting.session_id)
+        } else {
+            self.registered.as_ref()
+        };
+        let preview_set = held.is_some_and(|t| t.names == crate::host_tools::studio::PREVIEW_TOOLS);
+        let registered_folder = held.and_then(|tools| tools.preview_folder.as_deref());
         let folder = self.model.active_preview_folder();
         if preview_set != folder.is_some() || registered_folder != folder {
-            self.model.start_rejected(&turn, "The assistant could not switch tools. Try again.");
+            self.active_turn_session = None;
+            self.model.start_rejected(&waiting.turn, "The assistant could not switch tools. Try again.");
             self.sync_tools();
             return;
         }
-        self.request("turn/start", params, Pending::Turn { turn, studio });
+        if let Some(studio) = waiting.studio.as_ref().filter(|s| s.compacts) {
+            let compact = json!({"session_id": studio.session_id, "profile_id": SYSTEM_PROFILE});
+            if !self.request(
+                "session/compact",
+                compact,
+                Pending::StudioAutoCompact { session_id: studio.session_id.clone() },
+            ) {
+                self.studio_compact_due_sessions.insert(studio.session_id.clone());
+            }
+        }
+        self.request("turn/start", waiting.params, Pending::Turn { turn: waiting.turn, studio: waiting.studio });
     }
 
     /// Send the relay's answers on this link.
     fn flush_results(&mut self) {
         let results = std::mem::take(&mut *self.outbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for HostResult { preview, fields } in results {
+        for HostResult { session_id, preview, fields } in results {
             match preview {
                 Some(PreviewReply::Check(turn)) => self.model.preview_check_result(&turn, &fields),
                 Some(PreviewReply::Open(turn)) => self.model.preview_result(&turn, &fields),
                 None => {}
             }
-            let mut params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
+            let mut params = json!({"session_id": session_id, "profile_id": SYSTEM_PROFILE});
             for (k, v) in fields.as_object().into_iter().flatten() {
                 params[k] = v.clone();
             }
@@ -405,13 +553,16 @@ impl Driver {
         self.calls.retain(|_, r| r.is_open());
     }
 
-    /// A `peer/tool/call` for the system session.
+    /// A `peer/tool/call` for the system session or an active isolated Studio session.
     fn tool_call(&mut self, params: &Value) {
         let call = match HostToolCall::parse(params) {
             Ok(call) => call,
             Err(_) => return,
         };
-        let not_ours = call.peer.is_some() || call.session_id != SYSTEM_SESSION;
+        let is_ours = call.peer.is_none()
+            && (call.session_id == SYSTEM_SESSION
+                || self.active_turn_session.as_deref() == Some(call.session_id.as_str()));
+        let not_ours = !is_ours;
         let preview = if !not_ours && self.model.preview_target(&call.turn_id, &call.name, &call.args).is_some() {
             match call.name.as_str() {
                 "studio.bundle_check" => Some(PreviewReply::Check(call.turn_id.clone())),
@@ -423,9 +574,12 @@ impl Driver {
         };
         let outbox = self.outbox.clone();
         let waker = self.waker.clone();
+        let reply_session = call.session_id.clone();
         let reply = ToolReply::new(call.call_id.clone(), move |fields| {
             outbox.lock().unwrap_or_else(|e| e.into_inner()).push(HostResult {
-                preview: preview.clone(), fields,
+                session_id: reply_session.clone(),
+                preview: preview.clone(),
+                fields,
             });
             if let Some(thread) = &waker {
                 thread.unpark();
@@ -521,15 +675,32 @@ impl Driver {
         match cmd {
             Command::Open => {
                 self.wanted = true;
+                if self.model.phase().running_turn().is_none() {
+                    self.view_session = SYSTEM_SESSION.to_string();
+                }
                 if self.link.is_none() {
                     self.retry_at = None;
                     self.try_connect();
                 } else if self.opened && self.model.phase().running_turn().is_none() {
-                    // Reopened on a connection a running turn kept: the
-                    // history again, so the pane shows what the session
-                    // holds now (a running turn's live rows are kept as
-                    // they stream instead).
+                    // Reopened on a connection a running turn kept: reload
+                    // the main system conversation so ordinary Assistant chat
+                    // stays separate from Studio project sessions.
                     self.load_history();
+                }
+            }
+            Command::OpenStudio => {
+                self.wanted = true;
+                if self.model.phase().running_turn().is_none() {
+                    self.view_session = self
+                        .last_studio_session
+                        .clone()
+                        .unwrap_or_else(|| SYSTEM_SESSION.to_string());
+                }
+                if self.link.is_none() {
+                    self.retry_at = None;
+                    self.try_connect();
+                } else if self.opened && self.model.phase().running_turn().is_none() {
+                    self.open_or_load_view_session();
                 }
             }
             Command::Close => {
@@ -543,13 +714,20 @@ impl Driver {
             // queue it for replay when a connection becomes available.
             Command::CompactContext { turn } => {
                 if !self.opened || self.link.is_none() || self.model.clearing()
-                    || self.pending.values().any(|p| matches!(p, Pending::CompactContext { .. } | Pending::History { .. }))
+                    || self.pending.values().any(|p| matches!(
+                        p,
+                        Pending::CompactContext { .. } | Pending::History { .. } | Pending::OpenStudio { .. }
+                    ))
                 {
                     return;
                 }
                 if !self.model.begin_compaction(&turn) { return; }
-                let params = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
-                if !self.request("session/compact", params, Pending::CompactContext { turn: turn.clone() }) {
+                let session_id = self
+                    .last_studio_session
+                    .clone()
+                    .unwrap_or_else(|| self.view_session.clone());
+                let params = json!({"session_id": session_id, "profile_id": SYSTEM_PROFILE});
+                if !self.request("session/compact", params, Pending::CompactContext { turn: turn.clone(), session_id }) {
                     self.model.finish_compaction(&turn, ContextRecovery::Failed);
                 }
             }
@@ -577,8 +755,13 @@ impl Driver {
                 }
                 self.model.start_turn(&turn, &text);
                 let mut studio = None;
+                let target_session;
                 let note = match note {
-                    TurnNote::Chat(note) => note,
+                    TurnNote::Chat(note) => {
+                        target_session = SYSTEM_SESSION.to_string();
+                        self.view_session = target_session.clone();
+                        note
+                    }
                     TurnNote::StudioPreview { folder, app_id, style } => {
                         let task = match self.system_host.prepare_preview(&folder) {
                             Err(why) => {
@@ -586,35 +769,33 @@ impl Driver {
                                 return;
                             }
                             Ok(PreviewSource::New) =>
-                                "This new app starts in an empty folder. Use the app-studio template as a reference. \
-                                 Create manifest.json and main.splash here with write_file before reading or editing them. \
-                                 If an initial read returns File not found, create the missing file in this same folder.",
+                                "This new app starts in an empty folder. First read the app-studio skill \
+                                 files from the absolute path shown in <skills> (SKILL.md, recipes.md, and \
+                                 template/main.splash) with read_file before writing code — main.splash is \
+                                 Splash, not SwiftUI or JavaScript. Use the app-studio template as a \
+                                 reference. Then create manifest.json and main.splash here with write_file \
+                                 before reading or editing those destination files. If an initial read \
+                                 returns File not found, create the missing file in this same folder.",
                             Ok(PreviewSource::Saved) =>
                                 "Studio copied the saved revision of this same app into this folder. \
                                  Read both files here first. Use the app-studio skill to edit the copy in place, \
                                  keeping the app ID and all behavior outside the requested change.",
                         };
-                        let switched_project = self
-                            .last_studio_app_id
-                            .as_deref()
-                            .is_some_and(|prev| prev != app_id);
+                        target_session = studio_session_id(&app_id);
+                        let turns_so_far = self
+                            .studio_turns_per_session
+                            .get(&target_session)
+                            .copied()
+                            .unwrap_or(0);
+                        let compacts = self.studio_compact_due_sessions.contains(&target_session)
+                            || turns_so_far >= STUDIO_AUTO_COMPACT_EVERY;
                         studio = Some(StudioTurn {
-                            app_id: app_id.clone(),
-                            compacts: switched_project
-                                || self.studio_compact_due
-                                || self.studio_turns_since_compact >= STUDIO_AUTO_COMPACT_EVERY,
+                            session_id: target_session.clone(),
+                            compacts,
                         });
-                        let boundary = if switched_project {
-                            format!(
-                                "Project switch: you are now building a different app ({app_id}) in fresh folder {folder}; \
-                                 ignore code, paths, widgets and app IDs from earlier projects in this conversation. "
-                            )
-                        } else {
-                            String::new()
-                        };
                         let note = format!(
                             "{} \
-                             {boundary}Studio prepares a fresh working folder for each build of an app. Earlier folder \
+                             Studio prepares a fresh working folder for each build of an app. Earlier folder \
                              assignments ended with their turns. The folder for this turn only is {folder}. \
                              Work exclusively in that folder. {task} Use workspace file tools on \
                              {folder}/manifest.json (schema 1, id {app_id}) and {folder}/main.splash. \
@@ -638,26 +819,31 @@ impl Driver {
                              tests and unrelated errors explicitly.", super::model::PREVIEW_HEADER
                         );
                         self.model.begin_preview(&turn, folder, app_id);
+                        self.view_session = target_session.clone();
+                        self.last_studio_session = Some(target_session.clone());
                         note
                     }
                 };
+                self.active_turn_session = Some(target_session.clone());
                 let input = if note.is_empty() { text } else { format!("{note}\n{text}") };
-                let params = json!({"session_id": SYSTEM_SESSION, "turn_id": turn, "input": [{"kind": "text", "text": input}]});
+                let params = json!({"session_id": target_session, "turn_id": turn, "input": [{"kind": "text", "text": input}]});
                 // A new explicit send may retry a previously refused roster.
-                self.refused = None;
-                self.sync_tools();
+                if is_studio_session(&target_session) {
+                    self.studio_refused.remove(&target_session);
+                } else {
+                    self.refused = None;
+                }
                 if self.opened {
-                    // The kernel takes one connection's requests in order, so
-                    // a compaction sent ahead of the turn is finished before
-                    // the turn starts. Nothing here waits for its reply: a
-                    // reply that never comes cannot hold this turn or the
-                    // ones after it.
-                    if studio.as_ref().is_some_and(|s| s.compacts) {
-                        let compact = json!({"session_id": SYSTEM_SESSION, "profile_id": SYSTEM_PROFILE});
-                        self.studio_compact_due = !self.request("session/compact", compact, Pending::StudioAutoCompact);
+                    self.waiting_for_tools = Some(WaitingTurn {
+                        turn,
+                        session_id: target_session,
+                        params,
+                        studio,
+                    });
+                    if self.ensure_waiting_session_open() {
+                        self.sync_tools();
+                        self.start_registered_turn();
                     }
-                    self.waiting_for_tools = Some((turn, params, studio));
-                    self.start_registered_turn();
                 }
             }
             Command::Interrupt => {
@@ -668,9 +854,11 @@ impl Driver {
                             self.interrupted.pop_front();
                         }
                     }
+                    let session_id = self.current_control_session().to_string();
                     self.end_calls();
+                    self.active_turn_session = None;
                     if self.waiting_for_tools.take().is_none() {
-                        self.request("turn/interrupt", json!({"session_id": SYSTEM_SESSION, "turn_id": turn}), Pending::Other("turn/interrupt"));
+                        self.request("turn/interrupt", json!({"session_id": session_id, "turn_id": turn}), Pending::Other("turn/interrupt"));
                     }
                     self.model.end_turn(&turn, Some("Stopped."));
                     self.sync_tools();
@@ -681,31 +869,33 @@ impl Driver {
                     self.model.notice("Stop the current answer before starting a new conversation.");
                     return;
                 }
+                let session_id = self.view_session.clone();
                 self.model.clear();
-                self.last_studio_app_id = None;
-                self.studio_turns_since_compact = 0;
-                self.studio_compact_due = false;
+                self.studio_turns_per_session.remove(&session_id);
+                self.studio_compact_due_sessions.remove(&session_id);
                 let turn = new_turn_id();
                 self.model.own_turn(&turn);
-                let params = json!({"session_id": SYSTEM_SESSION, "turn_id": turn, "input": [{"kind": "text", "text": "/new"}]});
+                let params = json!({"session_id": session_id, "turn_id": turn, "input": [{"kind": "text", "text": "/new"}]});
                 self.request("turn/start", params, Pending::NewConversation);
             }
             Command::Answer { question, count, text, option } => {
                 let one = if option { json!({"selected_labels": [text]}) } else { json!({"free_text": text}) };
                 let answers: Vec<Value> = (0..count.max(1)).map(|_| one.clone()).collect();
+                let session_id = self.current_control_session().to_string();
                 self.model.question_answered(&question, &text);
-                self.request("user_question/respond", json!({"session_id": SYSTEM_SESSION, "question_id": question, "answers": answers}), Pending::Other("user_question/respond"));
+                self.request("user_question/respond", json!({"session_id": session_id, "question_id": question, "answers": answers}), Pending::Other("user_question/respond"));
             }
             Command::Approval { approval_id, approve } => {
                 if self.model.is_external_approval(&approval_id) {
                     // Another client's turn: never the shell's to answer.
                     return;
                 }
+                let session_id = self.current_control_session().to_string();
                 self.model.approval_decided(&approval_id, approve);
                 let decision = if approve { "approve" } else { "deny" };
                 self.request(
                     "approval/respond",
-                    json!({"session_id": SYSTEM_SESSION, "approval_id": approval_id, "decision": decision, "client_note": "decided by the OctoSense shell's approval router"}),
+                    json!({"session_id": session_id, "approval_id": approval_id, "decision": decision, "client_note": "decided by the OctoSense shell's approval router"}),
                     Pending::Other("approval/respond"),
                 );
             }
@@ -718,18 +908,25 @@ impl Driver {
         self.link = None;
         for (_, request) in self.pending.drain() {
             match request {
-                Pending::CompactContext { turn } => self.model.finish_compaction(&turn, ContextRecovery::Failed),
+                Pending::CompactContext { turn, .. } => self.model.finish_compaction(&turn, ContextRecovery::Failed),
                 // Its reply is lost with the link: ask again next time.
-                Pending::StudioAutoCompact => self.studio_compact_due = true,
+                Pending::StudioAutoCompact { session_id } => {
+                    self.studio_compact_due_sessions.insert(session_id);
+                }
                 _ => {}
             }
         }
         self.opened = false;
+        self.opened_studio_sessions.clear();
+        self.opening_studio_session = None;
+        self.active_turn_session = None;
         // A host session set lives as long as its connection.
         self.registered = None;
+        self.studio_registered.clear();
         self.registering = false;
         self.waiting_for_tools = None;
         self.refused = None;
+        self.studio_refused.clear();
         self.outbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.end_calls();
     }
@@ -843,19 +1040,25 @@ impl Driver {
             }
             _ => {}
         }
-        // Only the system conversation (the router sends only the sessions
-        // this connection opened; be strict anyway).
+        // Only the viewed conversation or active Studio session (the router
+        // sends only sessions this connection opened; be strict anyway).
         let session = match (params.get("session_id").and_then(Value::as_str), params.get("topic").and_then(Value::as_str)) {
             (Some(id), Some(topic)) if !id.contains('#') => format!("{id}#{topic}"),
             (Some(id), _) => id.to_string(),
             _ => String::new(),
         };
-        if session != SYSTEM_SESSION {
+        let accepted = session == self.view_session
+            || self.active_turn_session.as_deref() == Some(session.as_str());
+        if !accepted {
             return;
         }
         let was_preview = self.model.active_preview().is_some();
         let effects = self.model.apply(method, &params);
+        if self.model.phase().running_turn().is_none() {
+            self.active_turn_session = None;
+        }
         if was_preview && self.model.active_preview().is_none() {
+            self.active_turn_session = None;
             self.waiting_for_tools = None;
             self.end_calls();
             self.sync_tools();
@@ -893,14 +1096,54 @@ impl Driver {
                     self.model.set_phase(Phase::Ready);
                     self.sync_tools();
                     self.model.forget_hidden_turn();
-                    self.load_history();
+                    self.open_or_load_view_session();
                     for cmd in std::mem::take(&mut self.queued) {
                         self.command(cmd);
                     }
                 }
             },
-            Pending::History { fallback } => match (error_text, result) {
+            Pending::OpenStudio { session_id } => {
+                if self.opening_studio_session.as_deref() == Some(session_id.as_str()) {
+                    self.opening_studio_session = None;
+                }
+                match error_text {
+                    Some(why) => {
+                        if self.waiting_for_tools.as_ref().is_some_and(|w| w.session_id == session_id) {
+                            if let Some(waiting) = self.waiting_for_tools.take() {
+                                self.active_turn_session = None;
+                                self.model.start_rejected(&waiting.turn, &format!("Could not open Studio project session: {why}"));
+                            }
+                        }
+                        self.sync_tools();
+                        self.start_registered_turn();
+                    }
+                    None => {
+                        self.opened_studio_sessions.insert(session_id.clone());
+                        // Narrow the isolated Studio session's kernel tools to
+                        // workspace file ops + view_image (ordered ahead of turn/start).
+                        self.request(
+                            "session/tool_list/set",
+                            json!({
+                                "session_id": session_id,
+                                "profile_id": SYSTEM_PROFILE,
+                                "generic_tools": STUDIO_KERNEL_TOOLS,
+                            }),
+                            Pending::Other("session/tool_list/set"),
+                        );
+                        if self.waiting_for_tools.is_some() {
+                            self.sync_tools();
+                            self.start_registered_turn();
+                        } else if session_id == self.view_session && self.model.phase().running_turn().is_none() {
+                            self.load_history();
+                        }
+                    }
+                }
+            }
+            Pending::History { session_id, fallback } => match (error_text, result) {
                 (None, Some(result)) => {
+                    if session_id != self.view_session {
+                        return;
+                    }
                     let rows = if fallback { &result["messages"] } else { &result["messages"] };
                     if !self.model.clearing() {
                         self.model.load_history(rows);
@@ -909,49 +1152,46 @@ impl Driver {
                     self.sync_tools();
                 }
                 (Some(_), _) if !fallback => {
-                    self.request("session/messages_page", json!({"session_id": SYSTEM_SESSION, "limit": 200}), Pending::History { fallback: true });
+                    self.request(
+                        "session/messages_page",
+                        json!({"session_id": session_id, "limit": 200}),
+                        Pending::History { session_id, fallback: true },
+                    );
                 }
                 (Some(why), _) => self.model.history_unavailable(&why),
                 _ => self.model.history_unavailable("Missing history response."),
             },
             Pending::Turn { turn, studio } => {
                 if let Some(why) = error_text {
+                    self.active_turn_session = None;
                     self.model.start_rejected(&turn, &why);
                     self.sync_tools();
                 } else if let Some(studio) = studio {
-                    self.last_studio_app_id = Some(studio.app_id);
-                    // The turn a compaction was sent ahead of starts the
-                    // count again; the compaction's own reply says whether
-                    // it happened.
                     if !studio.compacts {
-                        self.studio_turns_since_compact += 1;
+                        *self.studio_turns_per_session.entry(studio.session_id).or_insert(0) += 1;
                     }
                 }
             }
-            Pending::CompactContext { turn } => {
+            Pending::CompactContext { turn, session_id } => {
                 let state = match (error, result) {
-                    (None, Some(result)) => compaction_result(result),
+                    (None, Some(result)) => compaction_result(result, &session_id),
                     _ => ContextRecovery::Failed,
                 };
                 if state == ContextRecovery::Reduced {
-                    self.studio_turns_since_compact = 0;
+                    self.studio_turns_per_session.insert(session_id, 0);
                 }
                 self.model.finish_compaction(&turn, state);
             }
-            Pending::StudioAutoCompact => {
-                // Best-effort isolation: the turn was sent whatever this
-                // says. A compaction the kernel carried out or had no use
-                // for starts the count again; one that failed is asked for
-                // again before the next Studio turn.
+            Pending::StudioAutoCompact { session_id } => {
                 let state = match (error, result) {
-                    (None, Some(result)) => compaction_result(result),
+                    (None, Some(result)) => compaction_result(result, &session_id),
                     _ => ContextRecovery::Failed,
                 };
                 if state == ContextRecovery::Failed {
-                    self.studio_compact_due = true;
+                    self.studio_compact_due_sessions.insert(session_id);
                 } else {
-                    self.studio_compact_due = false;
-                    self.studio_turns_since_compact = 0;
+                    self.studio_compact_due_sessions.remove(&session_id);
+                    self.studio_turns_per_session.insert(session_id, 0);
                 }
             }
             Pending::NewConversation => {
@@ -961,14 +1201,25 @@ impl Driver {
                 }
                 self.load_history();
             }
-            Pending::Register { tools } => {
+            Pending::Register { session_id, tools } => {
                 self.registering = false;
                 match error_text {
-                    None => self.registered = Some(tools),
+                    None => {
+                        if is_studio_session(&session_id) {
+                            self.studio_registered.insert(session_id, tools);
+                        } else {
+                            self.registered = Some(tools);
+                        }
+                    }
                     Some(why) => {
                         // A refusal does not prove the previous set was withdrawn.
-                        self.refused = Some(tools.clone());
-                        self.model.notice(format!("The assistant could not be offered its granted tools ({}): {why}", tools.names.join(", ")));
+                        let joined = tools.names.join(", ");
+                        if is_studio_session(&session_id) {
+                            self.studio_refused.insert(session_id, tools);
+                        } else {
+                            self.refused = Some(tools);
+                        }
+                        self.model.notice(format!("The assistant could not be offered its granted tools ({joined}): {why}"));
                     }
                 }
                 // The grant may have changed meanwhile.
@@ -980,6 +1231,11 @@ impl Driver {
                     makepad_widgets::log!("system chat: a tool result was refused: {why}");
                 }
             }
+            Pending::Other("session/tool_list/set") => {
+                if let Some(why) = error_text {
+                    makepad_widgets::log!("system chat: Studio tool list narrowing skipped: {why}");
+                }
+            }
             Pending::Other(what) => {
                 if let Some(why) = error_text {
                     self.model.notice(format!("{what}: {why}"));
@@ -988,8 +1244,33 @@ impl Driver {
         }
     }
 
+    fn open_or_load_view_session(&mut self) {
+        if is_studio_session(&self.view_session)
+            && !self.opened_studio_sessions.contains(&self.view_session)
+        {
+            let sid = self.view_session.clone();
+            if self.opening_studio_session.as_deref() != Some(sid.as_str()) {
+                self.opening_studio_session = Some(sid.clone());
+                if !self.request(
+                    "session/open",
+                    json!({"session_id": sid, "profile_id": SYSTEM_PROFILE}),
+                    Pending::OpenStudio { session_id: sid },
+                ) {
+                    self.opening_studio_session = None;
+                }
+            }
+            return;
+        }
+        self.load_history();
+    }
+
     fn load_history(&mut self) {
-        self.request("session/hydrate", json!({"session_id": SYSTEM_SESSION, "include": ["messages"]}), Pending::History { fallback: false });
+        let session_id = self.view_session.clone();
+        self.request(
+            "session/hydrate",
+            json!({"session_id": session_id, "include": ["messages"]}),
+            Pending::History { session_id, fallback: false },
+        );
     }
 }
 

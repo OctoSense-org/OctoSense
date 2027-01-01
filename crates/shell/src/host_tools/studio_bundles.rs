@@ -1350,12 +1350,14 @@ pub(crate) fn open_project_preview(src_dir: &Path, app_id: &str) -> Result<Strin
 }
 
 fn project_preview_call(call: &HostToolCall) -> bool {
+    let valid_session = call.session_id == SYSTEM_SESSION
+        || crate::system_chat::session::is_studio_session(&call.session_id);
     call.caller_kind == CallerKind::System
         && call.calling_app == SYSTEM
         && call.peer.is_none()
         && call.account.is_none()
         && call.context_id.is_none()
-        && call.session_id == SYSTEM_SESSION
+        && valid_session
         && call.trigger == TurnTrigger::Person
         && !call.turn_id.is_empty()
 }
